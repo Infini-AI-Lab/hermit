@@ -214,6 +214,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
   collected commits (`utils/patches.py`), and a grader's crash (reward -1) is no score (`utils/judge.py`). No-adapter
   baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
+- MATH-500 as a benchmark in Hermit's own environment ([`examples/math500/`](examples/math500/README.md)): its 500
+  problems with its own prompt, graded as AIME's; a no-adapter baseline for Codex and Claude Code, and 150 problems of
+  MATH's training split drawn for a method that learns.
 - AIME as a benchmark in Hermit's own environment ([`examples/aime/`](examples/aime/README.md)): MathArena's AIME 2025
   and AIME 2026, with its prompt, as task directories; the acting CLI in a bubblewrap sandbox with no network but its
   model's; the last `\boxed{}` judged on the host by Math-Verify (`examples/math_grading/`, with its own
