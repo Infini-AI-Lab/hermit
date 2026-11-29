@@ -208,6 +208,12 @@ def test_a_library_built_from_the_same_files_is_the_same_commit(tmp_path):
     assert {line.split("\t")[1] for line in tree} == {*L.library_files(adapter), L.KEEP}
     (adapter / L.KEEP).write_text("")                     # an adapter a step wrote back holds main's .gitkeep
     assert L.build(adapter, tmp_path / "k" / L.ROBOT) == first
+    # Python's caches (a skill's code run in the adapter), which the deployment does not copy: not the library's
+    cache = adapter / "skills" / "grasp-bowl" / "code" / "__pycache__"
+    cache.mkdir()
+    (cache / "run.cpython-312.pyc").write_bytes(b"\0")
+    (adapter / "skills" / "grasp-bowl" / "code" / "run.pyc").write_bytes(b"\0")
+    assert L.build(adapter, tmp_path / "p" / L.ROBOT) == first
     with open(adapter / "INDEX.md", "a") as f:
         f.write("\n")
     assert L.build(adapter, tmp_path / "c" / L.ROBOT) != first
@@ -341,62 +347,47 @@ def test_the_merge_tool_serves_on_stdio_as_the_sessions_mcp_configuration_starts
 
 # ---------- the Stop hook ----------
 
-class Robot:
-    """The session's robot socket as RAX's frontend serves `status` on it (newline-delimited JSON-RPC)."""
-
-    def __init__(self, path: Path, status: dict):
-        self.status, self.path = status, path
-        self.server = socket.socket(socket.AF_UNIX)
-        self.server.bind(str(path))
-        self.server.listen()
-        threading.Thread(target=self._serve, daemon=True).start()
-
-    def _serve(self):
-        while True:
-            try:
-                conn, _ = self.server.accept()
-            except OSError:
-                return
-            with conn, conn.makefile("r") as reader, conn.makefile("w") as writer:
-                for line in reader:
-                    request = json.loads(line)
-                    result = ({"content": [{"type": "text", "text": json.dumps(self.status)}]}
-                              if request["method"] == "tools/call" else {"protocolVersion": "2025-06-18"})
-                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n")
-                    writer.flush()
-
-    def close(self):
-        self.server.close()
-
-
-def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_path):
-    """While RAX's status names no next step, the turn's end is blocked with RAX's continue prompt, at most three
-    times (RAX's MAX_RELAUNCHES); once exploration is closed, or with no robot to ask, the turn ends."""
-    work = tmp_path / "run" / "work"
-    work.mkdir(parents=True)
-    (tmp_path / "run" / "rax").mkdir()
-    path = tmp_path / "r.sock"
-    robot = Robot(path, {"exploration_remaining": 4})
+def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_path, service):
+    """While RAX's launcher's rule says exploration is open (the service's /explored: RAX's marker of a closed
+    exploration, or the submission), the turn's end is blocked with RAX's continue prompt, at most three times (RAX's
+    MAX_RELAUNCHES); once it is closed the turn ends. The hook never asks the frontend (a robot socket that takes the
+    call and never answers, as RAX's frontend while a long call holds it, is not waited on), and a service that gives
+    no answer counts as open, as RAX counts a session state it cannot read."""
+    service.state = {}                                      # nothing submitted yet
+    work = _registration(tmp_path, f"{TASK}-0c0c0c0c", f"{TASK}-1d1d1d1d")
+    reply = service.register({"workspace": str(work), "task": TASK})
+    mine = work.parent / "rax"
+    asked = {"url": service.url, "workspace": str(work), "session": reply["session"]}
+    (mine / H.HOOK_FILE).write_text(json.dumps(asked))
+    robot = socket.socket(socket.AF_UNIX)                   # takes connections, answers nothing
+    robot.bind(str(tmp_path / "r.sock"))
+    robot.listen()
 
     def hook():
         done = subprocess.run([sys.executable, "-I", str(METHOD / "stop_hook.py")], input='{"hook_event_name":"Stop"}',
-                              capture_output=True, text=True, cwd=work, timeout=60,
-                              env={**os.environ, "RAX_MCP_SOCKET": str(path)})
+                              capture_output=True, text=True, cwd=work, timeout=20,
+                              env={**os.environ, "RAX_MCP_SOCKET": str(tmp_path / "r.sock")})
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout) if done.stdout.strip() else None
 
     try:
         for n in (1, 2, 3):
             assert hook() == {"decision": "block", "reason": H.CONTINUE_PROMPT}
-            assert (tmp_path / "run" / "rax" / "relaunches").read_text().strip() == str(n)
+            assert (mine / "relaunches").read_text().strip() == str(n)
+        assert hook() is None                               # three relaunches: the turn ends
+        (mine / "relaunches").write_text("0\n")
+        (service.made[0] / "exploration-complete.json").write_text("{}")      # RAX's frontend closed exploration
         assert hook() is None
-        (tmp_path / "run" / "rax" / "relaunches").write_text("0\n")
-        robot.status = {"next_step": "Exploration is closed: end your turn."}
-        assert hook() is None
+        (service.made[0] / "exploration-complete.json").unlink()
+        (service.made[0] / "state.json").write_text(json.dumps({"submission": {"bundle": "b1"}}))
+        assert hook() is None                               # the bundle submitted
+        assert A._post(service.url + "/explored", {"workspace": str(work), "session": reply["session"]})["closed"]
+        with pytest.raises(RuntimeError, match="no session of this workspace by that name"):
+            A._post(service.url + "/explored", {"workspace": str(work), "session": "another"})
+        (mine / H.HOOK_FILE).write_text(json.dumps({**asked, "url": "http://127.0.0.1:9"}))   # no service answers
+        assert hook() == {"decision": "block", "reason": H.CONTINUE_PROMPT}
     finally:
         robot.close()
-    path.unlink()
-    assert hook() is None                                   # no robot: the turn ends
     assert "Your previous turn ended while exploration is still open" in H.CONTINUE_PROMPT
 
 
@@ -495,8 +486,17 @@ def service(tmp_path, rax_root, monkeypatch):
     monkeypatch.setattr(sys, "path", [*sys.path])            # the service puts RAX's checkout first
     contract = ModuleType("services.mcp_contract")
     contract.Contract = SimpleNamespace(from_config=lambda config: SimpleNamespace(subagent_cap=0))
-    monkeypatch.setitem(sys.modules, "services", ModuleType("services"))
-    monkeypatch.setitem(sys.modules, "services.mcp_contract", contract)
+    checkpoint = ModuleType("services.agent_formal.checkpoint")    # RAX's exploration_closed, as it reads a session
+    checkpoint.exploration_closed = lambda config: (config.root / "exploration-complete.json").is_file() or bool(
+        json.loads((config.root / "state.json").read_text()).get("submission"))
+    frontend = ModuleType("services.controller.frontend")
+    frontend.load_configuration = lambda path: SimpleNamespace(root=Path(path).parent)
+    for name, module in (("services", ModuleType("services")), ("services.mcp_contract", contract),
+                         ("services.agent_formal", ModuleType("services.agent_formal")),
+                         ("services.agent_formal.checkpoint", checkpoint),
+                         ("services.controller", ModuleType("services.controller")),
+                         ("services.controller.frontend", frontend)):
+        monkeypatch.setitem(sys.modules, name, module)
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, "127.0.0.1,localhost")
     args = SimpleNamespace(rax_root=rax_root, workspaces=[tmp_path / "logs"], state=tmp_path / "state",
@@ -522,9 +522,9 @@ def service(tmp_path, rax_root, monkeypatch):
                  "START_PROMPT.md": (CODE_MODE + "\n").encode(), ".agents/skills/robot-tools/SKILL.md": b"tools\n"}
         return SimpleNamespace(root=root, training=SimpleNamespace(cpus=2)), _tar(files)
 
-    def start(config, workspace_, mine):
+    def start(config, workspace_, mine, tree):
         frontend = Frontend(config.root, svc.state)
-        frontend.pid, frontend.workspace, frontend.mine = None, workspace_, mine
+        frontend.pid, frontend.workspace, frontend.mine, frontend.tree = None, workspace_, mine, tree
         svc.frontends_started.append(frontend)
         return frontend
 
@@ -546,7 +546,7 @@ def service(tmp_path, rax_root, monkeypatch):
 # skill's files are in the script itself: a task sandbox shows the CLI, not the files beside it.
 SKILL_JSON = json.dumps({k: base64.b64encode(v).decode() for k, v in skill_files("grasp-bowl").items()})
 FAKE_CLAUDE = f'''#!{sys.executable}
-import base64, json, os, subprocess, sys
+import base64, errno, json, os, subprocess, sys
 from pathlib import Path
 SKILL = {SKILL_JSON!r}
 args = sys.argv[1:]
@@ -560,6 +560,16 @@ saw = {{"args": args, "prompt": prompt, "claude_md": Path("CLAUDE.md").read_text
        "run_tree": os.readlink("runtime/autonomous_controller"),
        "socket_dir": os.readlink(os.path.dirname(
            json.loads(Path(".claude/settings.json").read_text())["env"]["RAX_MCP_SOCKET"]))}}
+def refused(call):
+    try:
+        call()
+        return None
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+tree = Path("runtime/autonomous_controller")
+saw["run_tree_parts"] = sorted(p.name for p in tree.iterdir())
+saw["run_tree_write"] = refused(lambda: (tree / "runs" / "forged.json").write_text("{{}}"))
+saw["run_trees_listed"] = refused(lambda: os.listdir(os.path.dirname(os.readlink(tree))))
 servers = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text())["mcpServers"]
 saw["servers"] = servers
 library = Path("skill-library/skills")
@@ -657,7 +667,11 @@ def test_a_rax_session_runs_on_the_frameworks_claude_code_agent_and_its_merges_r
     assert sorted(saw["servers"]) == [A.MCP_SERVER, A.LIBRARY_SERVER], saw.get("merge_stderr")
     merged = json.loads(saw["merge"][1]["result"]["content"][0]["text"])
     assert merged["merged"] and merged["skills"] == ["grasp-bowl"], saw["merge"]
-    assert saw["run_tree"] == str(work.parent / "rax" / "published")      # links out of the workspace, removed after
+    tree = service.frontends_started[0].tree               # the service's, bound onto RAX's published/ for its frontend
+    assert saw["run_tree"] == str(tree) == out.extra["task"]["run_tree"]
+    assert saw["run_tree_parts"] == ["episode_reviews", "runs"] and tree.parent == tmp_path / "state" / "run-trees"
+    assert stat.S_IMODE(tree.parent.stat().st_mode) == 0o300
+    assert saw["run_trees_listed"] == ("EACCES" if os.geteuid() else None)   # no session can list the others' trees
     assert saw["socket_dir"] == str(work.parent / "rax" / "sock") == os.readlink(socket_dir)
     assert not (work / "runtime" / "autonomous_controller").is_symlink()     # links out: removed after the run
 
@@ -749,6 +763,25 @@ def test_prepare_refuses_another_agent_a_foreign_socket_directory_and_ends_a_ses
     assert ledger[str(work.resolve())]["finished"] and service.frontends_started[0].stops == 1
 
 
+def test_a_call_run_again_on_a_session_that_spent_something_is_refused_and_removes_nothing(
+        tmp_path, rax_root, socket_dir, service, claude):
+    """A second attempt of a call whose session started an episode: the service refuses it (a RAX session is never
+    started again) before `prepare` removes anything the first left (its library repository, its record, the Stop
+    hook's files), so the session's own record stays as it was."""
+    from hermit.task import load_pipeline
+    run = load_pipeline("hermit.agent.acting.workspace:run", EXAMPLE, _params(tmp_path, rax_root, f"{TASK}-2468aceb"))
+    out = run(_row(TASK), seed(tmp_path))                  # the stand-in session: two episodes, a bundle submitted
+    work = Path(out.extra["workspace"])
+    mine = work.parent / "rax"
+    (mine / "relaunches").write_text("2\n")
+    kept = {p.relative_to(mine).as_posix(): p.read_bytes() for p in mine.rglob("*") if p.is_file()}
+    assert {"session.json", H.HOOK_FILE, "relaunches"} <= set(kept) and any(k.startswith("library/") for k in kept)
+    work.mkdir(exist_ok=True)
+    with pytest.raises(RuntimeError, match="never started again"):
+        A.prepare({"id": TASK}, work, {"backend": "claude", "rax_root": str(rax_root)})
+    assert {p.relative_to(mine).as_posix(): p.read_bytes() for p in mine.rglob("*") if p.is_file()} == kept
+
+
 def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monkeypatch):
     """The service gone: the facts say so, and the library's merges and the notes are still kept."""
     adapter = seed(tmp_path)
@@ -770,6 +803,24 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
 
 
 # ---------- the Evolver ----------
+
+def test_the_evolver_runs_this_hermits_merge_program(tmp_path, monkeypatch):
+    """The merge program is this checkout's (its package root first on PYTHONPATH, as the task functions start their
+    server), with the config's own variables kept."""
+    from hermit.agent.evolver import loader
+    from hermit.agent.evolver.agent import CommandEvolver
+    from hermit.agent.evolver.base import Access, StepContext, Workspace
+    from hermit.hosts.inputs import PACKAGE_ROOT
+    ran = {}
+    monkeypatch.setattr(CommandEvolver, "step", lambda self, ctx: ran.update(ctx.params) or "ran")
+    places = {k: tmp_path / k for k in ("task_info", "history", "state", "scratch", "output")}
+    evolver, params = loader.instantiate(loader.find("rax"), {"env": {"GIT_TRACE": "0"}})
+    ctx = StepContext(workspace=Workspace(adapter=tmp_path / "a", learning_material=tmp_path / "m", **places),
+                      access=Access(), tools={}, params=params)
+    assert evolver.step(ctx) == "ran"
+    assert ran["command"] == [sys.executable, "-m", "hermit.agent.evolver.methods.rax.merge"]
+    assert ran["env"] == {"GIT_TRACE": "0", "PYTHONPATH": PACKAGE_ROOT}
+
 
 def test_the_evolver_takes_in_the_steps_sessions_in_order_and_says_why_it_left_one_out(tmp_path, monkeypatch):
     """Two sessions of one step from the same library: the first is merged, the second's index row conflicts with it
@@ -891,8 +942,8 @@ def _registration(tmp_path, rollout: str, inner: str, *, made: bool = True) -> P
     """A rollout's workspace where the framework makes it, with the run directory `prepare` makes beside it."""
     work = tmp_path / "logs" / "acting" / rollout / "workspaces" / inner / "work"
     work.mkdir(parents=True, exist_ok=True)
-    for part in ("published/runs", "published/episode_reviews", "sock") if made else ():
-        (work.parent / "rax" / part).mkdir(parents=True, exist_ok=True)
+    if made:
+        (work.parent / "rax" / "sock").mkdir(parents=True, exist_ok=True)
     return work
 
 
@@ -1112,8 +1163,9 @@ def test_the_judge_runs_the_formal_batch_on_raxs_python_without_raxs_session_var
 def test_the_configs_run_raxs_session_on_claude_code_in_the_task_sandbox_with_their_splits(tmp_path, rax_root,
                                                                                          monkeypatch):
     """Every config: RAX's task functions on the Claude Code agent, one session at a time, RAX's session variables,
-    no web tools, the task sandbox required and shown only RAX's agent Python, bridge and start prompt, the judge on
-    the host, the rax template and Evolver; training on the train split, and each evaluation on its own split."""
+    no web tools, one attempt, the task sandbox required and shown only RAX's agent Python, bridge and start prompt
+    and the service's run trees (read-only), the judge on the host, the rax template and Evolver; training on the
+    train split, and each evaluation on its own split."""
     from hermit.agent.acting import workspace as cli
     from hermit.config import Config
     monkeypatch.setenv("RAX_ROOT", str(rax_root))
@@ -1137,7 +1189,9 @@ def test_the_configs_run_raxs_session_on_claude_code_in_the_task_sandbox_with_th
         assert params["web_search"] is False and params["args"] == ["--mcp-config", A.CLAUDE_MCP, "--strict-mcp-config"]
         assert params["env"] == run_env and params["rax_root"] == "$RAX_ROOT", name
         assert d["environment"]["read"] == ["$RAX_ROOT/runtime/envs/host", "$RAX_ROOT/harness/mcp_bridge.py",
-                                             "$RAX_ROOT/auto_research_agent/START_PROMPT.md"], name
+                                             "$RAX_ROOT/auto_research_agent/START_PROMPT.md",
+                                             "$RAX_STATE/run-trees"], name
+        assert params["retries"] == 1, name                # a second attempt would start RAX's session again
         assert d["environment"]["env"] == ["RAX_SERVICE_URL"]
         assert d["sandbox"]["enabled"] is True and d["sandbox"]["enforce"] == "required"
         assert config.path(d["judge"]["path"]) == (EXAMPLE / "judge.py").resolve() and d["judge"]["mode"] == "host"
@@ -1298,6 +1352,9 @@ def test_a_run_trains_through_the_trainer_in_the_sandboxes_and_evaluates_its_fin
     [trained] = (tmp_path / "logs").glob("*/smoke-libero_spatial_0-*/workspaces/*/saw.json")
     saw = json.loads(trained.read_text())
     assert saw["library"] == [] and saw["socket_dir"] == str(trained.parent / "rax" / "sock")
+    # its run tree in the task sandbox: read, never written, and the other sessions' trees never listed
+    assert saw["run_tree_parts"] == ["episode_reviews", "runs"] and saw["run_tree_write"] == "EROFS"
+    assert saw["run_trees_listed"] == ("EACCES" if os.geteuid() else None)
     merged = json.loads(saw["merge"][1]["result"]["content"][0]["text"])
     assert merged["merged"] and merged["skills"] == ["grasp-bowl"], saw.get("merge_stderr")
 

@@ -14,15 +14,21 @@ rollout's directory, made outside the sandbox and named for its task.
                     layouts and episodes, and its formal layouts, which the judge plays after the session); RAX's
                     prepare_workspace makes its directory and workspace under RAX's artifact root, outside every
                     sandbox; the workspace comes back as a tar for `prepare` to write. RAX's frontend starts on a socket
-                    in the run's own directory (<run>/rax/sock), with the session's run tree, which the frontend writes
-                    and the agent reads, bound from <run>/rax/published onto <session>/published in the frontend's own
-                    mount namespace (bubblewrap): the agent sees that tree and nothing else of the session's directory.
-                    A rollout has one session: a workspace registers again (the framework's retry of a session the
-                    model never served) only while its session has spent nothing, and then starts afresh.
+                    in the run's own directory (<run>/rax/sock), with the session's run tree (which the frontend
+                    writes and the agent reads) bound from <state>/run-trees/<random> onto <session>/published in the
+                    frontend's own mount namespace (bubblewrap; the rest of its view is the host's). The trees are
+                    outside every sandbox: the task sandbox shows <state>/run-trees read-only, a directory that can be
+                    passed through but not listed, so a session reads its own tree (the reply names it) and writes
+                    none, as RAX's agent reads and never writes its run tree. A rollout has one session: a workspace
+                    registers again (a retry of the call) only while its session has spent nothing, and then starts
+                    afresh.
     POST /lease     {workspace, session}   by the task's `prepare`, once the session is wired: the connection stays
                     open while the process that runs the session lives (the task sandbox's worker). When it closes
                     before /finish ended the session (the CLI failed before its session, the call was stopped, and
                     `collect` never ran), the session is ended (`abandoned` in the ledger).
+    POST /explored  {workspace, session}   by the session's Stop hook: whether its exploration is closed, by RAX's
+                    launcher's own rule on the session's directory (services/agent_formal/checkpoint.py
+                    exploration_closed), never by asking the frontend, which a long call can keep busy.
     POST /finish    {workspace}   by the task's `collect` (and the judge): RAX's frontend stopped, as RAX's launcher
                     stops it when the agent ends; the session's state read from its directory.
     GET  /health
@@ -48,6 +54,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -61,6 +68,7 @@ HOME_NAME = "agent-home"       # RAX's CLI home of the session, unused here (the
 STOP_SECONDS = 120             # RAX's SERVER_STOP_SECONDS
 SOCKET = "robot.sock"
 PUBLISHED_PARTS = ("runs", "episode_reviews")   # RAX's PUBLISHED_PARTS
+TREES = "run-trees"            # <state>/run-trees/<random>: the sessions' run trees (environment.read in the configs)
 NANODOLLARS = 1_000_000_000    # RAX's billing unit (services/controller/billing.py)
 
 
@@ -158,6 +166,11 @@ class Service:
         self.registering = threading.Lock()                 # one registration at a time
         self.links = args.socket_links.resolve()
         self.links.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # The sessions' run trees, outside every sandbox: the task sandbox shows this directory read-only, and without
+        # its read bit no session can list it, only pass through it to its own tree (`register`)
+        self.trees = (args.state / TREES).resolve()
+        self.trees.mkdir(exist_ok=True)
+        self.trees.chmod(0o300)
         sys.path.insert(0, str(self.rax))
         self._reap()
 
@@ -190,7 +203,7 @@ class Service:
                  "rehearsals": sum(r.get("mode") == "rehearsal" for r in state.get("results", [])),
                  "exploration_used": state.get("exploration_started", 0),
                  "exploration_budget": len(configuration.get("exploration_seeds") or []),
-                 "gemini_usd": gemini_usd(state)}
+                 "gemini_usd": gemini_usd(state), "run_tree": entry.get("tree")}
         with self.ledger.lock:
             entry.update(finished=entry.get("finished") or time.time(), **facts, **mark)
             self.ledger.save()
@@ -219,7 +232,7 @@ class Service:
         if workspace != given.absolute() or not workspace.is_dir():
             raise ValueError(f"{given} is not a directory of its own (no link on its path)")
         mine = workspace.parent / "rax"
-        for part in ("", "published", *(f"published/{p}" for p in PUBLISHED_PARTS), "sock"):
+        for part in ("", "sock"):
             path = mine / part
             if path.is_symlink() or not path.is_dir():
                 raise ValueError(f"{path} must be a directory the task's prepare made")
@@ -262,16 +275,27 @@ class Service:
                 archive.add(path, arcname=relative, recursive=False)
         return config, base64.b64encode(buffer.getvalue()).decode()
 
-    def _start_frontend(self, config, workspace: Path, mine: Path) -> Frontend:
+    def _tree(self) -> Path:
+        """A session's run tree (RAX's published/: the parts its frontend writes), a fresh directory under the trees'
+        directory with a name no other session can learn: the task sandbox shows the trees read-only, and none can be
+        listed there."""
+        tree = self.trees / uuid.uuid4().hex
+        tree.mkdir(mode=0o700)
+        for part in PUBLISHED_PARTS:
+            (tree / part).mkdir(mode=0o700)
+        return tree
+
+    def _start_frontend(self, config, workspace: Path, mine: Path, tree: Path) -> Frontend:
         """RAX's start_frontend (harness/codex_cli/auto_research.py), in a mount namespace where the session's run tree
-        is the run's own published/, and with the socket in the run's sock/ (reached through a short link: a socket's
-        path is at most 107 bytes). No agent pid file: the sandboxed CLI's processes are not this host's to pause."""
+        is `tree` (outside every sandbox), and with the socket in the run's sock/ (reached through a short link: a
+        socket's path is at most 107 bytes). No agent pid file: the sandboxed CLI's processes are not this host's to
+        pause."""
         link = self.links / uuid.uuid4().hex[:12]
         link.symlink_to(mine / "sock", target_is_directory=True)
         socket = mine / "sock" / SOCKET
         socket.unlink(missing_ok=True)
         info_read, info_write = os.pipe()
-        args = ["bwrap", "--dev-bind", "/", "/", "--bind", str(mine / "published"), str(config.root / "published"),
+        args = ["bwrap", "--dev-bind", "/", "/", "--bind", str(tree), str(config.root / "published"),
                 "--info-fd", str(info_write), "--",
                 sys.executable, "-m", "services.controller.frontend",
                 "--config", str(config.root / "configuration.json"),
@@ -327,18 +351,23 @@ class Service:
                     old.stop()                              # the call run again: its first session ends here
             operator_input = self._configure(row)
             config, archive = self._workspace(operator_input)
-            frontend = self._start_frontend(config, workspace, mine)
+            tree = self._tree()
+            try:
+                frontend = self._start_frontend(config, workspace, mine, tree)
+            except BaseException:
+                shutil.rmtree(tree, ignore_errors=True)
+                raise
             from services.mcp_contract import Contract
             with self.ledger.lock:
                 self.frontends[key] = frontend
                 self.ledger.data[key] = {"task": row["id"], "rax_task": row["task"], "rollout": str(rollout),
-                                         "root": str(config.root), "session": config.root.name,
+                                         "root": str(config.root), "session": config.root.name, "tree": str(tree),
                                          "started": time.time(), "finished": None, "frontend_pid": frontend.pid,
                                          "superseded": ([*previous.get("superseded", []), previous["root"]]
                                                         if previous else [])}
                 self.ledger.save()
-        return {"ok": True, "workspace": archive, "session": config.root.name, "cpus": config.training.cpus,
-                "subagents": Contract.from_config(config).subagent_cap}
+        return {"ok": True, "workspace": archive, "session": config.root.name, "tree": str(tree),
+                "cpus": config.training.cpus, "subagents": Contract.from_config(config).subagent_cap}
 
     def finish(self, body: dict) -> dict:
         key = str(Path(str(body.get("workspace", ""))).resolve())
@@ -359,6 +388,20 @@ class Service:
         if entry is None or entry.get("finished") or entry.get("session") != session:
             raise ValueError("no open session of this workspace by that name")
         return key, session
+
+    def explored(self, body: dict) -> dict:
+        """Whether a session's exploration is closed (its Stop hook asks), by RAX's launcher's rule on the session's
+        directory (services/agent_formal/checkpoint.py exploration_closed: the marker RAX's frontend writes once
+        exploration is closed, or the submission), never by asking the frontend, which a long call can hold."""
+        key = str(Path(str(body.get("workspace", ""))).resolve())
+        with self.ledger.lock:
+            entry = self.ledger.data.get(key)
+        if entry is None or entry.get("session") != str(body.get("session") or ""):
+            raise ValueError("no session of this workspace by that name")
+        from services.agent_formal.checkpoint import exploration_closed
+        from services.controller.frontend import load_configuration
+        config = load_configuration(Path(entry["root"]) / "configuration.json")
+        return {"ok": True, "closed": bool(exploration_closed(config))}
 
     def lease_ended(self, key: str, session: str) -> None:
         """A lease's connection closed: the process that ran the session is gone. The session, if `collect` did not
@@ -410,7 +453,8 @@ def handler(service: Service):
                         pass
                     service.lease_ended(*held)
                     return
-                route = {"/register": service.register, "/finish": service.finish}.get(self.path)
+                route = {"/register": service.register, "/explored": service.explored,
+                         "/finish": service.finish}.get(self.path)
                 self._reply(route(body) if route else {"ok": False, "error": f"no route {self.path}"})
             except Exception as exc:  # a bad request is the session's error, not the service's end
                 self._reply({"ok": False, "error": f"{type(exc).__name__}: {exc}"})

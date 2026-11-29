@@ -15,4 +15,6 @@ skill with its evidence and images, or improve the library skill you used; commi
 before the session ends. Follow [continual-learning](.agents/skills/continual-learning/SKILL.md).
 
 On this robot a skill's frames are under `runtime/autonomous_controller/runs/<run>/frames/`, and a run is unattended
-when its code ran from start to end with no help from you, as in a rehearsal.
+when its code ran from start to end with no help from you, as in a rehearsal. A rehearsal and the formal evaluation
+run your registered bundle in a sandbox that shows only the bundle's own directory and `api/runtime.py`, never
+`skill-library/`: copy into the bundle what it uses of a library skill instead of importing it from there.

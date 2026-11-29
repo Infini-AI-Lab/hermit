@@ -24,6 +24,8 @@ agent:
   claude:
     web_search: false                # RAX's agent works offline (its DENIED_TOOLS: WebFetch, WebSearch)
     timeout_s: 172800                # Hermit's cap on a session (RAX sets none): 20 episodes and the work between
+    retries: 1                       # no second attempt: it would remove the session's workspace and log,
+                                     # and RAX never starts a session again (docs/methods/rax.md)
     args: [--mcp-config, .rax-mcp.json, --strict-mcp-config]   # RAX's: only the session's servers (prepare writes them)
     env:                             # RAX's Claude Code session (harness/claude_cli/auto_research.py agent_environment)
       MCP_TOOL_TIMEOUT: "1728300000"         # a robot call (a rehearsal) may block for days: (CALL_SECONDS + 300) ms
@@ -33,11 +35,12 @@ agent:
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000"
       ENABLE_PROMPT_CACHING_1H: "1"
       CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 1h
-environment:                         # the task sandbox: RAX's agent Python, MCP bridge and start prompt, nothing else
+environment:                         # the task sandbox: RAX's agent Python, MCP bridge, start prompt and run trees
   read:
     - $RAX_ROOT/runtime/envs/host
     - $RAX_ROOT/harness/mcp_bridge.py
     - $RAX_ROOT/auto_research_agent/START_PROMPT.md
+    - $RAX_STATE/run-trees           # the sessions' run trees (the service's): read-only, never listed
   env: [RAX_SERVICE_URL]             # the host's RAX service (launch.sh): its 127.0.0.1 port is forwarded
 judge:
   path: judge.py                     # on the host: RAX's formal batch of the submitted bundle on the row's layouts

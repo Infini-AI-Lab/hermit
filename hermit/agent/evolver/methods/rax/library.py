@@ -84,8 +84,10 @@ def located(repository: Path):
 
 def library_files(tree: Path) -> list[str]:
     """The library's files in `tree` (an adapter, or its copy in a workspace): README.md, INDEX.md and every file under
-    skills/ (none when there is no skills/: an empty library), as sorted POSIX paths. A link anywhere is refused: none
-    is ever read through."""
+    skills/ (none when there is no skills/: an empty library), as sorted POSIX paths, without Python's caches (the
+    __pycache__ directories and .pyc files the deployment leaves out: hermit.hosts.inputs), so an adapter and its
+    deployed copy are the same library. A link anywhere is refused: none is ever read through."""
+    from hermit.hosts.inputs import CACHES
     tree = Path(tree)
     found = []
     for name in ROOT_FILES:
@@ -101,7 +103,8 @@ def library_files(tree: Path) -> list[str]:
         for entry in [*dirs, *files]:
             if (here / entry).is_symlink():
                 raise rax.LibraryError(f"{(here / entry).relative_to(tree)}: links are not allowed in the library")
-        found += [(here / f).relative_to(tree).as_posix() for f in files]
+        dirs[:] = [d for d in dirs if d not in CACHES]
+        found += [(here / f).relative_to(tree).as_posix() for f in files if not f.endswith(".pyc")]
     return sorted(found)
 
 

@@ -57,9 +57,12 @@ What reaches the acting session: `ADAPTER.md` in its context, and through the RA
 `ADAPTER.md` holds RAX's two library paragraphs of `real/rainbow`'s `AGENTS.md` (the reading one with its lead-in
 shortened, "Teach later sessions" verbatim) between two of the port's: where the clone is, and where a LIBERO run's
 frames are (`runtime/autonomous_controller/runs/<run>/frames/`, where RAX's skill, written for its real robots, says
-`runtime/frames/`). Without an adapter (`--adapter none`) the session has none of these: it is RAX's LIBERO session as
-published. No existing template fits: none holds a repository of skills that sessions merge into through a checked
-merge.
+`runtime/frames/`) and that a bundle sees none of the library. RAX's skill lets a controller import library skills, as
+on its real robots, whose controllers run in the agent's workspace; on LIBERO a rehearsal and the formal batch run the
+bundle in RAX's bundle sandbox, which shows only the bundle's directory and `api/runtime.py`, so `ADAPTER.md` says to
+copy into the bundle what it uses of a library skill. Without an adapter (`--adapter none`) the session has none of
+these: it is RAX's LIBERO session as published. No existing template fits: none holds a repository of skills that
+sessions merge into through a checked merge.
 
 ## The session
 
@@ -68,21 +71,25 @@ Python): for each rollout, RAX's operator script makes the session's configurati
 (`scripts/configure_auto_research.py`), RAX's `prepare_workspace` makes its workspace (RAX's template, skills,
 `TASK.md`, the three demonstration images), and RAX's frontend serves its robot, episode, bundle and Gemini tools on a
 Unix socket. The frontend runs in a mount namespace of its own (bubblewrap) where the session's run tree is a
-directory beside the rollout's workspace, so the session reads its frames and traces there
-(`runtime/autonomous_controller`) and nothing else of RAX's session directory.
+directory of the service's (`<state>/run-trees/<random>`, `RAX_STATE`), which the task sandbox shows read-only
+(`environment.read`) and cannot list: the session reads its own frames and traces there
+(`runtime/autonomous_controller`), writes none of them and sees nothing else of RAX's session directory, as RAX's
+Claude Code sandbox lets its agent write only the workspace and the socket's directory.
 
 The session runs in the task sandbox (`hermit/agent/evolver/methods/rax/actor.py`): `prepare` registers with the
 service, writes RAX's workspace beside the deployment, and wires Claude Code as RAX's Claude Code launcher does:
 `CLAUDE.md` reads `AGENTS.md`, `.claude/skills` is `.agents/skills`, RAX's bridge (`harness/mcp_bridge.py`) to the
 socket as the MCP server `auto_research`, RAX's agent environment for its commands (RAX's Python first, the robot
-socket, offline package tools, thread limits) and RAX's relaunch policy as a Stop hook. With an adapter it builds the
-session's library repository from the adapter's files, clones it with RAX's `checkout`, and serves
-`skill_library_merge` (`library_server.py`: RAX's name, description, schema and refusal, and RAX's `merge` against
-that repository). The prompt is RAX's `START_PROMPT.md` in code mode. `collect` ends the session at the service and
-writes what the session merged into its library (a git bundle of the repository's main past its first commit, made in
-a fresh repository from copied objects) and the session's notes and code into the log. The judge, on the host, runs
-RAX's formal batch of the submitted bundle (the supervisor's `run_submission`, `formal.py`) on the row's formal
-layouts: the share of successful episodes, LIBERO's own binary check, errors counted as failures.
+socket, offline package tools, thread limits) and RAX's relaunch policy as a Stop hook (`stop_hook.py`: whether
+exploration is closed is RAX's launcher's own rule, `exploration_closed`, which the service applies to the session's
+directory; a service that does not answer counts as open). With an adapter it builds the session's library repository
+from the adapter's files, clones it with RAX's `checkout`, and serves `skill_library_merge` (`library_server.py`: RAX's
+name, description, schema and refusal, and RAX's `merge` against that repository). The prompt is RAX's `START_PROMPT.md`
+in code mode. `collect` ends the session at the service and writes what the session merged into its library (a git
+bundle of the repository's main past its first commit, made in a fresh repository from copied objects) and the session's
+notes and code into the log. The judge, on the host, runs RAX's formal batch of the submitted bundle (the supervisor's
+`run_submission`, `formal.py`) on the row's formal layouts: the share of successful episodes, LIBERO's own binary check,
+errors counted as failures.
 
 ## The step
 
@@ -133,11 +140,11 @@ URL, default `RAX_SERVICE_URL`) and `bin` (the CLI). The session's settings are 
 | Code | `libero-pro/native` 1767412 (LIBERO); the skill library of `real/rainbow` 36c926c | the same commits: RAX's operator script, workspace, frontend, supervisor, simulators, formal batch and skill library, unchanged | — |
 | Agent | Claude Code, Claude Opus 5.5 at xhigh, its own home, its servers alone (`--strict-mcp-config`); denied: the web tools, the subagent tools at a subagent cap of 0, edits of the workspace's `.claude/` and `.mcp.json`; its commands in Claude Code's own sandbox (writes in the workspace and the socket's directory) | the same model, effort, flags and deny rules (the project's `.claude/settings.json`, with `.rax-mcp.json` guarded too), on Hermit's Claude Code agent; its commands in the task sandbox (bubblewrap), so a command, unlike a file tool, can still write `.claude/`, and what it writes there runs in the same sandbox | the task sandbox is the boundary |
 | Prompt and workspace | `START_PROMPT.md`; `prepare_workspace` | the same, byte for byte; with an adapter, the library's clone, RAX's continual-learning skill and the two library paragraphs of `real/rainbow`'s `AGENTS.md` (`ADAPTER.md`) | the library is `real/rainbow`'s, which `libero-pro/native` lacks |
-| Robot tools | RAX's frontend, through RAX's bridge on a socket | the same, on the host; the run tree beside the workspace, which the agent can write (RAX's frontend reads it without following links) | the task sandbox shows only declared paths |
-| Relaunch | the launcher runs the CLI again (`--resume`) with `CONTINUE_PROMPT` while exploration is open, at most 3 times | a Stop hook continues the same CLI with the same prompt, without its clause about stopped background workers (here they run on) | Hermit runs one CLI per call |
-| Error relaunch, adaptation stage | relaunch after a provider error; up to 5 adaptation episodes on swap layouts (collection 6) | not ported: Hermit retries only a session the model never served; no adaptation | scope |
+| Robot tools | RAX's frontend, through RAX's bridge on a socket | the same, on the host; the run tree in the service's directory, shown read-only in the task sandbox (RAX's agent writes only its workspace and the socket's directory) | the task sandbox shows only declared paths |
+| Relaunch | the launcher runs the CLI again (`--resume`) with `CONTINUE_PROMPT` while exploration is open, at most 3 times | a Stop hook continues the same CLI with the same prompt, without its clause about stopped background workers (here they run on); exploration closed by the launcher's own rule (`exploration_closed`), which the service applies | Hermit runs one CLI per call |
+| Error relaunch, adaptation stage | relaunch after a provider error; up to 5 adaptation episodes on swap layouts (collection 6) | not ported: a session the provider stops serving ends there, scored 0 with its merges left out (Hermit judges no failed session, even one that submitted); Hermit's own second attempt is off (`claude.retries: 1`): it would remove the session's workspace and log and start the session again, which RAX never does; no adaptation | Hermit runs one CLI per call; scope |
 | Agent pause | the agent CLI and its processes are stopped (SIGSTOP) while a bundle is copied and rehearsed | not paused: the main turn waits on the call, but background commands and subagents run on; the bundle copied is the registered snapshot | the CLI's processes are in the task sandbox's process namespace, which the host's frontend cannot signal |
-| Bundles | run at the agent's workspace path, in a fresh bubblewrap sandbox and simulator per episode | run at RAX's session workspace path (not the Hermit workspace's); the same sandbox | RAX's supervisor names that path |
+| Bundles | run at the agent's workspace path, in a fresh bubblewrap sandbox and simulator per episode | run at RAX's session workspace path (not the Hermit workspace's); the same sandbox, which shows none of the skill library: `ADAPTER.md` says to copy into the bundle what it uses of a library skill | RAX's supervisor names that path; RAX's library comes from `real/rainbow`, whose controllers run in the agent's workspace |
 | Exploration | ≤ 20 episodes on fresh layouts (`env.seed(1000 + i)`), two environments, 600 s + 5 s per step | the same; each split's layouts its own (train 100-119, val 200-219, test 0-19) | disjoint splits |
 | Evaluation | each session's bundle on official init states 0-49 and on LIBERO-Pro's swap states 0-49 | one split per score: train on official 0-42, val on official 43-49, test on swap 0-49 (official 0-49 for the paper's table, `eval_official.yaml`) | held-out splits for a learned library |
 | Gemini | Gemini 3.8 Flash via OpenRouter, $10 per session | the same tool, on the host; no session cap (removed upstream before the pinned commit); each session's spend recorded (`gemini_usd`) | the pinned code |
@@ -156,15 +163,16 @@ skill in it passed RAX's checks twice (in the session and in the Evolver). RAX's
 the checks hold its format, not that the runs happened.
 
 The service trusts a session only with its workspace and task: it registers the one workspace the framework makes for a
-rollout, once (again only for a retry of a session that spent nothing), so a session cannot start a second session or a
-fresh budget. A session `prepare` registered but could not set up is ended at once; one whose `collect` cannot reach the
-service is ended by the judge; and one whose worker ends without `collect` (the CLI failed before its session, the call
-was stopped) is ended by the service when the worker's lease closes: a connection `prepare` opens and the worker holds,
-which goes with everything in the task sandbox. Gemini's calls (RAX's frontend on the host, OpenRouter) are outside
-Hermit's model layer and its usage accounting; their cost is in each session's facts and score (`gemini_usd`). The
-session's Claude Code calls go through Hermit's Claude Code agent (Model: the Claude login's model; Base Agent: Claude
-Code; Acting Agent: the CLI agent with RAX's task functions), with its login plan, timeout and usage. The Evolver calls
-no model.
+rollout, once (again only for a call run again whose session spent nothing; the configs run each call once), so a
+session cannot start a second session or a fresh budget. The sessions' run trees are the service's: the task sandbox
+shows them read-only and cannot list them, so a session reads its own and writes none. A session `prepare` registered
+but could not set up is ended at once; one whose `collect` cannot reach the service is ended by the judge; and one whose
+worker ends without `collect` (the CLI failed before its session, the call was stopped) is ended by the service when the
+worker's lease closes: a connection `prepare` opens and the worker holds, which goes with everything in the task
+sandbox. Gemini's calls (RAX's frontend on the host, OpenRouter) are outside Hermit's model layer and its usage
+accounting; their cost is in each session's facts and score (`gemini_usd`). The session's Claude Code calls go through
+Hermit's Claude Code agent (Model: the Claude login's model; Base Agent: Claude Code; Acting Agent: the CLI agent with
+RAX's task functions), with its login plan, timeout and usage. The Evolver calls no model.
 
 ## Example
 

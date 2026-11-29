@@ -23,5 +23,8 @@ from hermit.agent.evolver.base import StepContext, StepResult
 
 class RaxEvolver(CommandEvolver):
     def step(self, ctx: StepContext) -> StepResult:
+        from hermit.hosts.inputs import PACKAGE_ROOT
         command = [sys.executable, "-m", "hermit.agent.evolver.methods.rax.merge"]
-        return super().step(dataclasses.replace(ctx, params={**ctx.params, "command": command}))
+        # this hermit's merge, not another one the interpreter has installed (as the task functions start their server)
+        env = {**(ctx.params.get("env") or {}), "PYTHONPATH": PACKAGE_ROOT}
+        return super().step(dataclasses.replace(ctx, params={**ctx.params, "command": command, "env": env}))
