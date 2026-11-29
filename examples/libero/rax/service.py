@@ -19,6 +19,10 @@ rollout's directory, made outside the sandbox and named for its task.
                     mount namespace (bubblewrap): the agent sees that tree and nothing else of the session's directory.
                     A rollout has one session: a workspace registers again (the framework's retry of a session the
                     model never served) only while its session has spent nothing, and then starts afresh.
+    POST /lease     {workspace, session}   by the task's `prepare`, once the session is wired: the connection stays
+                    open while the process that runs the session lives (the task sandbox's worker). When it closes
+                    before /finish ended the session (the CLI failed before its session, the call was stopped, and
+                    `collect` never ran), the session is ended (`abandoned` in the ledger).
     POST /finish    {workspace}   by the task's `collect` (and the judge): RAX's frontend stopped, as RAX's launcher
                     stops it when the agent ends; the session's state read from its directory.
     GET  /health
@@ -345,6 +349,28 @@ class Service:
             return {"ok": False, "error": "no session registered for this workspace"}
         return {"ok": True, **self._end(entry, frontend)}
 
+    def lease(self, body: dict) -> tuple[str, str]:
+        """A session's lease (the task's `prepare`, once the session is wired): its key and its session, or a
+        refusal. The handler holds the connection until it closes (`lease_ended`)."""
+        key = str(Path(str(body.get("workspace", ""))).resolve())
+        session = str(body.get("session") or "")
+        with self.ledger.lock:
+            entry = self.ledger.data.get(key)
+        if entry is None or entry.get("finished") or entry.get("session") != session:
+            raise ValueError("no open session of this workspace by that name")
+        return key, session
+
+    def lease_ended(self, key: str, session: str) -> None:
+        """A lease's connection closed: the process that ran the session is gone. The session, if `collect` did not
+        end it and the workspace did not register again since, is ended now (`abandoned`)."""
+        with self.registering:                              # never while the workspace registers again
+            with self.ledger.lock:
+                entry = self.ledger.data.get(key)
+                if entry is None or entry.get("finished") or entry.get("session") != session:
+                    return
+                frontend = self.frontends.pop(key, None)
+            self._end(entry, frontend, abandoned=True)
+
     def stop(self) -> None:
         """The service's end (launch.sh's trap): every session still open is ended."""
         with self.ledger.lock:
@@ -373,6 +399,17 @@ def handler(service: Service):
         def do_POST(self):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if self.path == "/lease":
+                    held = service.lease(body)
+                    self._reply({"ok": True})
+                    self.wfile.flush()
+                    try:
+                        while self.rfile.read(1):                   # nothing comes: it ends with its process
+                            pass
+                    except OSError:
+                        pass
+                    service.lease_ended(*held)
+                    return
                 route = {"/register": service.register, "/finish": service.finish}.get(self.path)
                 self._reply(route(body) if route else {"ok": False, "error": f"no route {self.path}"})
             except Exception as exc:  # a bad request is the session's error, not the service's end

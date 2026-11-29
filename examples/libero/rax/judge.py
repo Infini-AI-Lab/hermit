@@ -7,7 +7,8 @@ the session had it); a session that submitted no bundle scores 0. The feedback n
 The session is the one the RAX service's ledger names for the run's workspace (the facts `collect` returned name the
 workspace; the ledger, outside every sandbox, names the session). Variables (launch.sh exports them): RAX_ROOT (the
 checkout), RAX_STATE (the service's directory: ledger.json), RAX_SERVICE_URL (to end a session `collect` did not end),
-RAX_KEY_FILE (the Gemini router's key, optional), RAX_FORMAL_TIMEOUT_S (default 86400)."""
+RAX_KEY_FILE (the Gemini router's key, optional), RAX_BIN (the directory of the bwrap RAX's bundle sandbox runs,
+first on the batch's PATH), RAX_FORMAL_TIMEOUT_S (default 86400)."""
 from __future__ import annotations
 
 import json
@@ -41,6 +42,8 @@ def _formal(root: str) -> dict:
         command += ["--key-file", os.environ["RAX_KEY_FILE"]]
     env = {k: v for k, v in os.environ.items() if not k.startswith("RAX_")}   # as RAX's launcher starts its services
     env["PYTHONPATH"] = str(rax)
+    if os.environ.get("RAX_BIN"):                       # the bwrap RAX's bundle sandbox runs (launch.sh: RAX_BWRAP)
+        env["PATH"] = os.environ["RAX_BIN"] + os.pathsep + env.get("PATH", "")
     done = subprocess.run(command, cwd=rax, env=env, capture_output=True, text=True,
                           timeout=float(os.environ.get("RAX_FORMAL_TIMEOUT_S", 86400)))
     if done.returncode:

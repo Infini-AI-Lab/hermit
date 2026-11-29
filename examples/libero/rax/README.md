@@ -60,6 +60,22 @@ done; done
 runtime/envs/host/bin/python scripts/libero_pro_doctor.py --gpu 0 --task libero_spatial_0
 ```
 
+RAX runs each rehearsal and formal episode in a fresh bubblewrap sandbox whose `/tmp` it caps with `bwrap --size`.
+RHEL 9's bubblewrap (0.6.3) takes no `--size`, and every episode would fail at its start: `launch.sh` refuses such a
+bwrap. `RAX_BWRAP` names a newer one for RAX's processes only (the service, its frontends, the judge's formal
+batches); hermit's own sandboxes keep the one on `PATH`:
+
+```bash
+conda create -y -p ~/bwrap-env -c conda-forge bubblewrap=0.9.0    # then: export RAX_BWRAP=~/bwrap-env/bin/bwrap
+```
+
+On a host whose GPUs also run other processes' CUDA work, NVIDIA's EGL can break under the simulators: `start_episode`
+then fails in LIBERO's depth check (`get_real_depth_map`'s range assertion) or hangs. `RAX_RENDER=cpu` renders with
+Mesa's llvmpipe instead (Mesa's EGL must be installed): `launch.sh` gives RAX a simulator Python (`LIBERO_PRO_PYTHON`,
+which RAX's `services/libero_pro/process.py` reads) that selects Mesa's software EGL device (`egl_device.py` finds it)
+and no CUDA device, at `nice 10` with two llvmpipe threads. Physics is unchanged; the images differ from NVIDIA's by
+renderer noise, so a run with it says so beside its results.
+
 The sessions run on the machine's Claude login ([Claude subscription](../../../docs/guides/claude-subscription.md):
 `claude setup-token`, then `CLAUDE_CODE_OAUTH_TOKEN`). RAX's Gemini perception tool (`gemini_generate`, which the
 paper's sessions had) needs an OpenRouter key file (`RAX_KEY_FILE`); without one the sessions run without it.
@@ -70,6 +86,8 @@ From this folder:
 
 ```bash
 export RAX_ROOT=/path/to/rax RAX_SIM_GPU=0 RAX_KEY_FILE=~/.codex/secrets/openrouter_api_key
+export RAX_BWRAP=~/bwrap-env/bin/bwrap       # where the system's bwrap takes no --size (above)
+export RAX_RENDER=cpu                         # where other processes' CUDA shares the GPUs (above)
 RAX_CONFIG=smoke.yaml ./launch.sh                                     # the smoke
 ./launch.sh                                                           # train: forty sessions, one per step
 RAX_CONFIG=eval_val.yaml ./launch.sh eval --adapter rax-libero/ckpt-step-20   # validation, per checkpoint
