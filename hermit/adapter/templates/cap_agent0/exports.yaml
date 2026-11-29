@@ -1,0 +1,30 @@
+# What the acting agent receives: no ADAPTER.md (CaP-Agent0's prompt is cap-x's), and the skill library as the reader
+# `library` renders it (context_tool: the harness calls it once per task, never the agent): its documentation goes
+# after the engine's API documentation in the prompt, its code before every program.
+context: ADAPTER.md
+tools:
+  - name: library
+    description: >-
+      The skill library for the acting agent: its functions documented as cap-x documents an API (text), and its
+      code (source). Called by the harness once per task (context_tool in exports.yaml), never by the agent.
+    entrypoint: interface.py:library
+    input_schema:
+      type: object
+      properties:
+        query: {type: string}
+        task: {type: object}
+      additionalProperties: false
+    output_schema:
+      type: object
+      properties:
+        text: {type: string}
+        source: {type: string}
+        functions: {type: array, items: {type: string}}
+      required: [text, source, functions]
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      idempotentHint: true
+      openWorldHint: false
+context_tool: library
+internal: [interface.py, skill_library.py]

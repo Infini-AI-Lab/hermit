@@ -151,6 +151,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   library's clone and RAX's `skill_library_merge`). RAX's library code is vendored unchanged with its license.
   `examples/libero/rax/`: LIBERO's forty tasks on RAX's LIBERO-PRO backend (its host service, judge and formal
   batch), with disjoint train, validation and test splits, a smoke and the paper's protocol.
+- CaP-Agent0 (CaP-X, arXiv:2603.22435; capgym/cap-x at acac62f): the `cap-agent0@1.0` template (the skill
+  library, `skill_library.py`, rendered by its context tool and checked against the cap-harness engine's program
+  rules), the acting agent `hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor` (cap-x's trial loop on the
+  engine: the multi-turn loop replayed per turn, the Visual Differencing Module, the parallel ensemble; every call one
+  `Direct` call), and the `cap_agent0` Evolver (cap-x's library compile, `setting: paper` for the paper's single
+  pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
+  functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
+  (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
