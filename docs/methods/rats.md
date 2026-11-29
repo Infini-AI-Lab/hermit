@@ -59,7 +59,8 @@ RATs at three seams only:
 
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
 directory, reaches no network but the model endpoint and RATs' vision services on their loopback ports (SAM3 8114,
-Contact-GraspNet 8115, PyRoki 8116, GraspGen 5556, Molmo 8122), and sees one GPU. It hides what no row reads: the
+Contact-GraspNet 8115, PyRoki 8116, GraspGen 5556, Molmo 8122), and sees one GPU (none with `render: cpu`). It
+hides what no row reads: the
 checkout's git history, its `outputs/` and logs, the skill libraries the authors learned (`skill_library/*.json`
 holding any learned skill, `capx-baseline/skill_libraries/`), and in play every LIBERO-PRO suite's BDDL files and
 init states but the original LIBERO suites'.
@@ -133,8 +134,14 @@ At the pinned commit `--no-skill-reuse` stops storing extracted skills and the s
 planner's retrieval from the frozen library (`rats/loop/lifelong_loop.py`; the flag's help text in `run_rats.py`
 says otherwise, the batch driver's comment agrees with the code). The row's score is the share of its trials that
 succeeded; a trial that never ran counts as failed. `--adapter none` is RATs' no-library condition (the reduced
-API's primitives, `skill_library/libero_nonpriv_skills.json`: the paper's "No Play"). RATs' `docs/evaluation.md`
-runs five trials a task; `RATS_ROWS_ARGS="--test-states 0-4"` writes that test split.
+API's primitives, `skill_library/libero_nonpriv_skills.json`: the paper's "No Play"). The two conditions differ in
+more than the learned skills: a play library carries play's primitive records (`libero_skills.json`, the full API's
+12, three of which the reduced API lacks: `get_object_pose`, `sample_grasp_pose`,
+`get_object_3d_points_and_masks_from_language`), the no-library condition the reduced API's own 26, and RATs'
+planner reads the primitives from the library file. RATs' own evaluation does the same (its `docs/evaluation.md`
+seeds the batch driver with the play snapshot's `skills.json` as it is), so final against none is RATs' comparison
+of a play library with none, not of learned skills on equal primitives. RATs' `docs/evaluation.md` runs five trials
+a task; `RATS_ROWS_ARGS="--test-states 0-4"` writes that test split.
 
 The test's environment config is RATs' own for LIBERO-PRO: `env_configs/libero/rats_libero_pro_nonpriv.yaml`, the
 reduced skill-library API on GraspGen (port 5556), as the batch driver defaults to; play's is
@@ -164,7 +171,10 @@ vision calls are dropped; `true` for a model that takes video), `price` (overrid
 which RATs names `openai/<id>`, else `chat`), `gpus` and `per_gpu` (default 2), `play_config` and `exec_config` (an
 env config of RATs' checkout or of the run's folder), `rats_args` (more `run_rats.py` flags; a play row refuses
 those that name its scene or output, or put the test tasks into play), `env` (more variables for RATs' process; a
-secret-looking name is refused), `service_ports`, `robot_descriptions` (the cache of the robot descriptions RATs'
+secret-looking name is refused), `render` (`gpu`, the default: NVIDIA's EGL on the row's GPU, as RATs runs; `cpu`:
+Mesa's llvmpipe through EGL and no GPU, for a host whose GPUs run other processes' CUDA work, which on Hopper GPUs
+silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, default 2), `mesa_egl_vendor`
+(Mesa's glvnd vendor file), `service_ports`, `robot_descriptions` (the cache of the robot descriptions RATs'
 IK loads: the sandbox has no network to fetch them), `scratch` (RATs' output directories: videos, generated BDDL,
 attempt artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s`, `max_retries`.
 
@@ -185,6 +195,7 @@ attempt artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s`, `max_retri
 | Videos in vision calls | the verifiers and the diagnoser attach the attempt's videos (Gemini takes them) | dropped with RATs' `_strip_videos_from_messages`, images and text kept (`video: true` keeps them) | GLM 5.3 Flash refuses video input (HTTP 400); RATs does the same for its fallback models; a deviation |
 | Evaluation | RATs Exec (batch driver) and plug-in into CaP-Agent0 | RATs Exec, one row per batch-driver job | the plug-in mode runs a second code base (`capx-baseline/`); not ported |
 | Test trials | 10 per task in the paper (600); 5 in `docs/evaluation.md` | 10 (`test.yaml`); 5 with `--test-states 0-4`; all 50 in `test_full.yaml` | the paper's Table 1 |
+| Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe) | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run |
 | Vision services | auto-launched from the env config | started once by `serve.sh` from RATs' own server modules, shared by the rows | concurrent rows share them; acceptable |
 | Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
 | Grasp service at test | GraspGen (NVlabs/GraspGen, which RATs does not install) | GraspGen, set up beside RATs (README); Contact-GraspNet as a recorded deviation | RATs ships no GraspGen setup |

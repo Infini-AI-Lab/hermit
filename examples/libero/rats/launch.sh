@@ -11,7 +11,8 @@
 #   RATS_SMOKE=1 ./launch.sh train | test | val                       # smoke.yaml, smoke_val.yaml
 #
 # Variables: RATS_ROOT (RATs' checkout with its .venv, README.md), RATS_GPUS (the GPUs RATs renders LIBERO on),
-# RATS_GRASP (graspgen, the default: RATs' LIBERO-PRO config; graspnet: env_configs/rats_libero_pro_graspnet.yaml),
+# RATS_RENDER (gpu, the default: NVIDIA's EGL on those GPUs; cpu: Mesa's llvmpipe through EGL, no GPU, for a host
+# whose GPUs run other processes' CUDA work, README.md), RATS_GRASP (graspgen, the default: RATs' LIBERO-PRO config; graspnet: env_configs/rats_libero_pro_graspnet.yaml),
 # RATS_OUT (the runs, default runs/ here: the rows, the Trainer's records, the actor's logs and RATs' output
 # directories), RATS_ROWS_ARGS (rows.py's options: --play, --tasks, --val-states, --test-states, --full-states),
 # HERMIT_PYTHON (default python), FIREWORKS_API_KEY (the configs' model; it stays in Hermit's process). Any further
@@ -23,7 +24,6 @@ cd "$HERE"
 RATS_ROOT="$(cd "$RATS_ROOT" && pwd)"
 [[ -x "$RATS_ROOT/.venv/bin/python" && -f "$RATS_ROOT/scripts/run_rats.py" ]] \
   || { echo "$RATS_ROOT: not a RATs checkout with its .venv (README.md)" >&2; exit 1; }
-: "${RATS_GPUS:?set RATS_GPUS to the GPUs RATs renders LIBERO on, e.g. 1,3}"
 # The RATs commit this example was written against; another one is run, but named.
 PINNED=1fd2ef56857cfde6d5d815fc49a9fe9b0a531beb
 ACTUAL="$(git -C "$RATS_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -48,6 +48,12 @@ else
 fi
 ! grep -q "model: fireworks/" "$CONFIG" || : "${FIREWORKS_API_KEY:?set FIREWORKS_API_KEY}"
 EXTRA=()
+case "${RATS_RENDER:-gpu}" in
+  gpu) : "${RATS_GPUS:?set RATS_GPUS to the GPUs RATs renders LIBERO on, e.g. 1,3 (or RATS_RENDER=cpu)}"
+       EXTRA+=("agent.params.gpus=$RATS_GPUS") ;;
+  cpu) EXTRA+=("agent.params.render=cpu") ;;
+  *) echo "RATS_RENDER is gpu or cpu" >&2; exit 2 ;;
+esac
 case "${RATS_GRASP:-graspgen}" in
   graspgen) GRASP=5556 ;;
   graspnet) GRASP=8115; EXTRA+=("agent.params.exec_config=env_configs/rats_libero_pro_graspnet.yaml") ;;
@@ -88,5 +94,5 @@ RUN="$(sed -n 's/^  run_name: *\([^ #]*\).*/\1/p' "$CONFIG" | head -1)"
 if [[ "$MODE" == train ]]; then CMD=train; DIR="$OUT"; else CMD=eval; DIR="$OUT/$MODE"; fi
 exec "$HERMIT" -m hermit.cli "$CMD" --config "$CONFIG" "data.tasks=$ROWS/tasks" \
   "data.train=$ROWS/splits/$(split train)" "data.test=$ROWS/splits/$(split test)" "agent.params.rats_root=$RATS_ROOT" \
-  "agent.params.gpus=$RATS_GPUS" "agent.params.logs=$DIR/actor-logs" "agent.params.scratch=$DIR/rats" \
+  "agent.params.logs=$DIR/actor-logs" "agent.params.scratch=$DIR/rats" \
   "trainer.output_dir=$DIR" "trainer.tree_dir=$OUT/trees/$RUN" ${EXTRA[@]+"${EXTRA[@]}"} "$@"

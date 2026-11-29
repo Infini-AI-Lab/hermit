@@ -561,6 +561,31 @@ def test_the_actor_sends_the_first_evaluations_reasoning_effort_unless_told_othe
     assert layered["extra_body"] == {"reasoning_effort": "low"} and "effort" not in layered
 
 
+def test_the_actor_renders_with_mesa_on_the_cpu_only_when_told(tmp_path):
+    """`render: cpu` (a host whose GPUs run other processes' CUDA work, which on Hopper GPUs silently invalidates a
+    live EGL context's reads): Mesa the only EGL vendor, no CUDA device, llvmpipe's threads bounded; RATs' own
+    NVIDIA EGL otherwise."""
+    root = fake_rats(tmp_path / "RATs")
+    home = tmp_path / "home"
+    vendor = tmp_path / "50_mesa.json"
+    vendor.write_text("{}")
+
+    def env_of(params, render):
+        actor = A.RatsActor({"rats_root": str(root), **params}, tmp_path)
+        return actor._environment("exec", root, Path(sys.executable), home, "http://127.0.0.1:1/v1", "m", "chat",
+                                  actor._render() if render is None else render)
+    env, shown = env_of({"mesa_egl_vendor": str(vendor), "render": "cpu"}, None)
+    assert (env["__EGL_VENDOR_LIBRARY_FILENAMES"], env["CUDA_VISIBLE_DEVICES"], env["HERMIT_RATS_RENDER"],
+            env["LP_NUM_THREADS"]) == (str(vendor), "", "cpu", "2")
+    assert vendor in shown                                     # a vendor file outside /usr: shown read-only
+    env, _ = env_of({}, None)
+    assert not {"__EGL_VENDOR_LIBRARY_FILENAMES", "CUDA_VISIBLE_DEVICES", "HERMIT_RATS_RENDER"} & set(env)
+    with pytest.raises(FileNotFoundError, match="Mesa's EGL"):
+        env_of({"mesa_egl_vendor": str(tmp_path / "missing.json")}, "cpu")
+    with pytest.raises(ValueError, match="agent.params.render"):
+        A.RatsActor({"render": "vulkan"}, tmp_path)._render()
+
+
 def test_the_actor_refuses_a_row_or_a_setting_that_would_leak_or_misplace_a_run(tmp_path):
     root = fake_rats(tmp_path / "RATs")
     base = {"rats_root": str(root), "python": sys.executable, "logs": str(tmp_path / "logs"),
@@ -800,3 +825,35 @@ def test_a_row_that_times_out_or_crashes_keeps_what_finished_and_says_why(tmp_pa
     out = A.RatsActor({**params, "env": {}}, tmp_path).run(row, None)
     assert out.output["ran"] == 0 and out.output["error"] == "run_rats.py exited with 3"
     assert out.extra["session_failed"].startswith("run_rats.py exited with 3 (see ")
+
+
+def _mesa_software_egl() -> bool:
+    """Whether this host's EGL lists Mesa's software device with Mesa the only vendor (the runner's lookup)."""
+    if not Path(A.MESA_EGL_VENDOR).is_file():
+        return False
+    found = subprocess.run([sys.executable, "-c", "import runner; print(runner.software_egl_device())"],
+                           cwd=str(A.RUNNER.parent), capture_output=True, text=True, timeout=60,
+                           env={"PATH": os.environ["PATH"], "__EGL_VENDOR_LIBRARY_FILENAMES": A.MESA_EGL_VENDOR})
+    return found.returncode == 0 and found.stdout.strip().isdigit()
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
+@pytest.mark.skipif(not _mesa_software_egl(), reason="needs Mesa's EGL with its software (llvmpipe) device")
+def test_a_cpu_rendered_row_binds_no_gpu_and_renders_on_mesas_software_device(tmp_path, provider, monkeypatch):
+    """With `render: cpu` the row needs no GPU and the sandbox binds none; inside it the runner points MuJoCo's EGL
+    backend at Mesa's software device as the sandbox lists it."""
+    bound = []
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: bound.append(list(gpus)) or [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "render": "cpu", "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {"FAKE_RATS_PROBE": "1"}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 1}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert out.output["ran"] == 1 and not out.output["error"] and out.extra["rats"]["gpu"] is None
+    assert all(g == [] for g in bound)
+    [probe] = (tmp_path / "scratch").glob("test-*/rats/probe-1.json")
+    env = json.loads(probe.read_text())["env"]
+    assert env["MUJOCO_EGL_DEVICE_ID"].isdigit() and env["CUDA_VISIBLE_DEVICES"] == ""
+    assert env["__EGL_VENDOR_LIBRARY_FILENAMES"] == A.MESA_EGL_VENDOR

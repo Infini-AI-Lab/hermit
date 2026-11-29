@@ -25,6 +25,9 @@ The seams:
    from state/loop.json before it and saved after it; everything else RATs carries already lives in its output
    directory, which its own --resume reads.
 
+HERMIT_RATS_RENDER=cpu (the actor's `render: cpu`, Mesa the only EGL vendor) points MuJoCo's EGL backend at Mesa's
+software device as this sandbox lists it (MUJOCO_EGL_DEVICE_ID): where RATs renders, not what it does.
+
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
 process. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
 """
@@ -80,6 +83,29 @@ def route_models(url: str, dialect: str, video: bool = True) -> None:
         def query_llm(messages, *args, **kwargs):
             return query(base_agent._strip_videos_from_messages(messages), *args, **kwargs)
         base_agent.query_llm = query_llm
+
+
+def software_egl_device() -> int:
+    """The index of Mesa's software (llvmpipe) EGL device in EGL's device list (eglQueryDevicesEXT), the numbering
+    MuJoCo's and robosuite's EGL backends take from MUJOCO_EGL_DEVICE_ID."""
+    import ctypes
+    egl = ctypes.CDLL("libEGL.so.1")
+    egl.eglGetProcAddress.argtypes = [ctypes.c_char_p]
+    egl.eglGetProcAddress.restype = ctypes.c_void_p
+    devices, string = egl.eglGetProcAddress(b"eglQueryDevicesEXT"), egl.eglGetProcAddress(b"eglQueryDeviceStringEXT")
+    if not devices or not string:
+        raise RuntimeError("render: cpu, but EGL has no device enumeration (EGL_EXT_device_enumeration)")
+    query_devices = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p),
+                                     ctypes.POINTER(ctypes.c_int))(devices)
+    query_string = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int)(string)
+    count = ctypes.c_int()
+    query_devices(0, None, ctypes.byref(count))
+    handles = (ctypes.c_void_p * max(count.value, 1))()
+    query_devices(count.value, handles, ctypes.byref(count))
+    for index in range(count.value):
+        if b"EGL_MESA_device_software" in (query_string(handles[index], 0x3055) or b""):    # EGL_EXTENSIONS
+            return index
+    raise RuntimeError("render: cpu, but EGL lists no Mesa software device (Mesa's EGL with llvmpipe)")
 
 
 # ---------- seams 2 and 3: the loop ----------
@@ -233,6 +259,8 @@ def main(argv=None) -> int:
     (out / "hermit").mkdir(parents=True, exist_ok=True)
     os.chdir(root)                                  # RATs' paths are relative to its checkout
     sys.path.insert(0, str(root))
+    if os.environ.get("HERMIT_RATS_RENDER") == "cpu":
+        os.environ["MUJOCO_EGL_DEVICE_ID"] = str(software_egl_device())
     route_models(os.environ["HERMIT_RATS_URL"], os.environ.get("HERMIT_RATS_DIALECT", "chat"),
                  video=os.environ.get("HERMIT_RATS_VIDEO", "1") != "0")
     results: list = []

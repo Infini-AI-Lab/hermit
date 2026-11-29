@@ -18,7 +18,7 @@ A row is one of two modes (examples/libero/rats/rows.py writes them):
 The sandbox shows RATs' checkout and venv read-only, less what no row may read (its git history, its runs, the skill
 libraries the authors learned, and in play every LIBERO-PRO suite besides the original LIBERO ones), writes only the
 row's RATs output directory, reaches no network but the model endpoint and RATs' vision services on their loopback
-ports, and sees one GPU. Every model call of RATs goes to an endpoint of this process (hermit.agent.base.endpoint, over
+ports, and sees one GPU (none with `render: cpu`, which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes to an endpoint of this process (hermit.agent.base.endpoint, over
 one Direct call each, Layer 1) that sends it to the run's model with the provider's key, which the sandbox never holds,
 and counts its tokens and cost.
 
@@ -49,6 +49,8 @@ PLAY_CONFIG = "env_configs/libero/rats_libero_play.yaml"
 EXEC_CONFIG = "env_configs/libero/rats_libero_pro_nonpriv.yaml"
 # RATs' vision services on their fixed loopback ports: SAM3, Contact-GraspNet, PyRoki, GraspGen, Molmo
 SERVICE_PORTS = (8114, 8115, 8116, 5556, 8122)
+# Mesa's EGL vendor file (glvnd): as the only EGL vendor, RATs' MuJoCo renders with Mesa's llvmpipe on the CPU
+MESA_EGL_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 # What of RATs' checkout no row reads: its git history (and the submodules' under it), its runs and their logs, the
 # libraries its authors learned (capx-baseline's preserved ones; skill_library's learned files are found by content),
 # LIBERO's demonstrations when downloaded
@@ -272,6 +274,16 @@ class RatsActor(Agent):
         name = self.params.get("rats_model") or (f"openai/{spec['model']}" if dialect == "openai" else spec["model"])
         return str(name), dialect
 
+    def _render(self) -> str:
+        """Where RATs' MuJoCo renders: `gpu` (RATs' setup: NVIDIA's EGL on the row's GPU) or `cpu` (Mesa's llvmpipe
+        through EGL, no GPU: for a host whose GPUs run other processes' CUDA work, which on Hopper GPUs silently
+        invalidates a live EGL context's reads)."""
+        render = str(self.params.get("render") or "gpu")
+        if render not in ("gpu", "cpu"):
+            raise ValueError(f"agent.params.render: gpu (NVIDIA's EGL on the row's GPU) or cpu (Mesa's llvmpipe "
+                             f"through EGL), not {render!r}")
+        return render
+
     # ---- one row ----
 
     def run(self, task: dict, adapter: Path | None, environment=None) -> RunOutput:
@@ -299,18 +311,19 @@ class RatsActor(Agent):
         args, shown = self._prepare(task, mode, adapter, root, out, scratch)
         spec = self._model()
         rats_model, dialect = self._rats_model(spec)
+        render = self._render()
         from hermit.agent.base.endpoint import ChatEndpoint
         from hermit.agent.model.direct import Direct
         from hermit.agent.model.llm import ChatClient
         meter = _Meter(ChatClient.from_spec(spec, max_retries=int(p.get("max_retries", 4)),
                                             retry_wait=float(p.get("retry_wait", 4.0)), retry_wait_max=60.0,
                                             timeout=float(p.get("call_timeout_s", 900))))
-        gpus = self.gpus()
-        gpu = gpus.take()
+        gpus = self.gpus() if render == "gpu" else None        # cpu: no GPU, no GPU slot
+        gpu = gpus.take() if gpus is not None else None
         endpoint = held = None
         try:
             endpoint = ChatEndpoint(Direct({}, meter)).start()
-            env, cache = self._environment(mode, root, python, home, endpoint.url, rats_model, dialect)
+            env, cache = self._environment(mode, root, python, home, endpoint.url, rats_model, dialect, render)
             command = [str(python), str(RUNNER), mode, "--rats-root", str(root), "--out", str(out), *args]
             held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
@@ -322,7 +335,8 @@ class RatsActor(Agent):
         finally:
             if endpoint is not None:
                 endpoint.close()
-            gpus.give(gpu)
+            if gpus is not None:
+                gpus.give(gpu)
             if held is not None:
                 held.close()
             shutil.rmtree(home, ignore_errors=True)
@@ -398,10 +412,10 @@ class RatsActor(Agent):
         return str(own), [own]
 
     def _environment(self, mode: str, root: Path, python: Path, home: Path, url: str, rats_model: str,
-                     dialect: str) -> tuple[dict, list[Path]]:
+                     dialect: str, render: str = "gpu") -> tuple[dict, list[Path]]:
         """RATs' runtime environment (its docs/setup.md and the batch driver's), and nothing of this process's: no
-        key, no token; and what the sandbox must show for it besides the checkout (a robot-description cache of the
-        run's own)."""
+        key, no token; and what the sandbox must show for it besides the checkout (a robot-description cache or a
+        Mesa vendor file of the run's own)."""
         libero = root / LIBERO_FILES
         (home / ".libero").mkdir(parents=True, exist_ok=True)
         # LIBERO asks for its paths on stdin without this file (RATs' docs/setup.md)
@@ -420,6 +434,18 @@ class RatsActor(Agent):
         cache = self.path(os.path.expandvars(str(self.params.get("robot_descriptions")
                                                  or (root / ".cache" / "robot_descriptions"))))
         env["ROBOT_DESCRIPTIONS_CACHE"] = str(cache)
+        shown = [] if cache.is_relative_to(root) or not cache.exists() else [cache]
+        if render == "cpu":
+            # Mesa the only EGL vendor; no CUDA device, so robosuite takes MUJOCO_EGL_DEVICE_ID, which the runner
+            # sets to Mesa's software device as the sandbox lists it; llvmpipe's threads bounded
+            vendor = self.path(os.path.expandvars(str(self.params.get("mesa_egl_vendor") or MESA_EGL_VENDOR)))
+            if not vendor.is_file():
+                raise FileNotFoundError(f"agent.params.render: cpu renders with Mesa's EGL, whose vendor file {vendor} "
+                                        "is missing (install Mesa's EGL, or render on a GPU)")
+            env.update({"__EGL_VENDOR_LIBRARY_FILENAMES": str(vendor), "CUDA_VISIBLE_DEVICES": "",
+                        "HERMIT_RATS_RENDER": "cpu", "LP_NUM_THREADS": str(int(self.params.get("render_threads", 2)))})
+            if not vendor.is_relative_to("/usr"):          # the sandbox shows /usr
+                shown.append(vendor)
         if mode == "exec":
             env["RATS_VERIFIER_STRICT_BENCHMARK"] = "1"   # only the native task_completed counts (docs/evaluation.md)
         for name in ROLE_MODELS:
@@ -429,7 +455,7 @@ class RatsActor(Agent):
                 raise ValueError(f"agent.params.env: {key} looks like a secret; RATs' process holds none (its model "
                                  "calls go through the actor's endpoint)")
             env[str(key)] = str(value)
-        return env, ([] if cache.is_relative_to(root) or not cache.exists() else [cache])
+        return env, shown
 
     def _confine(self, command: list[str], *, mode: str, root: Path, python: Path, env: dict, writable: list[Path],
                  readable: list[Path], home: Path, gpu: int | None, port: int, log: Path):
