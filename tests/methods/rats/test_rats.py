@@ -4,12 +4,17 @@ in a sandbox of its own behind a metered endpoint (actor.py), the Evolver that a
 (evolver.py), and the example's judge and configs (examples/libero/rats/), through the Trainer and `evaluate`.
 
 RATs is a stand-in written here (FAKE_RATS): the modules the runner touches, with the code paths it relies on as RATs
-has them at the commit the example pins (Playful-RATs/RATs 1fd2ef5): scripts/run_rats.py main (its flags), the
-iteration loop of LifelongLoop.run (`for i in range(start, num_iterations): self._iteration = i + 1`, an exception
-saved as the iteration's error record, each record saved as iteration_<n>.json) and its resume after the last saved
-iteration (rats/loop/lifelong_loop.py), query_llm's routing (rats/agents/base_agent.py: `_get_api_config`, the
-`openai/` prefix stripped for OPENAI_API_URL, Bedrock and the Gemini proxy first) and genai_backend.is_available. The
-LIBERO env's init state is (seed - 1) % 50 with seed the iteration's number (rats/envs/simulators/libero.py). The
+has them at the commit the example pins (Playful-RATs/RATs 1fd2ef5): scripts/run_rats.py main and build_parser (its
+flags), the iteration loop of LifelongLoop.run (`for i in range(start, num_iterations): self._iteration = i + 1`, an
+exception saved as the iteration's error record, each record saved as iteration_<n>.json) and its resume after the
+last saved iteration (rats/loop/lifelong_loop.py), the live environment the next iteration reads (its BDDL file under
+the environment creator's folder, LIBERO's `bddl_file_name` behind RATs' wrappers) and the custom verifier RATs keeps
+for it, the parallel sub-agents as worker processes ([sys.executable, scripts/run_subagent_worker.py]), the Verifier's
+vote (the program ran and any of native, structured custom, visual; a video when it has two frames or more), the video
+encoders of the feedback generator and the per-step verifier, query_llm's routing (rats/agents/base_agent.py:
+`_get_api_config`, the `openai/` prefix stripped for OPENAI_API_URL, Bedrock and the Gemini proxy first) and
+genai_backend.is_available. The LIBERO env's init state is (seed - 1) % 50 with seed the iteration's number
+(rats/envs/simulators/libero.py). The
 provider is a local HTTP server answering as an OpenAI-compatible endpoint does. No simulator, no GPU (the sandbox's
 GPU binding is the one stand-in at its edge), no network."""
 import importlib.util
@@ -122,16 +127,105 @@ FAKE_RATS = {
             SENT.append({"url": url, "headers": headers, "payload": payload})
             return {"content": body["choices"][0]["message"]["content"]}
         ''',
-    "rats/loop/lifelong_loop.py": '''
-        import json, os, socket, time
-        from pathlib import Path
+    # RATs' Verifier as its verify() combines its votes: success = the program ran and (native or structured custom or
+    # visual); the visual verifier sends a video when it has two frames or more, else the frames as images
+    "rats/agents/verifier.py": '''
         from rats.agents import base_agent
+
+        class Verifier:
+            def _frames_to_video_url(self, frames, *, max_frames=24, fps=6):
+                return "data:video/mp4;base64,VVVV" if len(frames) >= 2 else None
+
+            def _run_custom_verifier(self, code, env):
+                return {"success": False}
+
+            def _run_visual_verifier(self, execution_result, task_proposal, artifact_image_path=None):
+                frames = execution_result.get("frames") or []
+                if frames:
+                    video = self._frames_to_video_url(frames) if len(frames) >= 2 else None
+                    media = [video] if video else [f"data:image/png;base64,{f}" for f in frames[:8]]
+                    base_agent.query_llm([{"role": "user", "content": [
+                        {"type": "text", "text": f"did the robot {task_proposal['language']}"},
+                        *({"type": "image_url", "image_url": {"url": u}} for u in media)]}])
+                return {"success": bool(execution_result.get("vlm_says")), "confidence": 0.9}
+
+            def verify(self, execution_result, task_proposal, env=None, artifact_dir=None, **kwargs):
+                reward = float(execution_result.get("reward", 0.0) or 0.0)
+                completed = bool(execution_result.get("task_completed", False))
+                ran = bool(execution_result.get("success", False))
+                native = completed or reward >= 0.99
+                custom = self._run_custom_verifier("", env) if task_proposal.get("custom_verifier_code") else {}
+                visual = self._run_visual_verifier(execution_result, task_proposal)
+                votes = {"native": native, "structured_custom": custom.get("success") is True,
+                         "visual_custom": visual.get("success") is True}
+                return {"success": ran and any(votes.values()), "reward": reward, "task_completed": completed,
+                        "evidence": {"execution_success": ran, "verifier_votes": votes,
+                                     "visual_custom_verifier": visual}}
+        ''',
+    "rats/agents/feedback_generator.py": '''
+        class FeedbackGenerator:
+            @staticmethod
+            def _frames_to_video_data_url(frames, *, label, fps=20):
+                return "data:video/mp4;base64,WWWW", {"label": label, "frame_count": len(frames), "fps": fps}
+        ''',
+    "rats/agents/per_step_verifier.py": '''
+        def video_file_to_data_url(path, mime=None):
+            return "data:video/mp4;base64,XXXX"
+        ''',
+    # RATs' parallel sub-agent worker: a process of its own, which builds its own environment and calls the model
+    "scripts/run_subagent_worker.py": '''
+        import argparse, json, sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+        def main():
+            ap = argparse.ArgumentParser()
+            ap.add_argument("--approach")
+            ap.add_argument("--output-json")
+            a = ap.parse_args()
+            from rats.agents import base_agent
+            try:
+                base_agent.query_llm([{"role": "user", "content": f"sub-agent: {a.approach}"}])
+                out = {"success": True, "url": base_agent.SENT[-1]["url"], "argv0": sys.argv[0]}
+            except Exception as exc:
+                out = {"success": False, "error": str(exc)}
+            Path(a.output_json).write_text(json.dumps(out))
+            return 0
+
+        if __name__ == "__main__":
+            raise SystemExit(main())
+        ''',
+    "rats/loop/lifelong_loop.py": '''
+        import json, os, socket, subprocess, sys, time
+        from pathlib import Path
+        from rats.agents import base_agent, feedback_generator, per_step_verifier
+        from rats.agents.verifier import Verifier
 
         LIBERO = Path("rats/third_party/LIBERO-PRO/libero/libero")
 
         class FailureMemory:
             def __init__(self):
                 self._episodes_since_last_distill = 0
+
+        class Problem:                                  # LIBERO's problem, which keeps its BDDL file's name
+            def __init__(self, path):
+                self.bddl_file_name = str(path)
+
+        class Wrapped:                                  # RATs' code env > its simulator > LIBERO handle > render env
+            def __init__(self, path, depth):
+                setattr(self, ("low_level_env", "handle", "env", "env")[depth],
+                        Wrapped(path, depth + 1) if depth < 3 else Problem(path))
+
+        def bddl_of(env):
+            return Path(env.low_level_env.handle.env.env.bddl_file_name)
+
+        class EnvironmentCreator:
+            def __init__(self, out):
+                self.bddl_dir = out / "generated_bddl"
+
+            def _instantiate_libero_env(self, bddl_path, old_env):
+                assert Path(bddl_path).read_text().startswith("(define (problem")
+                return Wrapped(bddl_path, 0)
 
         def shown(path):
             if path.is_dir():
@@ -145,6 +239,10 @@ FAKE_RATS = {
                 self._iters_since_skill_proposal = self._iters_since_curate = 0
                 self._iter_history_for_curator = []
                 self.failure_memory = FailureMemory()
+                self._bootstrap_activity = None
+                self._active_custom_verifier_code = self._active_custom_verifier_goal = ""
+                self.env = Wrapped(LIBERO / "bddl_files/libero_spatial/a.bddl", 0)    # the config's bootstrap task
+                self.env_creator = EnvironmentCreator(self.out) if args.explore else None
                 if args.resume:
                     done = [int(f.stem.split("_")[1]) for f in Path(args.resume).glob("iteration_*.json")]
                     self._iteration = max(done, default=0)
@@ -178,6 +276,8 @@ FAKE_RATS = {
                 except OSError:
                     frozen = True
                 info = {"git": shown(Path(".git")), "outputs": shown(Path("outputs")),
+                        "dotenv": shown(Path(".env")), "openrouterkey": shown(Path(".openrouterkey")),
+                        "perturbation_specs": shown(Path("rats/third_party/LIBERO-PRO/libero_ood")),
                         "authors_library": shown(Path("skill_library/learned_by_authors.json")),
                         "primitives": shown(Path("skill_library/libero_skills.json")),
                         "held_out": shown(LIBERO / "bddl_files/libero_object_swap"),
@@ -185,6 +285,39 @@ FAKE_RATS = {
                         "reached_closed_port": reached, "wrote_rats_root": wrote, "library_frozen": frozen,
                         "env": dict(os.environ)}
                 (self.out / f"probe-{n}.json").write_text(json.dumps(info))
+
+            def _set_api_output_dir(self, env):
+                self.api_output_dir = self.out
+
+            def _dispatch_parallel_subagents(self, k):
+                # one worker process per approach, as RATs starts them: [sys.executable, its worker script, ...]
+                worker = Path(__file__).resolve().parent.parent.parent / "scripts" / "run_subagent_worker.py"
+                procs, outs = [], []
+                for i in range(k):
+                    outs.append(self.out / f"sub_w{i}.json")
+                    procs.append(subprocess.Popen([sys.executable, str(worker), "--approach", f"approach {i}",
+                                                   "--output-json", str(outs[-1])]))
+                for proc in procs:
+                    proc.wait(timeout=60)
+                return [json.loads(o.read_text()) for o in outs]
+
+            def attempts(self, n, record):
+                # RATs' attempts: each verified; FAKE_RATS_VLM_ONLY's iterations fail LIBERO's check on the first one,
+                # with the VLM judging it solved; FAKE_RATS_NATIVE_LATER's pass it on the second
+                vlm_only = str(n) in os.environ.get("FAKE_RATS_VLM_ONLY", "").split(",")
+                later = str(n) in os.environ.get("FAKE_RATS_NATIVE_LATER", "").split(",")
+                frames = [f"F{i}" for i in range(int(os.environ.get("FAKE_RATS_FRAMES", "0")))]
+                for attempt in (1, 2):
+                    completed = (not vlm_only) if attempt == 1 else later
+                    v = Verifier().verify({"success": True, "task_completed": completed,
+                                           "reward": 1.0 if completed else 0.0, "frames": frames,
+                                           "vlm_says": vlm_only and attempt == 1}, {"language": f"task {n}"})
+                    record[f"verification_attempt_{attempt}"] = {
+                        "success": v["success"], "reward": v["reward"], "task_completed": v["task_completed"],
+                        "details": v["evidence"]}
+                    if v["success"]:
+                        break
+                record.update(success=bool(v["success"]), total_attempts=attempt)
 
             def _run_one_iteration(self):
                 n = self._iteration
@@ -203,12 +336,36 @@ FAKE_RATS = {
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
                     {"type": "image_url", "image_url": {"url": "data:video/mp4;base64,BBBB"}}]}])
                 library = json.loads(Path(self.args.skill_library).read_text())
-                record = {"iteration": n, "success": True, "total_attempts": 2, "counters_before": before,
-                          "sent": base_agent.SENT[-1], "init_state": (n - 1) % 50,
-                          "library": [s["name"] for s in library if not s.get("is_primitive")]}
+                record = {"iteration": n, "counters_before": before, "sent": base_agent.SENT[-1],
+                          "init_state": (n - 1) % 50,
+                          "library": [s["name"] for s in library if not s.get("is_primitive")],
+                          "media": {"verifier": Verifier()._frames_to_video_url(["a", "b"]),
+                                    "feedback": feedback_generator.FeedbackGenerator._frames_to_video_data_url(
+                                        ["a", "b"], label="trajectory_video")[0],
+                                    "per_step": per_step_verifier.video_file_to_data_url("step.mp4"),
+                                    "diagnoser": os.environ.get("RATS_DIAGNOSER_VISUAL_INPUT", "video")}}
+                self.attempts(n, record)
                 if not self.args.explore:
                     record.update(suite=self.args.libero_suite, task=self.args.libero_task)
                     return record
+                # the scene: the one the last iteration left; a new one generated unless its creation fails, when
+                # RATs falls back to the current one (with the custom verifier RATs keeps for it)
+                if self._bootstrap_activity is None:
+                    self._bootstrap_activity = bddl_of(self.env).stem
+                record.update(scene_before=bddl_of(self.env).name, verifier_before=self._active_custom_verifier_code)
+                if str(n) in os.environ.get("FAKE_RATS_ENV_FAIL", "").split(","):
+                    record["_env_created"] = False
+                else:
+                    self.env_creator.bddl_dir.mkdir(parents=True, exist_ok=True)
+                    path = self.env_creator.bddl_dir / f"put_it_{n}_0123abcd.bddl"
+                    path.write_text(f"(define (problem LIBERO_Tabletop_Manipulation)\\n  (:language put it {n})\\n)\\n")
+                    self.env = self.env_creator._instantiate_libero_env(path, self.env)
+                    self._active_custom_verifier_code = f"def check_{n}(env): return True"
+                    self._active_custom_verifier_goal = f"put it {n}"
+                    record["_env_created"] = True
+                record["bootstrap"] = self._bootstrap_activity
+                if os.environ.get("FAKE_RATS_SUBAGENTS"):
+                    record["subagents"] = self._dispatch_parallel_subagents(int(os.environ["FAKE_RATS_SUBAGENTS"]))
                 self._iters_since_curate += 1
                 self._iters_since_skill_proposal += 1
                 self._iter_history_for_curator.append({"iteration": n})
@@ -233,21 +390,33 @@ FAKE_RATS = {
         from pathlib import Path
         from rats.loop.lifelong_loop import LifelongLoop
 
-        def main():
+        def build_parser():
             ap = argparse.ArgumentParser()
-            for flag in ("--config", "--env-type", "--iterations", "--output-dir", "--skill-library", "--resume",
-                         "--libero-suite", "--libero-task"):
+            for flag in ("--config", "--env-type", "--output-dir", "--skill-library", "--resume", "--libero-suite"):
                 ap.add_argument(flag)
-            for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory"):
+            ap.add_argument("--iterations", type=int, default=10)
+            ap.add_argument("--libero-task", type=int)
+            ap.add_argument("--max-retries", type=int, default=5)
+            for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory",
+                         "--proposer-include-eval-task-context"):
                 ap.add_argument(flag, action="store_true")
-            args = ap.parse_args(sys.argv[1:])
+            return ap
+
+        def main():
+            args = build_parser().parse_args(sys.argv[1:])
             out = Path(args.output_dir)
             out.mkdir(parents=True, exist_ok=True)
             (out / "fake_argv.json").write_text(json.dumps(sys.argv[1:]))
-            LifelongLoop(args).run(int(args.iterations))
+            LifelongLoop(args).run(args.iterations)
         ''',
-    "env_configs/libero/rats_libero_play.yaml": "env: {}\n",
-    "env_configs/libero/rats_libero_pro_nonpriv.yaml": "env: {}\n",
+    # RATs' env configs name the vision services each uses (api_servers): play's three, the test's with GraspGen
+    "env_configs/libero/rats_libero_play.yaml": "env: {}\napi_servers:\n  - {port: 8116}\n  - {port: 8115}\n"
+                                                "  - {port: 8114}\n",
+    "env_configs/libero/rats_libero_pro_nonpriv.yaml": "env: {}\napi_servers:\n  - {port: 8116}\n  - {port: 5556}\n"
+                                                       "  - {port: 8114}\n",
+    ".env": "OPENAI_API_KEY=sk-in-rats-checkout\n",                 # provider keys RATs loads when present
+    ".openrouterkey": "sk-or-in-rats-checkout\n",
+    "rats/third_party/LIBERO-PRO/libero_ood/ood_task.yaml": "libero_goal_task: open the bottom drawer\n",
     ".git/HEAD": "ref: refs/heads/main\n",
     "outputs/authors_run/iteration_1.json": "{}\n",
     "rats/third_party/LIBERO-PRO/libero/libero/bddl_files/libero_spatial/a.bddl": "(define (problem a))\n",
@@ -325,6 +494,12 @@ def runner(root: Path, out: Path, args: list[str], url: str, *, model: str = "gl
                           capture_output=True, text=True, timeout=120)
 
 
+def crash(root: Path) -> None:
+    """RATs' run_rats.py exiting with 3 before any iteration (its parser kept)."""
+    script = root / "scripts" / "run_rats.py"
+    script.write_text(script.read_text() + "\n\ndef main():\n    raise SystemExit(3)\n")
+
+
 def adapter_of(tmp: Path, skills: list | str | None = None, files: dict | None = None) -> Path:
     """The template's seed as an adapter (its metadata too), with its library or state files replaced."""
     adapter = tmp / "adapter"
@@ -390,21 +565,45 @@ def test_the_check_refuses_state_rats_could_not_resume_from(tmp_path):
     assert CHECK.check(str(tmp_path / "missing"))[0]["path"] == "skills.json"
 
 
+def test_the_check_takes_one_scene_its_bddl_and_custom_verifier(tmp_path):
+    bddl = "; generated\n(define (problem LIBERO_Tabletop_Manipulation)\n  (:language put it)\n)\n"
+    scene = {"bddl": "put_it_0123abcd.bddl", "custom_verifier_code": "def check(env): return True",
+             "custom_verifier_goal": "put it"}
+    good = adapter_of(tmp_path / "good", None, {"state/scene/scene.json": scene,
+                                                "state/scene/put_it_0123abcd.bddl": bddl})
+    assert problems(good) == []
+    for files, problem in (
+            ({"state/scene/scene.json": {**scene, "bddl": "../skills.json"}}, "names its `bddl`"),
+            ({"state/scene/scene.json": {**scene, "bddl": "gone.bddl"}}, "names gone.bddl, which is missing"),
+            ({"state/scene/scene.json": scene, "state/scene/put_it_0123abcd.bddl": "import os\n"},
+             "not a BDDL problem definition"),
+            ({"state/scene/scene.json": scene, "state/scene/put_it_0123abcd.bddl": bddl,
+              "state/scene/other_0123abcd.bddl": bddl}, "one scene: one BDDL file"),
+            ({"state/scene/scene.json": {**scene, "custom_verifier_code": 3}}, "are strings"),
+            ({"state/scene/notes.txt": "x"}, "off the adapter's surface")):
+        bad = adapter_of(tmp_path / str(len(problem)), None, files)
+        assert any(problem in p for p in problems(bad)), (files, problems(bad))
+
+
 # ---------- the rows and splits ----------
 
 def test_the_splits_share_no_task_and_hold_the_papers_protocol():
     splits = Rw.build(50, Rw.states("43-49"), Rw.states("0-9"), Rw.states("0-49"))
-    assert {k: len(v) for k, v in splits.items()} == {"train": 50, "val": 40, "test": 60, "test_full": 80,
+    assert {k: len(v) for k, v in splits.items()} == {"train": 50, "val": 39, "test": 60, "test_full": 80,
                                                       "smoke_train": 1, "smoke_val": 1, "smoke_test": 1}
     ids = {k: {r["id"] for r in v} for k, v in splits.items() if not k.startswith("smoke")}
     assert sum(map(len, ids.values())) == len(set().union(*ids.values()))      # no row in two splits
     assert all(r["mode"] == "play" for r in splits["train"])                    # play has no benchmark task
     suites = {k: {r["suite"] for r in splits[k]} for k in ("val", "test", "test_full")}
     assert suites["val"] == {"libero_spatial", "libero_object", "libero_goal", "libero_10"}   # the original LIBERO
+    # less play's bootstrap task, which play starts in and falls back to
+    assert Rw.BOOTSTRAP == ("libero_spatial", 0) and Rw.BOOTSTRAP not in {(r["suite"], r["task_id"]) for r in
+                                                                          splits["val"] + splits["smoke_val"]}
     assert suites["val"].isdisjoint(suites["test_full"]) and suites["test"] < suites["test_full"]
     assert sum(r["trials"] for r in splits["test"]) == 600                     # Table 1: 60 tasks x states 0-9
     assert {(r["first_state"], r["trials"]) for r in splits["test"]} == {(0, 10)}
     assert {(r["first_state"], r["trials"]) for r in splits["val"]} == {(43, 7)}
+    assert sum(r["trials"] for r in splits["val"]) == 273
     assert sum(r["trials"] for r in splits["test_full"]) == 4000
     assert splits["smoke_test"][0]["suite"] == "libero_object_swap" and splits["smoke_val"][0]["first_state"] == 43
     for bad in ("0-50", "9-3", "x"):
@@ -413,6 +612,7 @@ def test_the_splits_share_no_task_and_hold_the_papers_protocol():
     small = Rw.build(10, Rw.states("43-49"), Rw.states("0-1"), Rw.states("0-49"), Rw.task_ids("0-1"))
     assert (len(small["test"]), sum(r["trials"] for r in small["test"])) == (12, 24)   # a reduced Table 1
     assert {r["task_id"] for r in small["val"] + small["test"] + small["test_full"]} == {0, 1}
+    assert len(small["val"]) == 7 and small["smoke_val"][0]["task_id"] == 1
     for bad in ("3-10", "5-2", "x"):
         with pytest.raises(Exception, match="task ids"):
             Rw.task_ids(bad)
@@ -430,7 +630,7 @@ def test_the_rows_are_written_as_task_directories_the_view_reads_back(tmp_path):
     assert "network_mode" in (tmp_path / "tasks" / "play-001" / "task.toml").read_text()
 
 
-# ---------- the runner: RATs' own entry point, three seams ----------
+# ---------- the runner: RATs' own entry point, four seams ----------
 
 def test_the_runner_resumes_a_play_iteration_and_hands_back_its_state(tmp_path, chat):
     root = fake_rats(tmp_path / "RATs")
@@ -459,6 +659,10 @@ def test_the_runner_resumes_a_play_iteration_and_hands_back_its_state(tmp_path, 
     assert record["sent"]["payload"]["model"] == "glm-x" and "max_tokens" in record["sent"]["payload"]
     assert chat.seen == ["propose a task for iteration 2"]
     assert chat.media == [["data:image/png", "data:video/mp4"]]                 # the videos kept by default
+    assert set(record["media"].values()) == {"data:video/mp4;base64,VVVV", "data:video/mp4;base64,WWWW",
+                                             "data:video/mp4;base64,XXXX", "video"}
+    # seam 3, the scene: none saved before (the bootstrap task), the one this iteration generated saved after it
+    assert (record["scene_before"], record["bootstrap"]) == ("a.bddl", "a")
     back = out / "hermit" / "adapter"
     assert [s["name"] for s in json.loads((back / "skills.json").read_text()) if not s["is_primitive"]] == \
         ["place_on_2"]
@@ -476,6 +680,10 @@ def test_the_runner_resumes_a_play_iteration_and_hands_back_its_state(tmp_path, 
     result = json.loads((out / "hermit" / "result.json").read_text())
     assert [(i["iteration"], i["success"], i["skills_learned"]) for i in result["iterations"]] == \
         [(2, True, ["place_on_2"])] and result["error"] is None
+    assert result["scene"] == {"saved": "put_it_2_0123abcd.bddl"}
+    assert json.loads((back / "state" / "scene" / "scene.json").read_text())["custom_verifier_code"] == \
+        "def check_2(env): return True"
+    assert json.loads((back / "state" / "loop.json").read_text())["_bootstrap_activity"] == "a"
 
 
 def test_the_runner_runs_an_exec_row_in_its_init_states_with_the_library_frozen(tmp_path, chat):
@@ -498,8 +706,10 @@ def test_the_runner_runs_an_exec_row_in_its_init_states_with_the_library_frozen(
     assert records[9]["error_type"] == "RuntimeError"                         # RATs' own record of a failed trial
     # RATs' OpenAI form for an openai/ model: the prefix stripped, as for OPENAI_API_URL
     assert records[8]["sent"]["payload"]["model"] == "gpt-x" and "max_completion_tokens" in records[8]["sent"]["payload"]
-    # a model that takes no video: RATs' _strip_videos_from_messages on every call, the images kept
+    # a model that takes no video: each vision call built from images, as RATs builds it without a video, and
+    # RATs' _strip_videos_from_messages on every call
     assert chat.media == [["data:image/png"], ["data:image/png"]]
+    assert records[8]["media"] == {"verifier": None, "feedback": None, "per_step": None, "diagnoser": "frames"}
     result = json.loads((out / "hermit" / "result.json").read_text())
     assert [(i["iteration"], i["success"]) for i in result["iterations"]] == [(8, True), (9, False), (10, True)]
     assert result["iterations"][1]["error"] == "RuntimeError: the env did not instantiate"
@@ -511,12 +721,120 @@ def test_a_play_iteration_that_crashes_hands_back_what_rats_saved_and_says_why(t
     out = tmp_path / "out"
     out.mkdir()
     shutil.copy(TEMPLATE / "skills.json", out / "skills.json")
-    (root / "scripts" / "run_rats.py").write_text("def main():\n    raise SystemExit(3)\n")
+    crash(root)
     run = runner(root, out, ["play", "--config", A.PLAY_CONFIG], chat.url)
     assert run.returncode == 1
     result = json.loads((out / "hermit" / "result.json").read_text())
     assert result["error"] == "run_rats.py exited with 3" and result["iterations"] == []
     assert json.loads((out / "hermit" / "adapter" / "skills.json").read_text()) == PRIMITIVES
+
+
+def test_an_exec_trial_succeeds_on_libero_s_own_check_and_not_on_the_vlm_s_alone(tmp_path, chat):
+    """Seam 4: in exec RATs' Verifier counts its native vote alone, so a trial the VLM alone judges solved goes on to
+    its next attempt; the visual verifier's result stays in the evidence, its verdict not counted. Play keeps RATs'
+    own three votes. With no video the visual verifier sends its sampled frames as images."""
+    root = fake_rats(tmp_path / "RATs")
+    out, library = tmp_path / "out", tmp_path / "library.json"
+    library.write_text(json.dumps(PRIMITIVES))
+    env = {"FAKE_RATS_VLM_ONLY": "1,2", "FAKE_RATS_NATIVE_LATER": "1", "FAKE_RATS_FRAMES": "3",
+           "HERMIT_RATS_VIDEO": "0"}
+    run = runner(root, out, ["exec", "--config", A.EXEC_CONFIG, "--skills", str(library), "--suite",
+                             "libero_goal_task", "--task", "3", "--trials", "2"], chat.url, env=env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    one, two = (json.loads((out / f"iteration_{n:03d}.json").read_text()) for n in (1, 2))
+    assert (one["success"], one["total_attempts"], two["success"], two["total_attempts"]) == (True, 2, False, 2)
+    first = one["verification_attempt_1"]
+    assert first["success"] is False and first["details"]["verifier_votes"]["visual_custom"] is False
+    assert first["details"]["visual_custom_verifier"] == {"confidence": 0.9, "vote": True, "counted": False}
+    result = json.loads((out / "hermit" / "result.json").read_text())
+    assert [(i["success"], i["native"]["success"], i["native"]["attempt"]) for i in result["iterations"]] == \
+        [(True, True, 2), (False, False, 2)]
+    verifier_calls = [m for text, m in zip(chat.seen, chat.media) if text.startswith("did the robot")]
+    assert verifier_calls and all(m == ["data:image/png"] * 3 for m in verifier_calls)   # frames, no video
+    (tmp_path / "log").mkdir()
+    record = A.RatsActor({}, tmp_path)._collect({"suite": "libero_goal_task", "task_id": 3, "first_state": 0,
+                                                 "trials": 2}, "exec", out, tmp_path / "log")
+    assert [(t["success"], t["rats_success"]) for t in record["trials"]] == [(True, True), (False, False)]
+    play = tmp_path / "play"
+    play.mkdir()
+    shutil.copy(TEMPLATE / "skills.json", play / "skills.json")
+    run = runner(root, play, ["play", "--config", A.PLAY_CONFIG], chat.url, env={"FAKE_RATS_VLM_ONLY": "1"})
+    assert run.returncode == 0, run.stdout + run.stderr
+    played = json.loads((play / "iteration_001.json").read_text())
+    assert (played["success"], played["total_attempts"]) == (True, 1)          # RATs' play counts the VLM's vote
+
+
+def test_rats_sub_agent_workers_start_through_the_runner_and_reach_the_endpoint(tmp_path, chat):
+    """RATs starts its parallel sub-agents as processes of their own ([sys.executable, its worker script]); they start
+    through `runner.py worker`, so their calls reach the endpoint as the loop's do."""
+    root = fake_rats(tmp_path / "RATs")
+    out = tmp_path / "out"
+    out.mkdir()
+    shutil.copy(TEMPLATE / "skills.json", out / "skills.json")
+    run = runner(root, out, ["play", "--config", A.PLAY_CONFIG], chat.url, env={"FAKE_RATS_SUBAGENTS": "2"})
+    assert run.returncode == 0, run.stdout + run.stderr
+    workers = json.loads((out / "iteration_001.json").read_text())["subagents"]
+    assert [w["success"] for w in workers] == [True, True], workers
+    assert {w["url"] for w in workers} == {chat.url + "/chat/completions"}
+    assert {w["argv0"] for w in workers} == {str(root / "scripts" / "run_subagent_worker.py")}
+    assert sorted(t for t in chat.seen if t.startswith("sub-agent")) == ["sub-agent: approach 0",
+                                                                          "sub-agent: approach 1"]
+
+
+def test_a_play_iteration_starts_in_the_scene_the_last_one_left(tmp_path, chat):
+    """Seam 3, the scene: RATs' next iteration reads the scene the last one left (its fallback when the next one's
+    cannot be created); each process saves it (its BDDL and custom verifier, in state/scene/) and the next rebuilds it
+    with RATs' environment creator, as a continuous run keeps it."""
+    root = fake_rats(tmp_path / "RATs")
+    state = None
+    seen = {}
+    for n, env in ((1, {}), (2, {"FAKE_RATS_ENV_FAIL": "2"}), (3, {})):
+        out = tmp_path / f"out{n}"                     # as the actor lays an adapter out: skills.json and state/
+        out.mkdir()
+        shutil.copy(TEMPLATE / "skills.json", out / "skills.json")
+        if state is not None:
+            shutil.copytree(state, out, dirs_exist_ok=True)
+        run = runner(root, out, ["play", "--config", A.PLAY_CONFIG], chat.url, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        record = json.loads((out / f"iteration_{n:03d}.json").read_text())
+        seen[n] = (record["scene_before"], record["verifier_before"], record["bootstrap"], record["_env_created"],
+                   json.loads((out / "hermit" / "result.json").read_text())["scene"])
+        state = out / "hermit" / "adapter" / "state"
+    bddl = "put_it_{}_0123abcd.bddl".format
+    assert seen[1] == ("a.bddl", "", "a", True, {"saved": bddl(1)})
+    assert seen[2] == (bddl(1), "def check_1(env): return True", "a", False, {"restored": bddl(1), "saved": bddl(1)})
+    assert seen[3] == (bddl(1), "def check_1(env): return True", "a", True, {"restored": bddl(1), "saved": bddl(3)})
+    assert sorted(p.name for p in (state / "scene").iterdir()) == [bddl(3), "scene.json"]
+    adapter = adapter_of(tmp_path)
+    shutil.copytree(state, adapter / "state")
+    assert problems(adapter) == []
+
+
+def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_path, chat):
+    """RATs' parser reads a row's arguments with the run's rats_args: a flag that changes what the row is, in any
+    spelling the parser takes (an abbreviation, `--flag=value`), refuses the row before RATs runs."""
+    root = fake_rats(tmp_path / "RATs")
+    library = tmp_path / "library.json"
+    library.write_text(json.dumps(PRIMITIVES))
+    play = ["play", "--config", A.PLAY_CONFIG]
+    test = ["exec", "--config", A.EXEC_CONFIG, "--skills", str(library), "--suite", "libero_goal_task", "--task", "3"]
+    for i, (args, extra, refused) in enumerate((
+            (play, ["--proposer-include-eval"], "--proposer-include-eval-task-context to True"),
+            (play, ["--output-d=/elsewhere"], "--output-dir to '/elsewhere'"),
+            (play, ["--libero-sui=libero_object_swap"], "--libero-suite to 'libero_object_swap'"),
+            (test, ["--iterations=9"], "--iterations to 9"),
+            (test, ["--skill-library", str(tmp_path / "other.json")], "--skill-library to"),
+            (play, ["--no-such-flag"], "parser refused the arguments"))):
+        out = tmp_path / f"out{i}"
+        out.mkdir()
+        shutil.copy(TEMPLATE / "skills.json", out / "skills.json")
+        run = runner(root, out, [*args, *(f"--rats-arg={a}" for a in extra)], chat.url)
+        assert run.returncode == 1, (extra, run.stdout + run.stderr)
+        error = json.loads((out / "hermit" / "result.json").read_text())["error"]
+        assert refused in error and not (out / "fake_argv.json").exists(), (extra, error)
+    out = tmp_path / "fine"
+    run = runner(root, out, [*test, "--rats-arg=--max-retries=3"], chat.url)     # a flag that leaves the row alone
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 # ---------- the actor's rows, read on the host ----------
@@ -525,20 +843,27 @@ def test_an_exec_rows_trials_are_its_iterations_and_one_that_never_ran_fails(tmp
     out, log = tmp_path / "out", tmp_path / "log"
     (out / "hermit").mkdir(parents=True)
     log.mkdir()
+    native = {"attempt": 1, "task_completed": True, "reward": 1.0, "program_ran": True, "success": True}
     (out / "hermit" / "result.json").write_text(json.dumps({"iterations": [
-        {"iteration": 8, "success": True, "total_attempts": 1}, {"iteration": 10, "success": False}]}))
-    for n in (8, 10, 11):
+        {"iteration": 8, "success": True, "total_attempts": 1, "native": native},
+        {"iteration": 10, "success": False, "native": {**native, "task_completed": False, "success": False}},
+        {"iteration": 11, "success": True, "native": {**native, "task_completed": False, "success": False}},
+        {"iteration": 12, "success": True, "native": None}]}))
+    for n in (8, 10, 11, 13):                   # 13: a record of no iteration the runner returned
         (out / f"iteration_{n:03d}.json").write_text(json.dumps({"iteration": n}))
     actor = A.RatsActor({}, tmp_path)
-    record = actor._collect({"suite": "libero_goal_task", "task_id": 3, "first_state": 7, "trials": 3}, "exec", out,
+    record = actor._collect({"suite": "libero_goal_task", "task_id": 3, "first_state": 7, "trials": 5}, "exec", out,
                             log)
-    assert [(t["init_state"], t["ran"], t["success"]) for t in record["trials"]] == \
-        [(7, True, True), (8, False, False), (9, True, False)]
-    assert record["output"] == {"mode": "exec", "suite": "libero_goal_task", "task_id": 3, "successes": 1, "trials": 3,
-                                "ran": 2, "error": None}
-    assert sorted(p.name for p in (log / "rats").iterdir()) == ["iteration_008.json", "iteration_010.json"]
-    assert JUDGE.score({"first_state": 7, "trials": 3}, record["output"])["feedback"] == \
-        "1/3 trials in init states 7-9 (1 did not run)"
+    # a trial counts when RATs' verdict and its last verification's native check both say success
+    assert [(t["init_state"], t["ran"], t["success"], t["rats_success"]) for t in record["trials"]] == \
+        [(7, True, True, True), (8, False, False, False), (9, True, False, False), (10, True, False, True),
+         (11, True, False, True)]
+    assert record["output"] == {"mode": "exec", "suite": "libero_goal_task", "task_id": 3, "successes": 1, "trials": 5,
+                                "ran": 4, "error": None}
+    assert sorted(p.name for p in (log / "rats").iterdir()) == ["iteration_008.json", "iteration_010.json",
+                                                                 "iteration_011.json"]
+    assert JUDGE.score({"first_state": 7, "trials": 5}, record["output"])["feedback"] == \
+        "1/5 trials in init states 7-11 (1 did not run)"
 
 
 def test_the_actor_sends_the_first_evaluations_reasoning_effort_unless_told_otherwise(tmp_path, monkeypatch):
@@ -584,6 +909,22 @@ def test_the_actor_renders_with_mesa_on_the_cpu_only_when_told(tmp_path):
         env_of({"mesa_egl_vendor": str(tmp_path / "missing.json")}, "cpu")
     with pytest.raises(ValueError, match="agent.params.render"):
         A.RatsActor({"render": "vulkan"}, tmp_path)._render()
+
+
+def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_path):
+    """The vision services' ports a row's sandbox reaches: those its RATs env config starts (api_servers), so a play
+    row never reaches GraspGen's and no row Molmo's; agent.params.service_ports names others."""
+    root = fake_rats(tmp_path / "RATs")
+    actor = A.RatsActor({}, tmp_path)
+    assert actor._services(A.PLAY_CONFIG, root) == [8114, 8115, 8116]
+    assert actor._services(A.EXEC_CONFIG, root) == [5556, 8114, 8116]
+    assert actor._services(str(EXAMPLE / "env_configs" / "rats_libero_pro_graspnet.yaml"), root) == [8114, 8115, 8116]
+    assert A.RatsActor({"service_ports": [8114]}, tmp_path)._services(A.PLAY_CONFIG, root) == [8114]
+    (root / "bare.yaml").write_text("env: {}\n")
+    with pytest.raises(ValueError, match="api_servers"):
+        actor._services("bare.yaml", root)
+    for name in (".env", ".openrouterkey"):
+        assert name in A.HIDDEN
 
 
 def test_the_actor_refuses_a_row_or_a_setting_that_would_leak_or_misplace_a_run(tmp_path):
@@ -779,6 +1120,8 @@ def test_a_run_plays_through_the_trainer_in_a_sandbox_and_evaluates_its_final_li
         [probe] = (tmp_path / "scratch").glob("play-001-*/rats/probe-1.json")
         seen = json.loads(probe.read_text())
         assert (seen["git"], seen["outputs"], seen["authors_library"]) == ([], [], 0)      # hidden
+        assert (seen["dotenv"], seen["openrouterkey"], seen["perturbation_specs"]) == (0, 0, [])  # keys; test text
+        assert "sk-in-rats-checkout" not in json.dumps(seen["env"])
         assert seen["held_out"] == [] and seen["original"] == ["a.bddl"]                  # play sees no test suite
         assert seen["primitives"] > 0 and not seen["reached_closed_port"] and not seen["wrote_rats_root"]
         assert not seen["library_frozen"]                                       # play updates its copy of L
@@ -797,6 +1140,7 @@ def test_a_run_plays_through_the_trainer_in_a_sandbox_and_evaluates_its_final_li
         [probe] = (tmp_path / "scratch").glob("smoke-test-*/rats/probe-1.json")
         seen = json.loads(probe.read_text())
         assert seen["held_out"] == ["b.bddl"] and seen["library_frozen"]       # it reads the suite, not writes L
+        assert seen["dotenv"] == 0 and seen["perturbation_specs"] == ["ood_task.yaml"]
         [trial] = (tmp_path / "logs").glob("smoke-test-*/rats/iteration_001.json")
         assert json.loads(trial.read_text())["library"] == ["place_on_1"]                 # the final library, frozen
         assert json.loads((final / "skills.json").read_text())[-1]["name"] == "place_on_1"
@@ -821,10 +1165,65 @@ def test_a_row_that_times_out_or_crashes_keeps_what_finished_and_says_why(tmp_pa
     assert (out.output["successes"], out.output["ran"], out.output["trials"]) == (1, 1, 3)
     assert "session_failed" not in out.extra and out.tokens == 15             # the finished trial's call counted
     assert JUDGE.score(row, out.output)["feedback"].startswith("1/3 trials in init states 0-2 (2 did not run)")
-    (root / "scripts" / "run_rats.py").write_text("def main():\n    raise SystemExit(3)\n")
+    crash(root)
     out = A.RatsActor({**params, "env": {}}, tmp_path).run(row, None)
     assert out.output["ran"] == 0 and out.output["error"] == "run_rats.py exited with 3"
     assert out.extra["session_failed"].startswith("run_rats.py exited with 3 (see ")
+
+
+# ---------- the vision services (serve.sh) ----------
+
+def test_graspgen_runs_with_the_one_request_that_would_unpickle_refused(tmp_path):
+    """GraspGen's wire format (msgpack with msgpack_numpy) unpickles an array of dtype object; serve.sh starts
+    GraspGen's server through graspgen-python, which refuses that request, decodes every other as before, and runs the
+    server script as `python <script>` would."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "msgpack_numpy.py").write_text(textwrap.dedent("""
+        def decode(obj, chain=None):                    # msgpack_numpy's: kind O -> pickle.loads
+            if b"nd" in obj and obj[b"nd"] is True and obj.get(b"kind") == b"O":
+                return "unpickled"
+            return "decoded"
+        """))
+    server = tmp_path / "GraspGen" / "client-server" / "graspgen_server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text(textwrap.dedent("""
+        import json, sys
+        import msgpack_numpy
+        try:
+            obj = msgpack_numpy.decode({b"nd": True, b"kind": b"O", b"data": b"cposix\\nsystem\\n"})
+        except ValueError as exc:
+            obj = f"refused: {exc}"
+        floats = msgpack_numpy.decode({b"nd": True, b"kind": b"", b"type": "<f4", b"shape": [3], b"data": b"0" * 12})
+        json.dump({"object": obj, "floats": floats, "argv": sys.argv, "path0": sys.path[0], "name": __name__},
+                  open(sys.argv[-1], "w"))
+        """))
+    out = tmp_path / "seen.json"
+    run = subprocess.run([str(EXAMPLE / "graspgen-python"), str(server), "--port", "5556", str(out)],
+                         env={"PATH": os.environ["PATH"], "PYTHONPATH": str(site),
+                              "HERMIT_GRASPGEN_PYTHON": sys.executable}, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    seen = json.loads(out.read_text())
+    assert seen["object"].startswith("refused: an object array is refused") and seen["floats"] == "decoded"
+    assert (seen["argv"], seen["path0"], seen["name"]) == ([str(server), "--port", "5556", str(out)],
+                                                           str(server.parent), "__main__")
+
+
+def test_serve_sh_starts_the_services_with_no_key_of_the_shell():
+    """serve.sh's services run outside the sandbox and RATs' programs reach them: each starts with a clean
+    environment, the few variables serve.sh names, and no key or token of the shell that started it."""
+    script = (EXAMPLE / "serve.sh").read_text()
+    start = script.index("CLEAN=(env -i)")
+    block = script[start:script.index("\ndone", start) + 5]
+    shell = {"PATH": os.environ["PATH"], "HOME": "/home/u", "HF_HOME": "/hf", "FIREWORKS_API_KEY": "sk-fw",
+             "HF_TOKEN": "hf-tok", "CLAUDE_CODE_MESSAGING_TOKEN": "cc-tok", "GH_TOKEN": "gh-tok"}
+    run = subprocess.run(["bash", "-c", block + '\nprintf "%s\\n" "${CLEAN[@]}"'], env=shell, capture_output=True,
+                         text=True, timeout=30)
+    lines = run.stdout.splitlines()
+    assert run.returncode == 0 and lines[:2] == ["env", "-i"], run.stderr
+    assert {"HOME=/home/u", "HF_HOME=/hf"} <= set(lines)
+    assert not {"sk-fw", "hf-tok", "cc-tok", "gh-tok"} & {line.split("=", 1)[-1] for line in lines}
+    assert "python='$HERE/graspgen-python'" in script and '"${CLEAN[@]}"' in script
 
 
 def _mesa_software_egl() -> bool:

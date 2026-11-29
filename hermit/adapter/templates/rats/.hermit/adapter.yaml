@@ -3,8 +3,8 @@
 # play starts from, then every skill the memory team admitted, with its reliability counters and tier) is what an
 # evaluation reads, frozen. What lies under state/ is the rest of RATs' play-time state, in the layout of RATs' own
 # output directory: one digest per play iteration (the task proposer's history), the failure memory M, the retry bank,
-# the proposer's object-skill counts, the curators' histories and the loop's counters. Only the next play iteration
-# reads it (exports.yaml: internal).
+# the proposer's object-skill counts, the curators' histories, the loop's counters and the scene the last iteration
+# left. Only the next play iteration reads it (exports.yaml: internal).
 template:
   id: rats
   version: "1.0"
@@ -26,6 +26,8 @@ structure:
       format: {text: true, max_bytes: 4000000, max_files: 2}
     - path: state/loop.json                              # the counters a continuous RATs run keeps in memory
       format: {text: true, max_bytes: 1000000}
+    - path: state/scene/*                                # the scene the last iteration left: its BDDL, scene.json
+      format: {text: true, max_bytes: 1000000, max_files: 2}
   fixed:
     - ADAPTER.md
     - README.md

@@ -12,7 +12,8 @@ iteration to the next).
 | `state/retry_bank/items.json` | failed tasks worth retrying |
 | `state/candidate_state/object_skill_counts.json` | the (object, skill) attempt counts the novelty score reads |
 | `state/memory/` | the memory curator's and the skill curator's histories |
-| `state/loop.json` | the counters a continuous RATs run keeps in memory (curation and skill-proposal cadence, the curator's rolling history, the failure memory's distillation counter) |
+| `state/loop.json` | the counters a continuous RATs run keeps in memory (curation and skill-proposal cadence, the curator's rolling history, the bootstrap task's name, the failure memory's distillation counter) |
+| `state/scene/` | the scene the last play iteration left: `scene.json` (its BDDL's name, the custom verifier RATs generated for it) and that BDDL, which the next iteration's process rebuilds |
 
 - A learned skill defines `def <name>` at its top level and reaches only its arguments, the API functions and the other
   skills (`.hermit/check.py`); a primitive's `code` is comments only.

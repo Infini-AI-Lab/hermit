@@ -18,6 +18,10 @@ The surface:
     state/failure_memory/episodes.json, state/failure_memory/lessons.json          JSON lists
     state/retry_bank/items.json, state/candidate_state/object_skill_counts.json,
     state/memory/curator_history.json, state/memory/skill_curator_history.json, state/loop.json      JSON
+    state/scene/scene.json            the scene the last play iteration left: a JSON object naming its `bddl` (a file
+                                      beside it) and the custom verifier RATs generated for it
+                                      (`custom_verifier_code`, `custom_verifier_goal`: strings)
+    state/scene/<name>.bddl           that scene's BDDL, as RATs generated it: one `(define (problem ...)` text
 Nothing else lies outside .hermit/, ADAPTER.md, README.md and exports.yaml.
 """
 from __future__ import annotations
@@ -34,6 +38,8 @@ STATE_JSON = frozenset({"state/failure_memory/episodes.json", "state/failure_mem
                         "state/loop.json"})
 LISTS = frozenset({"state/failure_memory/episodes.json", "state/failure_memory/lessons.json"})
 ITERATION = re.compile(r"state/iteration_(\d+)\.json")
+SCENE_FILE = "state/scene/scene.json"
+SCENE_BDDL = re.compile(r"state/scene/([A-Za-z0-9_][A-Za-z0-9_.-]*\.bddl)")
 TIERS = frozenset({"experimental", "verified", "deprecated"})
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # The simulator behind the API: RATs refuses `env.` and `low_level_env.` in a program
@@ -153,7 +159,37 @@ def state_problem(rel: str, text: str) -> str | None:
         return "a JSON list"
     elif rel == "state/loop.json" and not isinstance(value, dict):
         return "a JSON object"
+    elif rel == SCENE_FILE:
+        if not isinstance(value, dict) or not isinstance(value.get("bddl"), str) or \
+                not SCENE_BDDL.fullmatch(f"state/scene/{value['bddl']}"):
+            return "the scene names its `bddl`, a <name>.bddl file beside it"
+        if any(not isinstance(value.get(k, ""), str) for k in ("custom_verifier_code", "custom_verifier_goal")):
+            return "`custom_verifier_code` and `custom_verifier_goal` are strings"
     return None
+
+
+def scene_problems(adapter: Path) -> list[dict]:
+    """The scene's files: its BDDL, the one scene.json names, a BDDL problem definition."""
+    scene = adapter / "state" / "scene"
+    if not scene.is_dir():
+        return []
+    bddls = sorted(p.name for p in scene.iterdir() if SCENE_BDDL.fullmatch(f"state/scene/{p.name}"))
+    try:
+        named = json.loads((scene / "scene.json").read_text()).get("bddl")
+    except (OSError, ValueError, AttributeError):
+        named = None
+    out = []
+    if bddls and named not in bddls:
+        out.append({"path": "state/scene", "problem": "its BDDL is not the one scene.json names"})
+    elif named and not bddls:
+        out.append({"path": SCENE_FILE, "problem": f"names {named}, which is missing"})
+    elif len(bddls) > 1:
+        out.append({"path": "state/scene", "problem": "one scene: one BDDL file"})
+    for name in bddls:
+        text = (scene / name).read_text(encoding="utf-8", errors="replace")
+        if not re.match(r"(\s*;[^\n]*\n)*\s*\(define\s*\(problem\b", text):
+            out.append({"path": f"state/scene/{name}", "problem": "not a BDDL problem definition"})
+    return out
 
 
 def check(adapter_path: str) -> list[dict]:
@@ -175,11 +211,13 @@ def check(adapter_path: str) -> list[dict]:
         text = p.read_text(encoding="utf-8", errors="replace")
         if rel == "skills.json":
             issues += [{"path": rel, "problem": problem} for problem in skills_problems(text)]
-        elif rel in STATE_JSON or ITERATION.fullmatch(rel):
+        elif rel in STATE_JSON or ITERATION.fullmatch(rel) or rel == SCENE_FILE:
             why = state_problem(rel, text)
             if why:
                 issues.append({"path": rel, "problem": why})
+        elif SCENE_BDDL.fullmatch(rel):
+            continue                                    # scene_problems
         else:
             issues.append({"path": rel, "problem": f"{rel} is off the adapter's surface (skills.json and RATs' play "
                                                    "state under state/)"})
-    return issues
+    return issues + scene_problems(adapter)

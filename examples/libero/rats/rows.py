@@ -8,15 +8,16 @@ rows/<key>/, one folder per set of options); by hand, from this folder:
 The three splits share nothing:
 
 - train (`play-<k>`): RATs' play iterations, `mode: play`. No benchmark task: RATs proposes its own tasks in LIBERO's
-  scenes (its LIBERO catalog of objects and fixtures; play bootstraps from libero_spatial task 0, as
-  env_configs/libero/rats_libero_play.yaml does). RATs plays N = 50 iterations (arXiv:2606.19419 §4.1).
+  scenes (its LIBERO catalog of objects and fixtures). Play starts in its bootstrap task, libero_spatial task 0 (as
+  env_configs/libero/rats_libero_play.yaml does), and RATs falls back to that task when an iteration's own scene
+  cannot be created before any was. RATs plays N = 50 iterations (arXiv:2606.19419 §4.1).
 - val (`val-<suite>-t<NN>`): RATs Exec with the library frozen on the original LIBERO suites (Spatial, Object, Goal,
-  Long: 40 tasks) in init states 43-49, `mode: exec`. RATs has no validation step; these rows serve the choice of a
-  snapshot or a setting, outside the test suites.
+  Long) in init states 43-49, `mode: exec`: their 40 tasks less play's bootstrap task (39), which play may practise.
+  RATs has no validation step; these rows serve the choice of a snapshot or a setting, outside the test suites.
 - test (`test-<suite>-t<NN>`): RATs Exec on LIBERO-PRO's six held-out suites (Object, Goal and Spatial under the
   position swap and the task perturbation: 60 tasks), init states 0-9: the paper's Table 1 (600 trials).
 - test_full (`full-<suite>-t<NN>`): the eight LIBERO-PRO suites (with LIBERO-Long's two) in all 50 init states.
-- smoke_train, smoke_val, smoke_test: one play iteration, one validation trial, one test trial.
+- smoke_train, smoke_val, smoke_test: one play iteration, the first validation row's first trial, one test trial.
 
 An exec row is one RATs job (scripts/run_rats_libero_pro_batch.py): one task, all of its trials in one RATs process,
 trial j in init state `first_state` + j; its score is the share of trials whose native success check passed.
@@ -31,6 +32,8 @@ import shutil
 from hermit.task.directory import write_task
 
 ORIGINAL = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+# Play's bootstrap task (RATs' env_configs/libero/rats_libero_play.yaml): play starts in it and falls back to it
+BOOTSTRAP = ("libero_spatial", 0)
 PAPER_TEST = ("libero_object_swap", "libero_object_task", "libero_goal_swap", "libero_goal_task",
               "libero_spatial_swap", "libero_spatial_task")
 FULL_TEST = (*PAPER_TEST, "libero_10_swap", "libero_10_task")
@@ -78,13 +81,14 @@ def task_ids(value: str) -> range:
 
 def build(play: int, val_states: tuple[int, int], test_states: tuple[int, int],
           full_states: tuple[int, int], tasks: range = range(TASKS_PER_SUITE)) -> dict[str, list[dict]]:
+    val = [exec_row("val", "val", s, t, *val_states) for s in ORIGINAL for t in tasks if (s, t) != BOOTSTRAP]
     return {
         "train": [play_row(k) for k in range(1, play + 1)],
-        "val": [exec_row("val", "val", s, t, *val_states) for s in ORIGINAL for t in tasks],
+        "val": val,
         "test": [exec_row("test", "test", s, t, *test_states) for s in PAPER_TEST for t in tasks],
         "test_full": [exec_row("full", "test_full", s, t, *full_states) for s in FULL_TEST for t in tasks],
         "smoke_train": [play_row(1)],
-        "smoke_val": [exec_row("smoke-val", "smoke_val", ORIGINAL[0], 0, val_states[0], 1)],
+        "smoke_val": [exec_row("smoke-val", "smoke_val", val[0]["suite"], val[0]["task_id"], val_states[0], 1)],
         "smoke_test": [exec_row("smoke-test", "smoke_test", PAPER_TEST[0], 0, test_states[0], 1)],
     }
 

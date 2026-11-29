@@ -1,35 +1,53 @@
 """RATs' own entry point, scripts/run_rats.py main() (Playful-RATs/RATs, the commit the examples' launcher pins), run in
-RATs' venv inside the RATs actor's sandbox (actor.py), with three seams and nothing else of RATs changed.
+RATs' venv inside the RATs actor's sandbox (actor.py), with four seams and nothing else of RATs changed.
 
     python runner.py play --rats-root R --out O --config C [--rats-arg=--flag ...]
         one play iteration of `run_rats.py --env-type libero --explore`, resumed from O (the actor laid the adapter's
         state out there as RATs' output directory: skills.json, failure_memory/, retry_bank/, candidate_state/,
-        memory/, iteration_<n>.json); writes O/hermit/adapter/ (skills.json and state/) for the Evolver.
+        memory/, iteration_<n>.json, scene/); writes O/hermit/adapter/ (skills.json and state/) for the Evolver.
     python runner.py exec --rats-root R --out O --skills K --suite S --task T --first-state F --trials N --config C
         RATs Exec on one task with the library frozen, as RATs' LIBERO-PRO batch driver runs a job
         (scripts/run_rats_libero_pro_batch.py: --fixed-task --no-skill-reuse --no-failure-memory, one process for
         all of the task's trials); trial j runs in the task's init state F + j.
+    python runner.py worker SCRIPT [ARG ...]
+        one of RATs' parallel sub-agent workers (SCRIPT is RATs' scripts/run_subagent_worker.py), with seam 1: RATs
+        starts each as a process of its own (LifelongLoop._dispatch_parallel_subagents), which this runner's play
+        and exec start through here.
 
 The seams:
 1. Every model call goes to HERMIT_RATS_URL, the actor's metered endpoint (the provider's key never enters the
-   sandbox): rats.agents.base_agent's `_get_api_config` names it, and Bedrock, Vertex and the Gemini proxy are off.
-   HERMIT_RATS_DIALECT=openai keeps RATs' OpenAI request form (reasoning_effort, max_completion_tokens), as RATs
-   builds it for an `openai/...` model; otherwise its generic one (temperature, max_tokens). HERMIT_RATS_VIDEO=0 (a
-   model that takes no video) drops the videos RATs attaches to its vision calls, with RATs' own
-   `_strip_videos_from_messages`.
+   sandbox): rats.agents.base_agent's `_get_api_config` names it, and Bedrock, Vertex and the Gemini proxy are off;
+   so do the calls of RATs' parallel sub-agent workers, which RATs starts as processes of their own (through
+   `runner.py worker`). HERMIT_RATS_DIALECT=openai keeps RATs' OpenAI request form (reasoning_effort,
+   max_completion_tokens), as RATs builds it for an `openai/...` model; otherwise its generic one (temperature,
+   max_tokens). HERMIT_RATS_VIDEO=0 (a model that takes no video) builds every vision call from images, as RATs
+   builds it where it has no video: the visual verifier's eight sampled frames, the feedback generator's first and
+   last frames, the per-step verifier's images, the diagnoser's filmstrip (its RATS_DIAGNOSER_VISUAL_INPUT=frames);
+   RATs' own `_strip_videos_from_messages` drops any video left.
 2. In exec, LifelongLoop.run starts after iteration F (--first-state): RATs resets each iteration's env with seed =
    the iteration's number, and its LIBERO env puts a task in init state (seed - 1) % 50
    (rats/envs/simulators/libero.py), so trial j (iteration F + j + 1) runs in init state F + j.
-3. A play iteration is one process: what a continuous RATs run keeps in memory between iterations (the curation and
-   skill-proposal counters, the curator's rolling history, the failure memory's distillation counter) is restored
-   from state/loop.json before it and saved after it; everything else RATs carries already lives in its output
-   directory, which its own --resume reads.
+3. A play iteration is one process: what a continuous RATs run keeps in memory between iterations is restored before
+   it and saved after it: the curation and skill-proposal counters, the curator's rolling history, the bootstrap
+   task's name and the failure memory's distillation counter (state/loop.json), and the scene the last iteration
+   left (state/scene/: the BDDL RATs generated for it and its custom verifier), which RATs' next iteration reads
+   (its proposer's fallback when the next environment cannot be created) and which is rebuilt from its BDDL with
+   RATs' own EnvironmentCreator. Everything else RATs carries lives in its output directory, which its own --resume
+   reads.
+4. In exec, a trial succeeds on LIBERO's own check: RATs' Verifier counts the native vote alone (task_completed, or
+   reward >= 0.99, behind RATs' own gate that the program ran), and records the custom and visual verifiers' votes
+   without counting them. RATs' docs set RATS_VERIFIER_STRICT_BENCHMARK=1 for this ("counts only the native
+   task_completed as success", docs/evaluation.md), which its code at the pinned commit never reads.
 
 HERMIT_RATS_RENDER=cpu (the actor's `render: cpu`, Mesa the only EGL vendor) points MuJoCo's EGL backend at Mesa's
 software device as this sandbox lists it (MUJOCO_EGL_DEVICE_ID): where RATs renders, not what it does.
 
+Before RATs runs, its own parser reads the arguments the runner gives it, and a row whose arguments (the run's
+rats_args, in any spelling the parser takes) change what the row is (its scene, task, output, library, the
+iterations, the frozen flags; in play the test tasks' descriptions) is refused.
+
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
-process. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
+process, with each exec trial's native check. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
 """
 from __future__ import annotations
 
@@ -44,7 +62,15 @@ import traceback
 
 LOOP_STATE = "loop.json"
 # What of the loop a continuous run keeps in memory between iterations (rats/loop/lifelong_loop.py __init__)
-LOOP_FIELDS = ("_iters_since_skill_proposal", "_iters_since_curate", "_iter_history_for_curator")
+LOOP_FIELDS = ("_iters_since_skill_proposal", "_iters_since_curate", "_iter_history_for_curator",
+               "_bootstrap_activity")
+# The scene the last play iteration left: the BDDL RATs generated for it (EnvironmentCreator writes it under its
+# output directory's generated_bddl/) and the custom verifier RATs generated with it
+SCENE = "scene"
+SCENE_FILE = "scene.json"
+BDDL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.bddl")
+WORKER = "run_subagent_worker.py"           # RATs' parallel sub-agent worker (scripts/)
+VERIFICATION = re.compile(r"verification_attempt_(\d+)")
 # What of a play iteration's record RATs' resume_from reads: the proposer's history (TaskProposer.record_task_outcome)
 # and, after a success, the last program (the success-code cache)
 PROPOSAL_KEYS = ("activity_name", "canonical_task_id", "language", "goal_conditions", "objects", "fixtures", "goal",
@@ -61,8 +87,8 @@ ITERATION = re.compile(r"iteration_(\d+)\.json$")
 
 def route_models(url: str, dialect: str, video: bool = True) -> None:
     """Every RATs model call to the Hermit endpoint at `url` (its chat completions are `url`/chat/completions); for a
-    model that takes no video, each call's videos dropped by RATs' own `_strip_videos_from_messages` (what RATs does
-    for a fallback model without video), its images and text kept."""
+    model that takes no video, each vision call built from images (no_video) and any video left dropped by RATs' own
+    `_strip_videos_from_messages`."""
     import rats.agents.base_agent as base_agent
     from rats.llm import genai_backend
     target = url.rstrip("/") + "/chat/completions"
@@ -78,11 +104,121 @@ def route_models(url: str, dialect: str, video: bool = True) -> None:
     base_agent.should_use_gemini_proxy = lambda model: False
     genai_backend.is_available = lambda: False
     if not video:
+        no_video()
         query = base_agent.query_llm
 
         def query_llm(messages, *args, **kwargs):
             return query(base_agent._strip_videos_from_messages(messages), *args, **kwargs)
         base_agent.query_llm = query_llm
+
+
+def no_video() -> None:
+    """Every RATs vision call built from images, as RATs builds it where it has no video: the visual verifier's eight
+    sampled frames (Verifier._frames_to_video_url gives none), the feedback generator's first and last frames, the
+    per-step verifier's images, and the diagnoser's filmstrip (RATS_DIAGNOSER_VISUAL_INPUT=frames, RATs' own
+    setting)."""
+    from rats.agents import feedback_generator, per_step_verifier, verifier
+    verifier.Verifier._frames_to_video_url = lambda self, frames, **kwargs: None
+    feedback_generator.FeedbackGenerator._frames_to_video_data_url = staticmethod(
+        lambda frames, *, label, fps=20: (None, {"label": label, "frame_count": len(frames), "fps": fps}))
+    per_step_verifier.video_file_to_data_url = lambda *args, **kwargs: None
+    os.environ.setdefault("RATS_DIAGNOSER_VISUAL_INPUT", "frames")
+
+
+def model_seams() -> None:
+    """Seam 1 as the actor's environment sets it (HERMIT_RATS_URL, HERMIT_RATS_DIALECT, HERMIT_RATS_VIDEO)."""
+    route_models(os.environ["HERMIT_RATS_URL"], os.environ.get("HERMIT_RATS_DIALECT", "chat"),
+                 video=os.environ.get("HERMIT_RATS_VIDEO", "1") != "0")
+
+
+def route_workers(root: Path) -> None:
+    """RATs' parallel sub-agent workers started through this runner (`runner.py worker`), which gives each seam 1 before
+    it runs RATs' worker script: LifelongLoop._dispatch_parallel_subagents starts each as
+    [sys.executable, <RATs>/scripts/run_subagent_worker.py, ...], polls it and kills the rest after a winner, as it
+    does in RATs' own runs."""
+    import subprocess
+    from rats.loop.lifelong_loop import LifelongLoop
+    script, runner = (root / "scripts" / WORKER).resolve(), Path(__file__).resolve()
+    base, dispatch = subprocess.Popen, LifelongLoop._dispatch_parallel_subagents
+
+    class Popen(base):
+        def __init__(self, args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and len(args) > 1 and _same_file(args[1], script):
+                args = [args[0], str(runner), "worker", *(str(x) for x in args[1:])]
+            super().__init__(args, *rest, **kwargs)
+
+    def dispatch_routed(self, *args, **kwargs):
+        subprocess.Popen = Popen                # only while RATs starts its workers; any other process as it was
+        try:
+            return dispatch(self, *args, **kwargs)
+        finally:
+            subprocess.Popen = base
+    LifelongLoop._dispatch_parallel_subagents = dispatch_routed
+
+
+def _same_file(value, path: Path) -> bool:
+    try:
+        return Path(str(value)).resolve() == path
+    except (OSError, ValueError):
+        return False
+
+
+def worker(argv: list[str]) -> int:
+    """`runner.py worker SCRIPT ARG ...`: RATs' sub-agent worker script with seam 1, its exit code."""
+    import runpy
+    if not argv:
+        print("runner.py worker: RATs' scripts/run_subagent_worker.py and its arguments", file=sys.stderr)
+        return 2
+    script = Path(argv[0]).resolve()
+    if script.name != WORKER or script.parent.name != "scripts":
+        print(f"runner.py worker: {script} is not RATs' scripts/{WORKER}", file=sys.stderr)
+        return 2
+    root = script.parent.parent
+    os.chdir(root)
+    sys.path.insert(0, str(root))
+    model_seams()
+    sys.argv = [str(script), *argv[1:]]
+    try:
+        runpy.run_path(str(script), run_name="__main__")
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    return 0
+
+
+# ---------- seam 4: the native verdict ----------
+
+def native_verdict() -> None:
+    """RATs' Verifier counting its native vote alone (exec): the structured custom verifier's and the visual verifier's
+    results kept in its evidence, their verdict as `vote` (not counted), so its success, its state hint and its
+    failure analysis follow LIBERO's own check behind RATs' gate that the program ran (rats/agents/verifier.py)."""
+    from rats.agents.verifier import Verifier
+    for name in ("_run_custom_verifier", "_run_visual_verifier"):
+        def recorded(self, *args, _run=getattr(Verifier, name), **kwargs):
+            result = _run(self, *args, **kwargs)
+            if isinstance(result, dict) and "success" in result:
+                result = {**result, "vote": result["success"], "counted": False}
+                del result["success"]
+            return result
+        setattr(Verifier, name, recorded)
+
+
+def native(record: dict) -> dict | None:
+    """An iteration's last verification as LIBERO checked it (RATs' native vote: task_completed, or reward >= 0.99),
+    with whether the program ran (RATs' gate); None when no attempt was verified."""
+    attempts = sorted(int(m.group(1)) for k in record if (m := VERIFICATION.fullmatch(str(k))))
+    if not attempts:
+        return None
+    last = record.get(f"verification_attempt_{attempts[-1]}") or {}
+    if not isinstance(last, dict):
+        return None
+    try:
+        reward = float(last.get("reward") or 0.0)
+    except (TypeError, ValueError):
+        reward = 0.0
+    evidence = last.get("details") if isinstance(last.get("details"), dict) else {}
+    completed = bool(last.get("task_completed"))
+    return {"attempt": attempts[-1], "task_completed": completed, "reward": reward,
+            "program_ran": evidence.get("execution_success"), "success": completed or reward >= 0.99}
 
 
 def software_egl_device() -> int:
@@ -110,10 +246,12 @@ def software_egl_device() -> int:
 
 # ---------- seams 2 and 3: the loop ----------
 
-def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambda: None) -> None:
+def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambda: None, scene: dict | None = None) \
+        -> None:
     """LifelongLoop.run starting after `first_iteration`, with the loop's in-memory counters restored from and saved
-    to out/loop.json; each iteration's returned record kept in `results`, and `flush` called after each one (a row
-    stopped at its timeout keeps the iterations it finished)."""
+    to out/loop.json and, given `scene` (play: what became of the restore goes into it), the last iteration's scene
+    restored from and saved to out/scene/; each iteration's returned record kept in `results`, and `flush` called
+    after each one (a row stopped at its timeout keeps the iterations it finished)."""
     from rats.loop.lifelong_loop import LifelongLoop
     run, one = LifelongLoop.run, LifelongLoop._run_one_iteration
 
@@ -121,10 +259,14 @@ def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambd
         if first_iteration is not None and self._iteration < first_iteration:
             self._iteration = first_iteration
         restore_loop(self, out / LOOP_STATE)
+        if scene is not None:
+            scene.update(restore_scene(self, out))
         try:
             return run(self, num_iterations)
         finally:
             save_loop(self, out / LOOP_STATE)
+            if scene is not None:
+                scene["saved"] = save_scene(self, out)
 
     def one_hooked(self):
         try:
@@ -164,12 +306,81 @@ def jsonable(value):
     return json.loads(json.dumps(value, default=str))
 
 
+# ---------- the scene (seam 3) ----------
+
+def bddl_file(env) -> Path | None:
+    """The BDDL file of RATs' LIBERO environment, as LIBERO's problem keeps it (bddl_file_name), through RATs' code
+    environment, its simulator, its LIBERO handle and LIBERO's render wrapper."""
+    seen: set[int] = set()
+    while env is not None and id(env) not in seen and len(seen) < 8:
+        seen.add(id(env))
+        name = getattr(env, "bddl_file_name", None)
+        if isinstance(name, (str, os.PathLike)):
+            return Path(name)
+        env = next((v for v in (getattr(env, a, None) for a in ("low_level_env", "handle", "env")) if v is not None),
+                   None)
+    return None
+
+
+def save_scene(loop, out: Path) -> str | None:
+    """out/scene/: the scene the iteration left, if RATs generated it (a BDDL under its environment creator's
+    folder), with the custom verifier RATs keeps for it; none for one of LIBERO's own scenes (the bootstrap task, in
+    which the next process starts anyway). The BDDL's name, or None."""
+    d = out / SCENE
+    shutil.rmtree(d, ignore_errors=True)
+    creator = getattr(loop, "env_creator", None)
+    path = bddl_file(getattr(loop, "env", None))
+    if creator is None or path is None or not BDDL_NAME.fullmatch(path.name):
+        return None
+    try:
+        if not path.is_file() or not path.resolve().is_relative_to(Path(creator.bddl_dir).resolve()):
+            return None
+    except OSError:
+        return None
+    d.mkdir(parents=True)
+    shutil.copy2(path, d / path.name)
+    (d / SCENE_FILE).write_text(json.dumps({
+        "bddl": path.name, "custom_verifier_code": str(getattr(loop, "_active_custom_verifier_code", "") or ""),
+        "custom_verifier_goal": str(getattr(loop, "_active_custom_verifier_goal", "") or "")}, indent=1))
+    return path.name
+
+
+def restore_scene(loop, out: Path) -> dict:
+    """The scene out/scene/ holds, rebuilt as RATs' environment creator builds a generated scene
+    (EnvironmentCreator._instantiate_libero_env, with the bootstrap environment's API and flags) and made the loop's
+    current one with its custom verifier. What happened: {"restored": name} or {"restore_error": why}; {} without a
+    saved scene (the bootstrap task)."""
+    d = out / SCENE
+    try:
+        saved = json.loads((d / SCENE_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    name = str(saved.get("bddl") or "") if isinstance(saved, dict) else ""
+    creator = getattr(loop, "env_creator", None)
+    if not BDDL_NAME.fullmatch(name) or not (d / name).is_file() or creator is None:
+        return {"restore_error": f"no scene to rebuild ({name or 'no BDDL named'})"}
+    try:
+        target = Path(creator.bddl_dir) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(d / name, target)
+        loop.env = creator._instantiate_libero_env(target, loop.env)
+        loop._set_api_output_dir(loop.env)
+    except Exception as exc:                      # noqa: BLE001 - the iteration starts in the bootstrap scene instead
+        traceback.print_exc()
+        return {"restore_error": f"{type(exc).__name__}: {exc}"}
+    loop._active_custom_verifier_code = str(saved.get("custom_verifier_code") or "")
+    loop._active_custom_verifier_goal = str(saved.get("custom_verifier_goal") or "")
+    return {"restored": name}
+
+
 def outcome(record: dict) -> dict:
-    """What the Trainer's records keep of an iteration: its number, task, outcome and skills."""
+    """What the Trainer's records keep of an iteration: its number, task, outcome (with its last verification's native
+    check) and skills."""
     keep = ("iteration", "success", "total_attempts", "skills_learned", "skills_added", "skills_reused",
             "skills_failed", "failure_reason", "failure_category", "elapsed_seconds", "learned_skill_count",
             "skill_library_size", "failure_memory_episodes", "_env_created", "_env_error", "error", "error_type")
     out = {k: record.get(k) for k in keep if k in record}
+    out["native"] = native(record)
     proposal = record.get("task_proposal") or {}
     out["task"] = {k: proposal.get(k) for k in ("activity_name", "language", "objects", "goal") if k in proposal}
     return jsonable(out)
@@ -199,13 +410,16 @@ def digest(record: dict) -> dict:
 
 
 def hand_back(out: Path) -> None:
-    """out/hermit/adapter/: skills.json and state/ (the stores, the loop's counters, a digest per iteration)."""
+    """out/hermit/adapter/: skills.json and state/ (the stores, the loop's counters, the scene, a digest per
+    iteration)."""
     dest = out / "hermit" / "adapter"
     if dest.exists():
         shutil.rmtree(dest)
     (dest / "state").mkdir(parents=True)
     shutil.copy2(out / "skills.json", dest / "skills.json")
-    for rel in (*STATE_FILES, LOOP_STATE):
+    scene = [f"{SCENE}/{f.name}" for f in sorted((out / SCENE).glob("*")) if f.is_file()] \
+        if (out / SCENE).is_dir() else []
+    for rel in (*STATE_FILES, LOOP_STATE, *scene):
         if (out / rel).is_file():
             (dest / "state" / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(out / rel, dest / "state" / rel)
@@ -242,7 +456,42 @@ def argv_exec(a, out: Path) -> list[str]:
             "--output-dir", str(out), "--skill-library", str(a.skills), *list(a.rats_arg or [])]
 
 
+def row_settings(a, out: Path) -> dict:
+    """What RATs' parser must read from a row's arguments (run_rats.py build_parser's dests): what the row is."""
+    want = {"config": a.config, "env_type": "libero", "output_dir": str(out)}
+    if a.mode == "play":
+        n = completed(out)
+        want.update(explore=True, fixed_task=False, iterations=n + 1, skill_library=str(out / "skills.json"),
+                    resume=str(out) if n else None, libero_suite=None, libero_task=None,
+                    # the 60 LIBERO-PRO test tasks' descriptions in the proposer's prompt: never in play
+                    proposer_include_eval_task_context=False)
+    else:
+        want.update(explore=False, fixed_task=True, iterations=a.first_state + a.trials, skill_library=str(a.skills),
+                    resume=None, libero_suite=a.suite, libero_task=a.task, no_skill_reuse=True,
+                    no_failure_memory=True)
+    return want
+
+
+def argv_problem(parser, rats_argv: list[str], want: dict) -> str | None:
+    """Why RATs' own parser reads the row's arguments as another row (a rats_args flag in any spelling the parser
+    takes: an abbreviation, `--flag=value`), or None."""
+    try:
+        ns = parser.parse_args(rats_argv)
+    except SystemExit as exc:
+        return f"run_rats.py's parser refused the arguments (exit {exc.code})"
+    for dest, value in want.items():
+        if not hasattr(ns, dest):
+            return f"run_rats.py has no --{dest.replace('_', '-')} (another RATs commit than the pinned one?)"
+        if getattr(ns, dest) != value:
+            return (f"agent.params.rats_args sets run_rats.py's --{dest.replace('_', '-')} to {getattr(ns, dest)!r}; "
+                    f"the row sets {value!r}")
+    return None
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["worker"]:
+        return worker(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("mode", choices=["play", "exec"])
     ap.add_argument("--rats-root", type=Path, required=True)
@@ -261,12 +510,16 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(root))
     if os.environ.get("HERMIT_RATS_RENDER") == "cpu":
         os.environ["MUJOCO_EGL_DEVICE_ID"] = str(software_egl_device())
-    route_models(os.environ["HERMIT_RATS_URL"], os.environ.get("HERMIT_RATS_DIALECT", "chat"),
-                 video=os.environ.get("HERMIT_RATS_VIDEO", "1") != "0")
+    model_seams()
+    route_workers(root)
+    if a.mode == "exec":
+        native_verdict()
     results: list = []
+    scene: dict | None = {} if a.mode == "play" else None
     if a.mode == "exec" and (a.skills is None or a.suite is None or a.task is None):
         ap.error("exec needs --skills, --suite and --task")
     rats_argv = argv_play(a, out) if a.mode == "play" else argv_exec(a, out)
+    want = row_settings(a, out)
 
     def write(error, running=False):
         result = {"mode": a.mode, "argv": rats_argv, "iterations": results, "error": error}
@@ -274,10 +527,16 @@ def main(argv=None) -> int:
             result["running"] = True                # RATs had not finished: the iterations so far
         if a.mode == "exec":
             result.update(suite=a.suite, task=a.task, first_state=a.first_state, trials=a.trials)
+        else:
+            result["scene"] = scene
         (out / "hermit" / "result.json").write_text(json.dumps(jsonable(result), indent=1))
-    hook_loop(None if a.mode == "play" else a.first_state, out, results, lambda: write(None, running=True))
+    hook_loop(None if a.mode == "play" else a.first_state, out, results, lambda: write(None, running=True), scene)
     from scripts import run_rats
-    error = None
+    error = argv_problem(run_rats.build_parser(), rats_argv, want)
+    if error:
+        print(f"runner: {error}", file=sys.stderr)
+        write(error)
+        return 1
     sys.argv = [str(root / "scripts" / "run_rats.py"), *rats_argv]
     try:
         run_rats.main()
