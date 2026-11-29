@@ -216,7 +216,7 @@ FAKE_RATS = {
             raise SystemExit(main())
         ''',
     "rats/loop/lifelong_loop.py": '''
-        import json, os, shutil, socket, subprocess, sys, time
+        import json, os, shutil, signal, socket, subprocess, sys, time
         from pathlib import Path
         from rats.agents import base_agent, feedback_generator, per_step_verifier
         from rats.agents.verifier import Verifier
@@ -352,6 +352,8 @@ FAKE_RATS = {
                     raise RuntimeError("the env did not instantiate")
                 if str(n) in os.environ.get("FAKE_RATS_HANG", "").split(","):
                     time.sleep(600)
+                if str(n) in os.environ.get("FAKE_RATS_KILL", "").split(","):
+                    os.kill(os.getpid(), signal.SIGKILL)        # as the OOM killer stops it: no exception, no exit
                 before = {"_iters_since_curate": self._iters_since_curate,
                           "_iters_since_skill_proposal": self._iters_since_skill_proposal,
                           "history": len(self._iter_history_for_curator),
@@ -417,7 +419,7 @@ FAKE_RATS = {
                 return record
         ''',
     "scripts/run_rats.py": '''
-        import argparse, json, sys
+        import argparse, json, os, shutil, signal, sys
         from pathlib import Path
         from rats.loop.lifelong_loop import LifelongLoop
 
@@ -463,6 +465,12 @@ FAKE_RATS = {
             out.mkdir(parents=True, exist_ok=True)
             (out / "fake_argv.json").write_text(json.dumps(sys.argv[1:]))
             LifelongLoop(args).run(args.iterations)
+            if os.environ.get("FAKE_RATS_KILL_IN_HAND_BACK"):
+                # the runner stopped as it hands the iteration back: its library and part of its state written
+                dest = out / "hermit" / "adapter"
+                (dest / "state").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out / "skills.json", dest / "skills.json")
+                os.kill(os.getpid(), signal.SIGKILL)
         ''',
     # RATs' env configs name the vision services each uses (api_servers): play's three, the test's with GraspGen
     "env_configs/libero/rats_libero_play.yaml": api_servers(PYROKI, GRASPNET, SAM3),
@@ -470,7 +478,8 @@ FAKE_RATS = {
     # RATs' policy execution timeout, and the servers its policy quality checker probes (Contact-GraspNet under its
     # `graspgen` name, as RATs' own file has it)
     "rats/config/default.yaml": f"execution_timeout_seconds: 180\nservers:\n  sam3: {{port: {SAM3}}}\n"
-                                f"  graspgen: {{port: {GRASPNET}}}\n  molmo: {{port: {MOLMO}}}\n",
+                                f"  graspgen: {{port: {GRASPNET}}}\n  molmo: {{port: {MOLMO}}}\n"
+                                f"  pyroki: {{port: {PYROKI}}}\n",
     ".env": "OPENAI_API_KEY=sk-in-rats-checkout\n",                 # provider keys RATs loads when present
     ".openrouterkey": "sk-or-in-rats-checkout\n",
     "rats/third_party/LIBERO-PRO/libero_ood/ood_task.yaml": "libero_goal_task: open the bottom drawer\n",
@@ -1029,7 +1038,7 @@ def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_pa
     (root / "bare.yaml").write_text("env: {}\n")
     with pytest.raises(ValueError, match="api_servers"):
         actor._services("bare.yaml", root)
-    assert A.probed_servers(root) == sorted([SAM3, GRASPNET])
+    assert A.probed_servers(root) == sorted([SAM3, GRASPNET, PYROKI])
     assert A.probed_servers(tmp_path / "no-RATs") == []
     for name in (".env", ".openrouterkey"):
         assert name in A.HIDDEN
@@ -1326,6 +1335,46 @@ def test_a_row_whose_services_do_not_answer_never_starts_rats(tmp_path, provider
     assert out.extra["session_failed"].startswith(f"the vision services on 127.0.0.1:{closed} did not answer before")
     assert out.extra["rats"]["services_down"] == [closed] and out.cost_usd == 0
     assert not list((tmp_path / "scratch").glob("*/rats/fake_argv.json")) and not provider.requests
+
+
+def test_a_row_needs_the_servers_rats_quality_checker_probes(tmp_path, provider):
+    """A port RATs' quality checker probes (rats/config/default.yaml) is checked as the row's config's are: with it
+    closed, the checker would reject the library's policies that name its primitives, so the row is not run."""
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 1}
+    [closed] = _free_ports(1)
+    (root / "rats/config/default.yaml").write_text(f"execution_timeout_seconds: 180\nservers:\n"
+                                                   f"  graspgen: {{port: {closed}}}\n")
+    out = A.RatsActor(params, tmp_path).run(row, None)             # the exec config names SAM3, PyRoki and GraspGen
+    assert out.extra["rats"]["services_down"] == [closed]
+    assert out.extra["session_failed"].startswith(f"the vision services on 127.0.0.1:{closed} did not answer before")
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
+def test_a_row_whose_runner_is_stopped_keeps_what_finished_and_takes_no_hand_back(tmp_path, provider, monkeypatch):
+    """A runner stopped before RATs' run ended (a signal, the OOM killer: no exception, no exit of its own) leaves its
+    result marked running. An exec row keeps the trials that finished and says why; a play row is a failed run, its
+    hand-back, which may be cut short, not taken."""
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {"FAKE_RATS_KILL": "2"}}                       # the second trial's process is killed
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 3}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert (out.output["successes"], out.output["ran"], out.output["trials"]) == (1, 1, 3)
+    assert out.output["error"].startswith("the runner was stopped before RATs' run ended (exit ")
+    assert not out.output["timed_out"] and "session_failed" not in out.extra and out.extra["rats"]["running"]
+    assert JUDGE.score(row, out.output)["feedback"].startswith(
+        "1/3 trials in init states 0-2 (2 did not run); RATs: the runner was stopped before RATs' run ended")
+    play = {"id": "play-001", "mode": "play"}
+    out = A.RatsActor({**params, "env": {"FAKE_RATS_KILL_IN_HAND_BACK": "1"}}, tmp_path).run(play, adapter_of(tmp_path))
+    assert out.output["iteration"] == 1 and out.output["state"] is False and not (out.log / "adapter").exists()
+    assert out.extra["session_failed"].startswith("the runner was stopped before RATs' run ended (exit ")
 
 
 @pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")

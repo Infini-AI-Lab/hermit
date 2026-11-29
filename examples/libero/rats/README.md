@@ -98,12 +98,12 @@ uv sync --frozen --active --extra libero --extra contactgraspnet
 
 ## Trust
 
-RATs runs its generated programs in its own process, which the actor confines: no network, read-only checkout, the
-row's output directory the only place it writes, no key. The vision services run outside that sandbox, as the user who
-starts `serve.sh`, and a row reaches the loopback ports of the ones its RATs config names (its `api_servers`): in play
-SAM3, Contact-GraspNet and PyRoki (8114, 8115, 8116), in evaluation SAM3, PyRoki and the grasp service (GraspGen's
-5556, or Contact-GraspNet's 8115 with `RATS_GRASP=graspnet`). Every row also reaches 8114 and 8115, which RATs' policy
-quality checker probes (RATs' evaluation runs both); none reaches Molmo's 8122.
+RATs runs its generated programs in its own process, which the actor confines: no network, read-only checkout, the row's
+output directory the only place it writes, no key. The vision services run outside that sandbox, as the user who starts
+`serve.sh`, and a row reaches the loopback ports of the ones its RATs config names (its `api_servers`): in play SAM3,
+Contact-GraspNet and PyRoki (8114, 8115, 8116), in evaluation SAM3, PyRoki and the grasp service (GraspGen's 5556, or
+Contact-GraspNet's 8115 with `RATS_GRASP=graspnet`). Every row also reaches, and needs, 8114, 8115 and 8116, which RATs'
+policy quality checker probes (RATs' evaluation runs the three); none reaches Molmo's 8122.
 
 What a program can do there is what their request protocols take, which `serve.sh` limits to what RATs' clients send:
 - SAM3 (base64 images): its decoder opens any format Pillow knows, and Pillow runs Ghostscript on an EPS image.
@@ -115,15 +115,15 @@ What a program can do there is what their request protocols take, which `serve.s
   ZMQ frame. `serve.sh` starts it through `graspgen_guard.py`, which refuses every array whose type holds Python
   objects (RATs' client sends arrays of floats) and answers a request in more than one frame as an error.
 
-`serve.sh` starts every service with a clean environment: no key or token of the shell that started it is in a
-service's environment (a service still reads what its user can read, which the guards keep requests from reaching).
-The guards and the clean environment hold for the services `serve.sh` started: it leaves a port that already answers
-alone, and `launch.sh` checks only that each port answers, so stop a service started any other way first. The actor
-checks that a row's services take a connection before it starts RATs and after the row. A row whose services do not
-before it is not run; after it, an exec row whose trials all succeeded keeps its result (`services_down` in its
-output), and any other row is a failed run, as a trial may have failed for want of the service. Hermit scores a
-failed run 0 within `mean_score` and counts it in `errors` (its trials are in the actor log's `result.json`): run
-such a row again. The check finds a service that has stopped, not one that listens but hangs or fails its requests.
+`serve.sh` starts every service with a clean environment: no key or token of the shell that started it is in a service's
+environment (a service still reads what its user can read, which the guards keep requests from reaching). The guards and
+the clean environment hold for the services `serve.sh` started: it leaves a port that already answers alone, and
+`launch.sh` checks only that each port answers, so stop a service started any other way first. The actor checks that a
+row's services (its config's and the checker's) take a connection before it starts RATs and after the row. A row whose
+services do not before it is not run; after it, an exec row whose trials all succeeded keeps its result (`services_down`
+in its output), and any other row is a failed run, as a trial may have failed for want of the service. Hermit scores a
+failed run 0 within `mean_score` and counts it in `errors` (its trials are in the actor log's `result.json`): run such a
+row again. The check finds a service that has stopped, not one that listens but hangs or fails its requests.
 
 ## Run
 

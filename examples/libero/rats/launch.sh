@@ -61,10 +61,11 @@ case "${RATS_GRASP:-graspgen}" in
   *) echo "RATS_GRASP is graspgen or graspnet" >&2; exit 2 ;;
 esac
 
-# RATs' services on their loopback ports (serve.sh): SAM3 and PyRoki always; play's Contact-GraspNet, evaluation's
-# grasp service
+# RATs' services on their loopback ports (serve.sh): SAM3, Contact-GraspNet and PyRoki always (RATs' policy quality
+# checker probes the three in every row), and evaluation's grasp service
 up() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-if [[ "$MODE" == train ]]; then NEED=(8114 8115 8116); else NEED=(8114 8116 "$GRASP"); fi
+NEED=(8114 8115 8116)
+if [[ "$MODE" != train && "$GRASP" != 8115 ]]; then NEED+=("$GRASP"); fi
 for port in "${NEED[@]}"; do
   up "$port" || { echo "RATs' service on 127.0.0.1:$port is not up (./serve.sh)" >&2; exit 1; }
 done
