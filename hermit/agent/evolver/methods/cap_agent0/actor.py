@@ -25,8 +25,10 @@ The trial, as cap-x runs it, with the engine in place of cap-x's environment:
 The engine runs one program per episode, so a turn replays: turn k runs the library and blocks 0..k from the reset
 on the trial's seed (the engine's `--init-mode seeded`: a seed is one scene), each block inside a `try` of its own,
 so an exception ends that block only, as each cap-x turn is one `exec` of its block in the episode's namespace. A
-block the engine's validator refuses is left out of the program and its refusal is the block's stderr. The frames
-are the engine's keyframes (before and after each motion call): the last one of a turn's run is its current state.
+block that does not compile, or that the engine refuses, is left out of the program and its refusal is the block's
+stderr. The frames are the engine's keyframes (before and after each motion call): the last one of a turn's run is
+the newest it recorded, the state after the last motion that returned (a motion that raised, or that the step limit
+cut, recorded its `before-` frame only, so the VDM then sees the scene from before that motion).
 Each turn records whether its replay reached the previous turn's last frame unchanged (`replay_matches`; None when
 no turn before it moved and it did not either: nothing to compare): a perception or planning service that is not
 deterministic makes a replay differ from the run the model saw.
@@ -87,18 +89,28 @@ _WRAP = ('print("<<<cap-agent0 block {i}>>>")\n'
          'str(cap_agent0_error) + "<<<cap-agent0 end>>>")\n')
 
 
+_ENGINE_LOAD = threading.Lock()
+
+
 def engine_module(path: Path):
-    """The engine's sim.py (agent.params.engine), loaded from its own folder once."""
+    """The engine's sim.py (agent.params.engine), loaded from its own folder once. Concurrent trials wait for the one
+    that loads it (a module seen in sys.modules while it still runs has no Engine yet), and a load that fails leaves
+    nothing behind for the next trial to take as loaded."""
     path = Path(path).resolve()
     name = f"_cap_sim_{abs(hash(str(path)))}"
-    if name not in sys.modules:
-        if str(path.parent) not in sys.path:
-            sys.path.insert(0, str(path.parent))
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return sys.modules[name]
+    with _ENGINE_LOAD:
+        if name not in sys.modules:
+            if str(path.parent) not in sys.path:
+                sys.path.insert(0, str(path.parent))
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module            # as an import does: the module may look itself up while it runs
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(name, None)
+                raise
+        return sys.modules[name]
 
 
 def wrap(i: int, block: str) -> str:
@@ -528,11 +540,13 @@ class _Trial:
             why = self.engine.validate(path)
             if why:
                 raise RuntimeError(f"the engine refuses the skill library: {why}")
+        reference = self.sim.workspace_docs(self.engine.root, self.engine.benchmark)["api-reference.md"]
+        if API_SECTIONS_END not in reference:     # another ASPIRE commit moved it: never the host-only part too
+            raise RuntimeError(f"the engine's api-reference.md has no '{API_SECTIONS_END}' heading to cut at")
+        docs = [reference.split(API_SECTIONS_END)[0].strip()]
         self.probe()
         if vdm and self.initial is None:
             raise RuntimeError(f"the probe recorded no frame on seed {self.seed}: the VDM has no initial image")
-        docs = self.sim.workspace_docs(self.engine.root, self.engine.benchmark)["api-reference.md"]
-        docs = [docs.split(API_SECTIONS_END)[0].strip()]
         if self.library["text"].strip():
             docs.append(self.library["text"].strip())
         apis = P.APIS + "\n".join(f"\n{d}" for d in docs)

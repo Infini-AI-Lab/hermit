@@ -50,7 +50,8 @@ sandbox:
 trainer:
   run_name: cap-agent0-continual
   epochs: 1
-  call_timeout_min: 600             # a step: the curation and sixty validation trials
+  call_timeout_min: 1440            # a step: the curation and sixty validation trials (step 1: also the starting
+                                    # library's sixty)
   budget: {usd: 600, hours: 240}
 eval:
   repeats: 1

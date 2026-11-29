@@ -9,8 +9,9 @@ first), and nothing else beside the fixed files. Each function:
   names or attributes starting with `_`, no class, with, global, nonlocal, del, async or await;
 - has a docstring (the acting agent reads the library as each function's signature and docstring), no decorator,
   and literal defaults (a default runs when the library is defined, in every program);
-- uses only its own names, the engine's builtins, tools and constructors, the library's other functions, and
-  `math` when the library imports it (in its body and in its annotations, which run when it is defined);
+- uses only its own names, the engine's builtins, tools and constructors, a benchmark's namespace, the library's
+  other functions, and `math` when the library imports it; its type hints, which run when it is defined (before the
+  functions after it, in a run whose benchmark is any one), name only builtins, tools, constructors and `math`;
 - names no privileged access, and does not take a name that starts with `_` (a program may not call it) or the name
   of a builtin, an engine tool or constructor, `math` or `result` (the program's output);
 - is defined once.
@@ -42,6 +43,7 @@ TOOLS = frozenset({"get_task_context", "get_observation", "get_robot_state", "se
 EXTENSIONS = frozenset({"libero", "robosuite", "behavior"})     # each run injects its benchmark's namespace
 ENGINE = BUILTINS | CONSTRUCTORS | TOOLS | EXTENSIONS      # what the engine puts in a program's namespace
 RESERVED = ENGINE | {"math", "result"}
+HINTABLE = BUILTINS | CONSTRUCTORS | TOOLS                  # defined whatever the benchmark, before the library is
 FORBIDDEN = (ast.AsyncFunctionDef, ast.Await, ast.ClassDef, ast.Delete, ast.Global, ast.ImportFrom, ast.Nonlocal,
              ast.With)
 # Privileged access a generated program must never use (ASPIRE's provenance rule, as its aspire template checks it)
@@ -121,7 +123,19 @@ def function_problems(fn: ast.FunctionDef, src: str, library: set[str]) -> list[
     unknown = sorted(free_names(fn) - ENGINE - library)
     if unknown:
         out.append(f"it uses names neither the engine nor the library defines: {', '.join(unknown)}")
+    early = sorted(hinted_names(fn) - HINTABLE - ({"math"} & library))
+    if early:
+        out.append(f"a type hint names {', '.join(early)}: a hint runs when the library is defined, when only the "
+                   "builtins, the tools, the constructors and `math` are sure to be")
     return out
+
+
+def hinted_names(fn: ast.FunctionDef) -> set[str]:
+    """The names the function's own type hints read (its parameters' and its return's): they run when it is defined."""
+    a = fn.args
+    hints = [x.annotation for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, *[v for v in (a.vararg, a.kwarg) if v]]
+             if x.annotation is not None] + ([fn.returns] if fn.returns is not None else [])
+    return {n.id for hint in hints for n in ast.walk(hint) if isinstance(n, ast.Name)}
 
 
 def library_problems(text: str) -> list[str]:

@@ -13,5 +13,6 @@ params:
   min_occurrences: 2           # cap-x compile_skill_library.py --min-occurrences (default 2)
   success_score: 1.0           # a trial counts as successful at this judge score (cap-x: task_completed)
   select: validation           # continual: the best validation mean of the libraries (and the starting one) | last
-  max_tokens: null             # the curation request's; null: the endpoint's default (cap-x sends none)
+  max_tokens: 20480            # the curation request's (cap-x sends none; an endpoint's default may cut the library
+                               # short): the acting calls' cap-x default
   temperature: null            # null: the endpoint's default (cap-x sends none)

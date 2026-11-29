@@ -2,8 +2,9 @@
 Skill Libraries"; capgym/cap-x scripts/skill_library_compilation/ at acac62f) as an Evolver, in two settings:
 
 - `paper`: the paper's single synthesis pass. The rollouts are the collection (the configs' collection rows run the
-  single-turn, low-level tier, the paper's S3/S4 rollouts); every step adds its successful trials to the pool, and
-  the last step of the epoch synthesizes the library once from all of them. The configs run one epoch.
+  single-turn, low-level tier: the paper pools its S3 rollouts, whose documentation adds usage examples, and the
+  engine's API reference has none, so this tier is nearer its S4); every step adds its successful trials to the pool,
+  and the last step of the epoch synthesizes the library once from all of them. The configs run one epoch.
 - `continual` (ours): CaP-Agent0 acts on the training tasks with the library as it stands, and after every step the
   library is synthesized again from every successful trial so far ("the process is inherently iterative. As
   additional successful executions are accumulated, the agent can continue to update its skill library over
@@ -21,15 +22,20 @@ One synthesis, as cap-x's compile runs it (upstream/, verbatim but where named):
 3. `SKILL_LIBRARY_PROMPT` with that list, and after it the engine's program rules (prompts.ENGINE_RULES: ours), to the
    run's model (ctx.agent; cap-x calls Gemini-3.1-Pro once);
 4. ours, where the authors turned the curated text into their nine-function API module by hand: every top-level
-   function of the reply's ```python blocks, the first of each name, kept if the template's check accepts it in the
-   library (a function that names one left out goes too), in the reply's order; the library is written whole, so a
-   function the new reply leaves out is gone.
+   function of the reply's Python blocks (```python, ```py or bare), the first of each name, without the type hints
+   that name what the engine does not define (`List[float]`, `np.ndarray`: evaluated when the library is defined,
+   they would stop every program), kept if the template's check accepts it in the library (a function that names
+   one left out goes too), in the reply's order; the library is written whole, so a function the new reply leaves
+   out is gone.
 
 A synthesis with nothing to curate (no function in `min_occurrences` successful trials) leaves the library as it is,
-as cap-x's compile stops there.
+as cap-x's compile stops there. A curation is tried once more when its call fails, its reply was cut off (the
+endpoint's `finish_reason` is `length`, or its last block is not closed) or none of its functions is kept; a second
+failure fails the step, and the library stays as it was.
 """
 from __future__ import annotations
 
+import ast
 from collections import defaultdict
 from dataclasses import dataclass
 import importlib.util
@@ -52,7 +58,7 @@ TEMPLATE_CHECK = Path(__file__).resolve().parents[4] / "adapter" / "templates" /
 SETTINGS = ("paper", "continual")
 SELECTS = ("validation", "last")
 ATTEMPTS = 2
-FENCE = re.compile(r"```(?:python|py)[ \t]*\n(.*?)```", re.S)
+PYTHON_FENCES = ("python", "py", "python3", "")          # a block's info string: Python, or none given
 HEADER = ('"""CaP-Agent0\'s skill library: the functions the coding agent\'s programs may call, synthesized from the '
           'functions that\nrecur in successful programs ({how})."""\n')
 
@@ -72,12 +78,32 @@ def template_check():
     return module
 
 
+def fenced_blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
+    """(info string, body) of each fenced block, read line by line as Markdown reads them; and whether the last one
+    is left open (a reply cut off)."""
+    blocks, info, lines = [], None, []
+    for line in (text or "").splitlines():
+        mark = line.strip()
+        if info is None:
+            if mark.startswith("```"):
+                words = mark[3:].strip().split()
+                info, lines = (words[0].lower() if words else ""), []
+        elif mark == "```":
+            blocks.append((info, "\n".join(lines)))
+            info = None
+        else:
+            lines.append(line)
+    return blocks, info is not None
+
+
 def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """(name, source) of every top-level function in the reply's ```python blocks, the first of each name, in order;
-    and why blocks were skipped."""
-    import ast
+    """(name, source) of every top-level function in the reply's Python blocks (```python, ```py or bare), the first
+    of each name, in order; and why blocks were skipped (one that does not parse, a last one left open)."""
     out, seen, skipped = [], set(), []
-    for i, block in enumerate(FENCE.findall(reply or "")):
+    blocks, unclosed = fenced_blocks(reply)
+    for i, (info, block) in enumerate(blocks):
+        if info not in PYTHON_FENCES:
+            continue
         try:
             tree = ast.parse(block)
         except SyntaxError as exc:
@@ -87,15 +113,45 @@ def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
             if isinstance(node, ast.FunctionDef) and node.name not in seen:
                 seen.add(node.name)
                 out.append((node.name, ast.get_source_segment(block, node)))
+    if unclosed:
+        skipped.append(f"block {len(blocks) + 1} is not closed: the reply was cut off")
     return out, skipped
 
 
-def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]]]:
-    """The library of the functions the template's check accepts together, and why each other one was left out:
-    each round drops the failing ones, until the rest pass with only each other."""
-    import ast
+def bare_hints(src: str, known: set[str]) -> tuple[str, list[str]]:
+    """The function `src` without the type hints that name what `known` does not (`List[float]`, `np.ndarray`, a
+    benchmark's namespace, another library function): the library is defined before every program, and such a hint,
+    evaluated then, would stop every one. The function is printed again from its syntax tree when one goes (its
+    comments with it); the removed hints are returned."""
+    fn = ast.parse(src).body[0]
+    removed = []
+    a = fn.args
+    for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, *[x for x in (a.vararg, a.kwarg) if x is not None]]:
+        if arg.annotation is not None and _unknown(arg.annotation, known):
+            removed.append(f"{arg.arg}: {ast.unparse(arg.annotation)}")
+            arg.annotation = None
+    if fn.returns is not None and _unknown(fn.returns, known):
+        removed.append(f"-> {ast.unparse(fn.returns)}")
+        fn.returns = None
+    return (ast.unparse(fn) + "\n" if removed else src), removed
+
+
+def _unknown(hint: ast.AST, known: set[str]) -> bool:
+    return any(isinstance(n, ast.Name) and n.id not in known for n in ast.walk(hint))
+
+
+def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]], dict[str, list[str]]]:
+    """The library of the functions the template's check accepts together, why each other one was left out, and the
+    type hints removed from those kept (`bare_hints`): each round drops the failing ones, until the rest pass with
+    only each other."""
     check = template_check()
-    kept = list(functions)
+    known = set(check.HINTABLE) | {"math"}            # what a hint may name (the check's rule): defined before the library
+    kept, hints = [], {}
+    for name, src in functions:
+        src, removed = bare_hints(src, known)
+        kept.append((name, src))
+        if removed:
+            hints[name] = removed
     dropped: dict[str, list[str]] = {}
     uses_math = any(re.search(r"\bmath\.", src) for _, src in kept)      # the library imports it then
     while True:
@@ -117,7 +173,7 @@ def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str,
         body = "\n\n\n".join(src.rstrip() for _, src in kept)
         text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + \
             ("\n\n" + body + "\n" if kept else "")
-    return text, dropped
+    return text, dropped, {n: h for n, h in hints.items() if n not in dropped}
 
 
 class CapAgent0Evolver(Evolver):
@@ -227,26 +283,40 @@ class CapAgent0Evolver(Evolver):
                                                    + functions_text)
         (out / "prompt.md").write_text(prompt)
         sampling = {k: p[k] for k in ("max_tokens", "temperature") if p.get(k) is not None}
-        reply, error = None, ""
-        for _ in range(ATTEMPTS):
+        how = f"{len(filtered)} candidate functions from {experiments} experiments"
+        failures, usage = [], []
+        for n in range(1, ATTEMPTS + 1):
             if ctx.cancel is not None and ctx.cancel.is_set():
+                failures.append("stopped by the Trainer")
                 break
             try:
                 reply = ask(ctx.agent, [{"role": "user", "content": prompt}], **sampling)
-                break
             except BudgetExceeded:
                 raise
             except Exception as exc:          # noqa: BLE001 — tried once more, then the step fails
-                error = f"{type(exc).__name__}: {str(exc)[:300]}"
-        if reply is None:
-            raise RuntimeError(f"the curation call failed: {error or 'stopped by the Trainer'}")
-        (out / "skill_library.txt").write_text(reply["content"] or "")
-        functions, skipped = reply_functions(reply["content"])
-        how = f"{len(filtered)} candidate functions from {experiments} experiments"
-        text, dropped = assemble(functions, how)
-        record.update(curated=len(functions), kept=len(functions) - len(dropped), dropped=dropped,
-                      skipped_blocks=skipped, usage=reply.get("usage"))
-        return text
+                failures.append(f"the curation call failed: {type(exc).__name__}: {str(exc)[:300]}")
+                continue
+            content = reply["content"] or ""
+            usage.append(reply.get("usage"))
+            (out / f"skill_library.attempt{n}.txt").write_text(content)
+            functions, skipped = reply_functions(content)
+            text, dropped, hints = assemble(functions, how)
+            kept = len(functions) - len(dropped)
+            if reply.get("finish_reason") == "length":
+                failures.append("the reply was cut off at max_tokens (finish_reason length)")
+            elif fenced_blocks(content)[1]:
+                failures.append("the reply was cut off: its last block is not closed")
+            elif not kept:
+                why = "; ".join(f"{k}: {v[0]}" for k, v in list(dropped.items())[:3])
+                found = f"{len(functions)} found" + (f": {why}" if why else "")
+                failures.append(f"no function of the reply was kept ({found})")
+            else:
+                (out / "skill_library.txt").write_text(content)
+                record.update(curated=len(functions), kept=kept, dropped=dropped, hints_removed=hints,
+                              skipped_blocks=skipped, attempts=failures + ["kept"], usage=usage)
+                return text
+        record.update(attempts=failures, usage=usage)
+        raise RuntimeError(f"no curated library: {'; '.join(failures) or 'stopped by the Trainer'}")
 
     # --- validation (continual) ---------------------------------------------------------------------------------
     @staticmethod
@@ -369,16 +439,29 @@ class CapAgent0Evolver(Evolver):
                           rationale=f"dropped: {sorted(record['dropped'])}" if record["dropped"] else "",
                           extra={"record": {k: v for k, v in record.items() if k != "usage"}})
 
+    @staticmethod
+    def _current(ctx, state: dict) -> str:
+        """The current library, as finalize names it: how many functions, and for an empty one the last step's end."""
+        path = ctx.workspace.adapter / LIBRARY
+        try:
+            functions = sum(isinstance(n, ast.FunctionDef) for n in ast.parse(path.read_text()).body)
+        except (OSError, SyntaxError):
+            functions = 0
+        if functions:
+            return f"the current library ({functions} functions)"
+        last = (state.get("steps") or [{}])[-1].get("outcome") or "no step ran"
+        return f"the current library, empty (the last step: {last})"[:600]
+
     def finalize(self, ctx) -> FinalResult:
         p = ctx.params
         state = self._load(ctx)
         libraries = state.get("libraries") or []
         if p.get("setting", "continual") == "paper" or p.get("select", "validation") == "last" or not libraries:
-            return FinalResult(adapter=ctx.workspace.adapter, summary="the current library")
+            return FinalResult(adapter=ctx.workspace.adapter, summary=self._current(ctx, state))
         scored = [e for e in libraries if "val" in e]
         if not scored:
             return FinalResult(adapter=ctx.workspace.adapter,
-                               summary="no library was scored on validation; the current library")
+                               summary=f"no library was scored on validation; {self._current(ctx, state)}")
         best = max(scored, key=lambda e: (e["val"]["mean"], e["step"]))      # a tie: the later, from more trials
         (ctx.workspace.adapter / LIBRARY).write_text((ctx.workspace.state / best["file"]).read_text())
         state["final"] = best["name"]

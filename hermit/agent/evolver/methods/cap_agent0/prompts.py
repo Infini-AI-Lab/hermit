@@ -195,7 +195,8 @@ The library is Python that runs under these rules, before every program the codi
 Code-as-Policy harness): the only import is `import math` (no numpy, no other module); no classes, `with`, `global`,
 `nonlocal`, `del`, `async` or decorators; no names or attributes that start with `_`; the only builtins are
 {builtins}; besides them a function may use only `math`, the harness's functions and constructors ({api}), and the
-library's other functions. Defaults are literals. Each function needs a docstring: the coding agent reads the
-library as each function's signature and docstring. Put the code of every function you select in ```python blocks
-(top-level `def`s only); a function that breaks these rules is left out.
+library's other functions. Defaults are literals, and type hints name only builtins, the harness's constructors and
+`math` (`list[float]`, `Pose`; any other, such as `List[float]` or `np.ndarray`, is removed). Each function needs a
+docstring: the coding agent reads the library as each function's signature and docstring. Put the code of every
+function you select in ```python blocks (top-level `def`s only); a function that breaks these rules is left out.
 """
