@@ -3,44 +3,43 @@
 MAX_RELAUNCHES times. RAX runs the CLI again on the same conversation; a Stop hook keeps the same CLI going, so the
 prompt leaves out RAX's clause that the turn's background workers were stopped (here they keep running).
 
-Exploration is open as RAX's frontend says: its `status` names a `next_step` once exploration is closed (the bundle
-submitted, or the episode budget spent with nothing running). The robot socket is the session's (RAX_MCP_SOCKET, by
-the RAX task functions /tmp/rax/robot.sock). Anything that fails lets the turn end, as RAX ends a run it cannot
-continue. Standard library only: the RAX task functions' `prepare` installs it as the session's Stop hook (Claude
-Code's .claude/settings.json in the workspace), run by the framework's Python in isolated mode (-I: nothing of the
-workspace is imported) in the session's workspace, and it keeps its count beside the workspace (<run>/rax/relaunches).
+Exploration is open as RAX's launcher decides it (services/agent_formal/checkpoint.py `exploration_closed`: the marker
+RAX's frontend writes once exploration is closed, or the submission), which the RAX service applies to the session's
+directory on the host (POST /explored), never by asking the frontend, which a long call can keep busy. When the
+service gives no answer, exploration counts as open, as RAX's launcher counts a session state it cannot read. The RAX
+task functions' `prepare` installs it as the session's Stop hook (Claude Code's .claude/settings.json in the
+workspace) and writes what it asks with beside the workspace (<run>/rax/hook.json: the service's URL, the workspace,
+the service's name of the session); it keeps its count there too (<run>/rax/relaunches). Standard library only, run by
+the framework's Python in isolated mode (-I: nothing of the workspace is imported) in the session's workspace.
 """
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
-import socket
 import sys
+import urllib.request
 
 MAX_RELAUNCHES = 3
 CONTINUE_PROMPT = ("Your previous turn ended while exploration is still open, and your open episodes kept running. "
                    "Call status, reread memory/PROGRESS.md, and continue from the live state until exploration is "
                    "closed.")
-SOCKET = "/tmp/rax/robot.sock"
+HOOK_FILE = "hook.json"
 
 
-def status(path: str, timeout: float = 30.0) -> dict:
-    """RAX's `status` over the session's robot socket (newline-delimited JSON-RPC, as api/runtime.py speaks it)."""
-    with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(timeout)
-        conn.connect(path)
-        reader, writer = conn.makefile("r"), conn.makefile("w")
-        for ident, method, params in ((1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                                         "clientInfo": {"name": "rax-stop-hook", "version": "1"}}),
-                                      (2, "tools/call", {"name": "status", "arguments": {}})):
-            writer.write(json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n")
-            writer.flush()
-            reply = json.loads(reader.readline(32 * 1024 * 1024))
-            if "error" in reply:
-                raise RuntimeError(json.dumps(reply["error"])[:300])
-        text = next(c["text"] for c in reply["result"]["content"] if c.get("type") == "text")
-        return json.loads(text)
+def closed(mine: Path, timeout: float = 30.0) -> bool:
+    """Whether the session's exploration is closed, as the RAX service answers by RAX's rule (POST /explored), straight
+    to its loopback port (no proxy)."""
+    asked = json.loads((mine / HOOK_FILE).read_text())
+    request = urllib.request.Request(str(asked["url"]).rstrip("/") + "/explored", method="POST",
+                                     data=json.dumps({"workspace": asked["workspace"],
+                                                      "session": asked["session"]}).encode(),
+                                     headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=timeout) as response:
+        reply = json.loads(response.read())
+    if not reply.get("ok"):
+        raise RuntimeError(str(reply.get("error"))[:300])
+    return bool(reply["closed"])
 
 
 def main() -> int:
@@ -48,15 +47,18 @@ def main() -> int:
         json.load(sys.stdin)                       # the host's hook input: nothing in it is needed
     except ValueError:
         pass
-    workspace = Path.cwd().resolve()               # a hook runs where the session started: its workspace
-    count_file = workspace.parent / "rax" / "relaunches"
+    mine = Path.cwd().resolve().parent / "rax"     # a hook runs where the session started: its workspace
+    count_file = mine / "relaunches"
     try:
         count = int(count_file.read_text().strip() or 0) if count_file.is_file() else 0
-        value = status(os.environ.get("RAX_MCP_SOCKET") or SOCKET)
-    except Exception as exc:                       # no robot to ask: the turn ends
+    except (OSError, ValueError):
+        count = MAX_RELAUNCHES                     # a count that cannot be read: no relaunch is owed
+    try:
+        if closed(mine):
+            return 0
+    except Exception as exc:                       # no answer: open, as RAX counts a state it cannot read
         print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 0
-    if "next_step" in value or count >= MAX_RELAUNCHES:
+    if count >= MAX_RELAUNCHES:
         return 0
     count_file.write_text(f"{count + 1}\n")
     print(json.dumps({"decision": "block", "reason": CONTINUE_PROMPT}))

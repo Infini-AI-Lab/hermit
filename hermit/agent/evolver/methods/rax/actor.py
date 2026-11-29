@@ -8,18 +8,22 @@ example's service (examples/libero/rax/service.py), reached at the forwarded 127
     prepare  registers the session: the service makes RAX's configuration of the task row (scripts/
              configure_auto_research.py) and RAX's workspace for it (harness/codex_cli/auto_research.py
              prepare_workspace), and starts RAX's frontend on a socket in this run's own directory, with RAX's run
-             tree (published/) there too, where the session reads it as runtime/autonomous_controller. It writes RAX's
-             workspace here beside the deployment and wires the session as RAX's Claude Code launcher does
+             tree (published/) in a directory of the service's that the task sandbox shows read-only
+             (environment.read): the session reads it as runtime/autonomous_controller and cannot write it, as RAX's
+             agent cannot. Nothing an earlier attempt left is removed before the service has accepted this one (it
+             refuses a workspace whose session spent anything: a RAX session is never started again). It writes
+             RAX's workspace here beside the deployment and wires the session as RAX's Claude Code launcher does
              (harness/claude_cli/auto_research.py): CLAUDE.md reads AGENTS.md, .claude/skills is .agents/skills, the
              frontend's MCP server through RAX's bridge (harness/mcp_bridge.py), RAX's agent environment for the
              session's commands (harness/agent_host.py `environment`), and RAX's relaunch policy as a Stop hook
-             (stop_hook.py). With an adapter (the `rax` template), it makes the session's library repository of the
-             adapter's files and RAX's clone of it, skill-library/, adds RAX's continual-learning skill (library.py)
-             and serves RAX's skill_library_merge tool (library_server.py), as RAX's harness does for a workspace with a
-             library. Without one (`--adapter none`) the session is RAX's on LIBERO as published. Last, it takes the
-             session's lease (`_lease`): a connection to the service this process holds while the session runs, so
-             that a session whose worker ends without `collect` (the CLI failed before its session, the call was
-             stopped: everything in the task sandbox goes with its worker) is ended by the service.
+             (stop_hook.py, which asks the service whether exploration is closed). With an adapter (the `rax`
+             template), it makes the session's library repository of the adapter's files and RAX's clone of it,
+             skill-library/, adds RAX's continual-learning skill (library.py) and serves RAX's skill_library_merge
+             tool (library_server.py), as RAX's harness does for a workspace with a library. Without one
+             (`--adapter none`) the session is RAX's on LIBERO as published. Last, it takes the session's lease
+             (`_lease`): a connection to the service this process holds while the session runs, so that a session
+             whose worker ends without `collect` (the CLI failed before its session, the call was stopped:
+             everything in the task sandbox goes with its worker) is ended by the service.
     prompt   RAX's START_PROMPT.md as its launcher gives it in code mode (`startup_prompt`)
     answer   the agent's last message
     collect  ends the session at the service (RAX's frontend stopped, as RAX stops it when the agent ends) and lets
@@ -55,7 +59,7 @@ SOCKET = SOCKET_DIR / "robot.sock"        # (a Unix socket's path is at most 107
 MCP_SERVER = "auto_research"              # RAX's name of the frontend's MCP server
 LIBRARY_SERVER = "skill_library"          # skill_library_merge's server (RAX's frontend serves it with the robot's)
 CLAUDE_MCP = ".rax-mcp.json"              # the session's servers (claude.args: --mcp-config .rax-mcp.json)
-PUBLISHED_PARTS = ("runs", "episode_reviews")   # RAX's PUBLISHED_PARTS: the run tree the frontend writes
+HOOK_FILE = "hook.json"                   # <run>/rax/hook.json: what the Stop hook asks the service with
 NOTES = ("memory", "code")                # the session's notes and controller code, kept in the log
 DENIED_TOOLS = ("WebFetch", "WebSearch")  # RAX's Claude Code launcher's
 SUBAGENT_TOOLS = ("Agent", "Task")        # ...and these when the session's subagent cap is 0 ('Task': the old name)
@@ -133,7 +137,8 @@ def agent_python(rax: Path) -> Path:
 
 
 def own(work: Path) -> Path:
-    """This run's RAX directory beside the workspace (<run>/rax): the socket, the run tree, the library repository."""
+    """This run's RAX directory beside the workspace (<run>/rax): the socket's directory, the library repository, the
+    session's record and the Stop hook's files (its run tree is the service's: `prepare`)."""
     return Path(work).resolve().parent / "rax"
 
 
@@ -270,13 +275,22 @@ def prepare(task: dict, work: Path, params: dict) -> list:
         # this one is not this session's, and is never removed.
         raise RuntimeError(f"{SOCKET_DIR} exists and is not this session's link: the RAX session runs in the task "
                            "sandbox (sandbox.enabled), whose /tmp is its own")
-    shutil.rmtree(mine, ignore_errors=True)                 # a retry of the call starts its session afresh
-    for part in (*(f"published/{p}" for p in PUBLISHED_PARTS), "sock"):
-        (mine / part).mkdir(parents=True, mode=0o700)
+    (mine / "sock").mkdir(parents=True, exist_ok=True, mode=0o700)
     url = _service(params)
+    # The service refuses a workspace whose session spent anything (a RAX session is never started again): nothing an
+    # earlier attempt left is removed before it has accepted this one
     reply = _post(url + "/register", {"workspace": str(work), "task": task["id"]})
     try:
+        for stale in ("library", "session.json", "relaunches", HOOK_FILE):   # an earlier attempt's, which spent nothing
+            path = mine / stale
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
         _wire(task, work, params, rax, mine, reply)
+        # the Stop hook asks the service whether exploration is closed (stop_hook.py)
+        (mine / HOOK_FILE).write_text(json.dumps({"url": url, "workspace": str(work),
+                                                  "session": str(reply.get("session") or "")}) + "\n")
         lease = _lease(url, str(work), str(reply.get("session") or ""))
     except BaseException:
         # No session follows (the call fails, and `collect` is not run): RAX's frontend is stopped now
@@ -299,10 +313,10 @@ def _wire(task: dict, work: Path, params: dict, rax: Path, mine: Path, reply: di
     given = work / "START_PROMPT.md"
     if given.is_file() and given.read_text().strip() != expected:
         raise RuntimeError("RAX's workspace renders START_PROMPT.md otherwise than this port's prompt: re-pin RAX")
-    link = work / "runtime" / "autonomous_controller"       # RAX's run tree, as its workspace names it
+    link = work / "runtime" / "autonomous_controller"       # RAX's run tree, as its workspace names it: read-only here
     link.parent.mkdir(parents=True, exist_ok=True)
     link.unlink(missing_ok=True)
-    link.symlink_to(mine / "published", target_is_directory=True)
+    link.symlink_to(Path(reply["tree"]), target_is_directory=True)
     SOCKET_DIR.unlink(missing_ok=True)                      # a link of a run before this one (checked above)
     SOCKET_DIR.parent.mkdir(parents=True, exist_ok=True)
     SOCKET_DIR.symlink_to(mine / "sock", target_is_directory=True)
@@ -365,7 +379,7 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
         lease.close()
     facts = {"workspace": str(work), **{k: reply.get(k) for k in ("session", "submitted_bundle", "rehearsals",
                                                                  "exploration_used", "exploration_budget",
-                                                                 "gemini_usd")},
+                                                                 "gemini_usd", "run_tree")},
              **({"finish_error": reply["finish_error"]} if "finish_error" in reply else {})}
     record_path = own(work) / "session.json"
     record = json.loads(record_path.read_text()) if record_path.is_file() else {}

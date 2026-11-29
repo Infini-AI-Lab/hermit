@@ -50,8 +50,8 @@ for the simulators, bubblewrap, git):
 ```bash
 git clone https://github.com/robot-agent-exploration/rax && cd rax
 git checkout 1767412c5300b9358059ae6a39740c3c28d2b8b9         # branch libero-pro/native
-bash scripts/setup_host_env.sh                                  # runtime/envs/host: the harness's and agent's Python
 bash scripts/bootstrap_sources.sh                               # LIBERO-PRO/ at its pinned commit
+bash scripts/setup_host_env.sh                                  # runtime/envs/host: the harness's and agent's Python
 bash scripts/setup_libero_pro_env.sh                            # runtime/envs/libero_pro: the simulator's
 runtime/envs/host/bin/python scripts/setup_libero_pro_data.py
 for suite in spatial object goal 10; do for i in $(seq 0 9); do  # three demonstration images per task
@@ -72,9 +72,16 @@ conda create -y -p ~/bwrap-env -c conda-forge bubblewrap=0.9.0    # then: export
 On a host whose GPUs also run other processes' CUDA work, NVIDIA's EGL can break under the simulators: `start_episode`
 then fails in LIBERO's depth check (`get_real_depth_map`'s range assertion) or hangs. `RAX_RENDER=cpu` renders with
 Mesa's llvmpipe instead (Mesa's EGL must be installed): `launch.sh` gives RAX a simulator Python (`LIBERO_PRO_PYTHON`,
-which RAX's `services/libero_pro/process.py` reads) that selects Mesa's software EGL device (`egl_device.py` finds it)
-and no CUDA device, at `nice 10` with two llvmpipe threads. Physics is unchanged; the images differ from NVIDIA's by
-renderer noise, so a run with it says so beside its results.
+which RAX's `services/libero_pro/process.py` reads) that `cpu_render.sh` writes. It selects Mesa's software EGL device
+(`egl_device.py` finds it) and no CUDA device, at `nice 10` with two llvmpipe threads. Physics is unchanged; the
+images differ from NVIDIA's by renderer noise (on `libero_spatial_0`'s layout 300, 1.3/255 per pixel on average, 0.6%
+of the pixels by more than 20, at edges), so a run with it says so beside its results. RAX's setup scripts
+render too (the demonstrations are replayed in the simulator): on such a host, run them with the same Python,
+
+```bash
+cpu=/path/to/hermit/examples/libero/rax/cpu_render.sh        # in RAX's checkout, before its setup scripts above
+export LIBERO_PRO_PYTHON="$("$cpu" ~/rax-cpu "$PWD/runtime/envs/libero_pro/bin/python")"
+```
 
 The sessions run on the machine's Claude login ([Claude subscription](../../../docs/guides/claude-subscription.md):
 `claude setup-token`, then `CLAUDE_CODE_OAUTH_TOKEN`). RAX's Gemini perception tool (`gemini_generate`, which the
@@ -96,13 +103,18 @@ RAX_CONFIG=eval_val.yaml ./launch.sh eval --adapter rax-libero/ckpt-step-20   # 
 RAX_CONFIG=eval_official.yaml ./launch.sh eval --adapter none         # the paper's protocol
 ```
 
+Further arguments go to hermit, its overrides (`key=value`) before `eval`'s `--adapter`, since hermit's parser takes
+them in one run: `./launch.sh eval "agent.claude.plan_dir=$HOME/plan" --adapter final`.
+
 `--adapter none` runs RAX's sessions as published (no library, no `skill_library_merge`); `--adapter root` gives
 every session the empty library, its clone and the merge tool. Runs go to `RAX_OUT` (default `../runs/rax`): the
 trainer's records, the sessions' logs (`actor-logs/`: the CLI's stream, the session's notes and code, its library
-bundle), the service's ledger and log (`rax-service/`, `rax-service.log`). RAX's own session directories (its state,
-bundles, run trees and formal reports) stay under `$RAX_ROOT/runtime/auto-research/`, named in the ledger. One launch
-at a time on a `RAX_OUT`: its service holds a lock in `rax-service/`, and a service started after one that was killed
-first ends the sessions that one left open.
+bundle), the service's ledger and log (`rax-service/`, `rax-service.log`), and each session's run tree, its
+exploration's frames and traces (`rax-service/run-trees/<random>`, `run_tree` in its facts: the task sandbox shows the
+trees read-only and cannot list them). RAX's own session directories (its state, bundles and formal reports) stay
+under `$RAX_ROOT/runtime/auto-research/`, named in the ledger. One launch at a time on a `RAX_OUT`: its service holds
+a lock in `rax-service/`, and a service started after one that was killed first ends the sessions that one left
+open.
 
 A session runs for hours (the paper reports a median of 0.7 to 1.8 hours of agent time per DexJoCo session, Table
 17; LIBERO's sessions have two environments and up to 20 episodes), and each score is a formal batch of 43 (train), 7

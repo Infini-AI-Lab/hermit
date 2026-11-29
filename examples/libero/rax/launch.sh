@@ -9,6 +9,9 @@
 #   RAX_CONFIG=eval_val.yaml ./launch.sh eval --adapter rax-libero/ckpt-step-20   # the validation split
 #   RAX_CONFIG=eval_official.yaml ./launch.sh eval --adapter none       # the paper's LIBERO protocol, RAX as published
 #
+# Further arguments go to hermit, its overrides (key=value) before eval's --adapter: hermit's parser takes them in one
+# run, e.g. ./launch.sh eval "agent.claude.plan_dir=$HOME/plan" --adapter final.
+#
 # Variables: RAX_ROOT (RAX's checkout, libero-pro/native, set up as README.md says), RAX_SIM_GPU (the simulators'
 # GPU, an ordinal or UUID: RAX's --sim-gpu), RAX_KEY_FILE (an OpenRouter key file for RAX's Gemini perception tool;
 # without it the sessions have none), RAX_OUT (the runs, default runs/ beside this folder), RAX_PORT (the service,
@@ -66,22 +69,14 @@ ln -sfn "$(cd "$(dirname "$BWRAP")" && pwd)/$(basename "$BWRAP")" "$RAX_BIN/bwra
 
 # RAX_RENDER=cpu: other processes' CUDA work on a GPU can break NVIDIA's EGL under the simulators there (start_episode
 # fails in LIBERO's depth check, or hangs). RAX takes its simulators' Python from LIBERO_PRO_PYTHON
-# (services/libero_pro/process.py): this one renders with Mesa's llvmpipe and sees no CUDA device, physics unchanged.
+# (services/libero_pro/process.py): cpu_render.sh's renders with Mesa's llvmpipe and no CUDA device, physics unchanged.
 case "${RAX_RENDER:-gpu}" in
   gpu) ;;
   cpu)
     SIM_PYTHON="${LIBERO_PRO_PYTHON:-$RAX_ROOT/runtime/envs/libero_pro/bin/python}"
-    MESA=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-    DEVICE="$(__EGL_VENDOR_LIBRARY_FILENAMES="$MESA" "$SIM_PYTHON" -I "$HERE/egl_device.py")" || {
-      echo "RAX_RENDER=cpu: no Mesa software EGL device for $SIM_PYTHON (Mesa's EGL: $MESA)" >&2; exit 1; }
-    { echo '#!/bin/bash'
-      echo "# RAX's simulators on the CPU (launch.sh, RAX_RENDER=cpu): Mesa's software EGL device, no CUDA device"
-      printf 'export __EGL_VENDOR_LIBRARY_FILENAMES=%q MUJOCO_EGL_DEVICE_ID=%q\n' "$MESA" "$DEVICE"
-      echo 'export CUDA_VISIBLE_DEVICES='
-      echo 'export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"'
-      printf 'exec nice -n 10 %q "$@"\n' "$SIM_PYTHON"; } > "$RAX_BIN/libero-pro-python"
-    chmod +x "$RAX_BIN/libero-pro-python"
-    export LIBERO_PRO_PYTHON="$RAX_BIN/libero-pro-python" ;;
+    SIM_PYTHON="$("$HERE/cpu_render.sh" "$RAX_BIN" "$SIM_PYTHON")" || {
+      echo "RAX_RENDER=cpu: no CPU renderer (cpu_render.sh above)" >&2; exit 1; }
+    export LIBERO_PRO_PYTHON="$SIM_PYTHON" ;;
   *) echo "RAX_RENDER is gpu or cpu, not ${RAX_RENDER}" >&2; exit 2 ;;
 esac
 
