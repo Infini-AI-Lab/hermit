@@ -64,6 +64,26 @@ tmp_path = F.tmp_path                       # a fixture: a directory outside /tm
 PRIMITIVES = json.loads((TEMPLATE / "skills.json").read_text())
 
 
+def _free_ports(n: int) -> list[int]:
+    """Loopback ports nothing listens on now: the stand-in's vision services, so that a sandbox's probe of the ports
+    it forwards reaches no real service of RATs' (8114, 8115, 8116, 5556 on a host that runs them)."""
+    socks = [socket.socket() for _ in range(n)]
+    try:
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in socks]
+    finally:
+        for sock in socks:
+            sock.close()
+
+
+SAM3, GRASPNET, PYROKI, GRASPGEN = _free_ports(4)
+
+
+def api_servers(*ports: int) -> str:
+    return "env: {}\napi_servers:\n" + "".join(f"  - {{port: {port}}}\n" for port in ports)
+
+
 def learned(name: str, code: str | None = None, **fields) -> dict:
     """A learned skill as RATs' SkillLibrary.add_skill records it."""
     return {"name": name, "description": f"{name}, learned in play", "is_primitive": False, "tier": "experimental",
@@ -196,7 +216,7 @@ FAKE_RATS = {
             raise SystemExit(main())
         ''',
     "rats/loop/lifelong_loop.py": '''
-        import json, os, socket, subprocess, sys, time
+        import json, os, shutil, socket, subprocess, sys, time
         from pathlib import Path
         from rats.agents import base_agent, feedback_generator, per_step_verifier
         from rats.agents.verifier import Verifier
@@ -235,6 +255,11 @@ FAKE_RATS = {
         class LifelongLoop:
             def __init__(self, args):
                 self.args, self.out = args, Path(args.output_dir)
+                # RATs' own copy of the library in its output directory (LifelongLoop.__init__): the library it is
+                # given is read once, never written; the run's copy takes the usage counts
+                self.skills = self.out / "skills.json"
+                if not self.skills.exists():
+                    shutil.copy2(args.skill_library, self.skills)
                 self._iteration = 0
                 self._iters_since_skill_proposal = self._iters_since_curate = 0
                 self._iter_history_for_curator = []
@@ -335,7 +360,7 @@ FAKE_RATS = {
                     {"type": "text", "text": f"propose a task for iteration {n}"},
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
                     {"type": "image_url", "image_url": {"url": "data:video/mp4;base64,BBBB"}}]}])
-                library = json.loads(Path(self.args.skill_library).read_text())
+                library = json.loads(self.skills.read_text())
                 record = {"iteration": n, "counters_before": before, "sent": base_agent.SENT[-1],
                           "init_state": (n - 1) % 50,
                           "library": [s["name"] for s in library if not s.get("is_primitive")],
@@ -346,6 +371,12 @@ FAKE_RATS = {
                                     "diagnoser": os.environ.get("RATS_DIAGNOSER_VISUAL_INPUT", "video")}}
                 self.attempts(n, record)
                 if not self.args.explore:
+                    if record["success"]:                       # record_usage on the run's copy, saved
+                        for s in library:
+                            if not s.get("is_primitive"):
+                                s["usage_count"] = s.get("usage_count", 0) + 1
+                                s["success_count"] = s.get("success_count", 0) + 1
+                        self.skills.write_text(json.dumps(library))
                     record.update(suite=self.args.libero_suite, task=self.args.libero_task)
                     return record
                 # the scene: the one the last iteration left; a new one generated unless its creation fails, when
@@ -398,23 +429,44 @@ FAKE_RATS = {
             ap.add_argument("--libero-task", type=int)
             ap.add_argument("--max-retries", type=int, default=5)
             ap.add_argument("--timeout", type=int)
+            for flag in ("--skill-library-merge", "--skill-library-min-tier", "--playtime-memory-seed",
+                         "--failure-memory-path"):
+                ap.add_argument(flag)
             for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory", "--catalog",
-                         "--proposer-include-eval-task-context"):
+                         "--proposer-include-eval-task-context", "--mock"):
                 ap.add_argument(flag, action="store_true")
             return ap
 
+        def _load_run_config_payload(config_path):
+            import yaml
+            try:
+                payload = yaml.safe_load(open(config_path)) or {}
+            except Exception:
+                return {}
+            return payload if isinstance(payload, dict) else {}
+
+        def _apply_rats_runtime_defaults(args, cfg):
+            # the config's top-level rats: block fills what the CLI left unset; a true flag turns one on
+            runtime = cfg.get("rats") or {}
+            for key in ("skill_library", "skill_library_merge", "skill_library_min_tier", "playtime_memory_seed",
+                        "failure_memory_path", "output_dir"):
+                if getattr(args, key) is None and runtime.get(key):
+                    setattr(args, key, str(runtime[key]))
+            for key in ("no_skill_reuse", "no_failure_memory", "fixed_task"):
+                if runtime.get(key):
+                    setattr(args, key, True)
+
         def main():
             args = build_parser().parse_args(sys.argv[1:])
+            _apply_rats_runtime_defaults(args, _load_run_config_payload(args.config))
             out = Path(args.output_dir)
             out.mkdir(parents=True, exist_ok=True)
             (out / "fake_argv.json").write_text(json.dumps(sys.argv[1:]))
             LifelongLoop(args).run(args.iterations)
         ''',
     # RATs' env configs name the vision services each uses (api_servers): play's three, the test's with GraspGen
-    "env_configs/libero/rats_libero_play.yaml": "env: {}\napi_servers:\n  - {port: 8116}\n  - {port: 8115}\n"
-                                                "  - {port: 8114}\n",
-    "env_configs/libero/rats_libero_pro_nonpriv.yaml": "env: {}\napi_servers:\n  - {port: 8116}\n  - {port: 5556}\n"
-                                                       "  - {port: 8114}\n",
+    "env_configs/libero/rats_libero_play.yaml": api_servers(PYROKI, GRASPNET, SAM3),
+    "env_configs/libero/rats_libero_pro_nonpriv.yaml": api_servers(PYROKI, GRASPGEN, SAM3),
     "rats/config/default.yaml": "execution_timeout_seconds: 180\n",   # RATs' policy execution timeout
     ".env": "OPENAI_API_KEY=sk-in-rats-checkout\n",                 # provider keys RATs loads when present
     ".openrouterkey": "sk-or-in-rats-checkout\n",
@@ -813,11 +865,14 @@ def test_a_play_iteration_starts_in_the_scene_the_last_one_left(tmp_path, chat):
 
 
 def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_path, chat):
-    """RATs' parser reads a row's arguments with the run's rats_args: a flag that changes what the row is, in any
-    spelling the parser takes (an abbreviation, `--flag=value`), refuses the row before RATs runs."""
+    """RATs' parser reads a row's arguments with the run's rats_args, and run_rats.py's own defaults from the env
+    config's rats: block after it: a setting that changes what the row is, in any spelling the parser takes (an
+    abbreviation, `--flag=value`) or from that block, refuses the row before RATs runs."""
     root = fake_rats(tmp_path / "RATs")
     library = tmp_path / "library.json"
     library.write_text(json.dumps(PRIMITIVES))
+    (root / "env_configs" / "merging.yaml").write_text(f"env: {{}}\nrats:\n  skill_library_merge: {library}\n")
+    (root / "env_configs" / "fixed.yaml").write_text("env: {}\nrats:\n  fixed_task: true\n")
     play = ["play", "--config", A.PLAY_CONFIG]
     test = ["exec", "--config", A.EXEC_CONFIG, "--skills", str(library), "--suite", "libero_goal_task", "--task", "3"]
     for i, (args, extra, refused) in enumerate((
@@ -828,6 +883,13 @@ def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_pa
             (play, ["--libero-sui=libero_object_swap"], "--libero-suite to 'libero_object_swap'"),
             (test, ["--iterations=9"], "--iterations to 9"),
             (test, ["--skill-library", str(tmp_path / "other.json")], "--skill-library to"),
+            (test, ["--mock"], "--mock to True"),                                 # LIBERO's check, at random
+            (test, ["--skill-library-min=verified"], "--skill-library-min-tier to 'verified'"),
+            (play, ["--skill-library-merge", str(tmp_path / "other.json")], "--skill-library-merge to"),
+            (play, ["--playtime-memory-seed=/elsewhere"], "--playtime-memory-seed to '/elsewhere'"),
+            # the env config's rats: block, which run_rats.py applies after its parser
+            (["exec", "--config", "env_configs/merging.yaml", *test[3:]], [], "--skill-library-merge to"),
+            (["play", "--config", "env_configs/fixed.yaml"], [], "--fixed-task to True"),
             (play, ["--no-such-flag"], "parser refused the arguments"))):
         out = tmp_path / f"out{i}"
         out.mkdir()
@@ -927,8 +989,8 @@ def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_pa
     row never reaches GraspGen's and no row Molmo's; agent.params.service_ports names others."""
     root = fake_rats(tmp_path / "RATs")
     actor = A.RatsActor({}, tmp_path)
-    assert actor._services(A.PLAY_CONFIG, root) == [8114, 8115, 8116]
-    assert actor._services(A.EXEC_CONFIG, root) == [5556, 8114, 8116]
+    assert actor._services(A.PLAY_CONFIG, root) == sorted([SAM3, GRASPNET, PYROKI])
+    assert actor._services(A.EXEC_CONFIG, root) == sorted([SAM3, PYROKI, GRASPGEN])
     assert actor._services(str(EXAMPLE / "env_configs" / "rats_libero_pro_graspnet.yaml"), root) == [8114, 8115, 8116]
     assert A.RatsActor({"service_ports": [8114]}, tmp_path)._services(A.PLAY_CONFIG, root) == [8114]
     (root / "bare.yaml").write_text("env: {}\n")
@@ -1042,6 +1104,28 @@ def test_the_evolver_leaves_the_adapter_when_a_play_iteration_hands_back_nothing
     assert "handed back no state" in result.summary and (adapter / "skills.json").read_bytes() == seed
 
 
+def test_the_evolver_keeps_the_play_state_when_a_library_comes_back_without_it(tmp_path):
+    """A library handed back without its state/ beside it (missing, a link, or empty while the adapter's is not)
+    leaves the adapter as it was: the play state is not wiped, and the next iteration does not start over."""
+    adapter = adapter_of(tmp_path, None, {"state/loop.json": {"iteration": 3}})
+    seed = (adapter / "skills.json").read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for case in ("missing", "link", "empty"):
+        back = handed_back(tmp_path / case, [*PRIMITIVES, learned("place_on_4")], {})
+        shutil.rmtree(back / "state")
+        if case == "link":
+            (back / "state").symlink_to(elsewhere)
+        elif case == "empty":
+            (back / "state").mkdir()
+        material(tmp_path, {"play-004": PLAY}, {"play-004": back})
+        result = E.RatsEvolver().step(context(tmp_path, adapter))
+        assert not result.extra["applied"] and "the adapter is unchanged" in result.summary, (case, result.summary)
+        assert (adapter / "skills.json").read_bytes() == seed
+        assert json.loads((adapter / "state" / "loop.json").read_text()) == {"iteration": 3}
+        shutil.rmtree(tmp_path / "material")
+
+
 def test_the_evolver_says_why_when_a_play_row_failed_to_run(tmp_path):
     adapter = adapter_of(tmp_path)
     seed = (adapter / "skills.json").read_bytes()
@@ -1150,11 +1234,17 @@ def test_a_run_plays_through_the_trainer_in_a_sandbox_and_evaluates_its_final_li
         assert result["mean_score"] == 1.0
         [probe] = (tmp_path / "scratch").glob("smoke-test-*/rats/probe-1.json")
         seen = json.loads(probe.read_text())
-        assert seen["held_out"] == ["b.bddl"] and seen["library_frozen"]       # it reads the suite, not writes L
+        assert seen["held_out"] == ["b.bddl"] and seen["library_frozen"]       # the trained library, read-only
         assert seen["dotenv"] == 0 and seen["perturbation_specs"] == ["ood_task.yaml"]
         [trial] = (tmp_path / "logs").glob("smoke-test-*/rats/iteration_001.json")
-        assert json.loads(trial.read_text())["library"] == ["place_on_1"]                 # the final library, frozen
+        assert json.loads(trial.read_text())["library"] == ["place_on_1"]                 # the final library
         assert json.loads((final / "skills.json").read_text())[-1]["name"] == "place_on_1"
+        # RATs works on its own copy in its output directory, as each of its batch driver's jobs does: the trial's
+        # usage went there, and the trained library is as the training left it
+        [copy] = (tmp_path / "scratch").glob("smoke-test-*/rats/skills.json")
+        used = {s["name"]: s.get("usage_count") for s in json.loads(copy.read_text())}
+        trained = {s["name"]: s.get("usage_count") for s in json.loads((final / "skills.json").read_text())}
+        assert used["place_on_1"] == trained["place_on_1"] + 1
     finally:
         closed.close()
 
@@ -1263,9 +1353,11 @@ def test_a_cpu_rendered_row_binds_no_gpu_and_renders_on_mesas_software_device(tm
     out = A.RatsActor(params, tmp_path).run(row, None)
     assert out.output["ran"] == 1 and not out.output["error"] and out.extra["rats"]["gpu"] is None
     assert all(g == [] for g in bound)
-    # Mesa renders a step about 11x slower: RATs' execution timeout scaled by that, the row's guard doubled
+    # Mesa renders a step about 11x slower: RATs' execution timeout scaled by that, and the row's guard grown by
+    # what that can add to its program runs (180 s more, ten times over, for each of 24)
     rats = out.extra["rats"]
-    assert (rats["render"], rats["execution_timeout_scale"], rats["timeout_s"]) == ("cpu", 11, 2 * A.TRIAL_TIMEOUT_S)
+    assert (rats["render"], rats["execution_timeout_scale"]) == ("cpu", 11)
+    assert rats["timeout_s"] == A.TRIAL_TIMEOUT_S + A.PROGRAM_RUNS * 180 * 10
     [argv] = (tmp_path / "scratch").glob("test-*/rats/fake_argv.json")
     argv = json.loads(argv.read_text())
     assert argv[argv.index("--timeout") + 1] == str(180 * A.CPU_TIMEOUT_SCALE)

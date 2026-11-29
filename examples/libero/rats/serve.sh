@@ -59,7 +59,9 @@ started=()
 for name in ${RATS_SERVICES:-sam3 graspnet pyroki graspgen}; do
   [[ -n "${PORT[$name]:-}" ]] || { echo "unknown service $name (sam3 graspnet pyroki graspgen)" >&2; exit 2; }
   port="${PORT[$name]}"
-  if up "$port"; then echo "[$name] already listening on $port"; continue; fi
+  if up "$port"; then   # left alone: its environment and GraspGen's guard are what its starter gave it
+    echo "[$name] 127.0.0.1:$port already answers; not started here (README.md, Trust)"; continue
+  fi
   echo "[$name] starting on 127.0.0.1:$port (GPU $GPU), log $LOGS/$name.log"
   # the subshell becomes the server (exec): its pid is the server's, and it holds none of this script's descriptors
   (cd "$RATS_ROOT" && exec "${CLEAN[@]}" CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH="$RATS_ROOT" MUJOCO_GL=egl \

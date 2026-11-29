@@ -87,9 +87,12 @@ TRIAL_TIMEOUT_S = 2 * 3600           # one exec trial: six attempts at most, abo
 # With render: cpu, Mesa's llvmpipe renders a LIBERO step of RATs' play env (agentview 512x512 and eye-in-hand
 # 800x800, with depth) in about 0.18 s on the examples' H200 host, against 0.016 s with NVIDIA's EGL: RATs' policy
 # execution timeout (rats/config/default.yaml, 180 s; its policy self-check and its sub-agent workers run under it
-# too) is scaled by that, so that a program has the simulation steps it has on a GPU, and the row's guards double
+# too) is scaled by that, so that a program is not cut where a GPU runs it to the end
 CPU_TIMEOUT_SCALE = 11
-CPU_GUARD_SCALE = 2
+# The most program runs a trial or a play iteration makes (RATs' defaults): six attempts (run_rats.py
+# --max-retries 5), each a policy self-check, up to two self-repairs' self-checks (policy_self_check_max_repairs)
+# and the execution. A scaled execution timeout adds this many times its increase to the row's guard.
+PROGRAM_RUNS = 6 * 4
 
 
 class _Meter:
@@ -172,6 +175,18 @@ def held_out_suites(root: Path) -> list[Path]:
         if d.is_dir():
             out += [p for p in sorted(d.iterdir()) if p.name not in ORIGINAL_SUITES]
     return out
+
+
+def rats_execution_timeout(root: Path) -> int:
+    """RATs' configured policy execution timeout in seconds, as run_rats.py reads it: rats/config/default.yaml's
+    execution_timeout_seconds, 900 without it (the runner scales the same one)."""
+    import yaml
+    path = root / "rats" / "config" / "default.yaml"
+    try:
+        cfg = yaml.safe_load(path.read_text()) if path.is_file() else {}
+    except (OSError, yaml.YAMLError):
+        cfg = {}
+    return int((cfg if isinstance(cfg, dict) else {}).get("execution_timeout_seconds", 900))
 
 
 def copy_regular(src: Path, dst: Path, limit: int) -> int:
@@ -329,9 +344,10 @@ class RatsActor(Agent):
         render = self._render()
         scale = p.get("execution_timeout_scale")
         scale = float(scale) if scale is not None else (CPU_TIMEOUT_SCALE if render == "cpu" else 1.0)
-        if not scale > 0:
-            raise ValueError(f"agent.params.execution_timeout_scale: a factor above 0, not {scale!r}")
-        guard = CPU_GUARD_SCALE if render == "cpu" else 1
+        if not 0 < scale < float("inf"):
+            raise ValueError(f"agent.params.execution_timeout_scale: a finite factor above 0, not {scale!r}")
+        # what the scaled execution timeout can add to a trial or a play iteration
+        extra = max(0.0, PROGRAM_RUNS * rats_execution_timeout(root) * (scale - 1))
         from hermit.agent.base.endpoint import ChatEndpoint
         from hermit.agent.model.direct import Direct
         from hermit.agent.model.llm import ChatClient
@@ -352,8 +368,8 @@ class RatsActor(Agent):
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
                                                ports=[endpoint.port, *services], log=log)
             timeout = float(task.get("timeout_s") or p.get("timeout_s") or
-                            (guard * PLAY_TIMEOUT_S if mode == "play" else
-                             int(task.get("trials", 1)) * float(p.get("trial_timeout_s") or guard * TRIAL_TIMEOUT_S)))
+                            (PLAY_TIMEOUT_S + extra if mode == "play" else
+                             int(task.get("trials", 1)) * float(p.get("trial_timeout_s") or TRIAL_TIMEOUT_S + extra)))
             code, timed_out = self._call(command, env, root, log / "runner.log", timeout)
         finally:
             if endpoint is not None:
