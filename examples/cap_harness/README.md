@@ -17,7 +17,7 @@ the task functions here.
 | `utils/agent/sim.py` | The robot execution engine from the harness's side (the held-out run, a direct actor's runs) and the trace digest |
 | `utils/agent/fields.py` | A task directory read back as its row: every config's `data.view` |
 | `utils/benchmark/tasks.py` | What a benchmark's `prepare.py` writes with: its tasks and their reruns as task directories in Harbor's format, its splits, the seed presets' checks |
-| `utils/benchmark/judge.py` | On the host: the scored program on the row's held-out seeds, its success rate |
+| `utils/benchmark/judge.py` | On the host: the scored program on the row's held-out seeds, its success rate (and for a row with `diagnostics: true`, RHO's training rows, each seed's outcome and call trace as `side_info`) |
 | `utils/seg_service/` | A SAM3-wire-compatible segmentation service from ungated models (optional) |
 | `launch.sh` | Started by a benchmark's method folder: writes the seeds into the tasks, runs the method folder's `tasks.sh` if it has one, stages the docs, starts the simulator service and runs hermit |
 

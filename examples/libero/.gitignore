@@ -2,3 +2,6 @@ runs/
 # ASPIRE's tasks and splits, written by aspire/tasks.sh at launch
 aspire/tasks/
 aspire/splits/
+# RHO's rows and splits, written by rho/tasks.sh at launch
+rho/tasks/
+rho/splits/

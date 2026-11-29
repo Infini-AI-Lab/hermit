@@ -4,7 +4,9 @@ which no session can run (the simulator service refuses them), and its success r
 (`max_programs`) counts only a program its budget ran (the simulator service's ledger). A seed counts when ASPIRE's
 harness reports task_success (the benchmark's own success check, run after the program finished), within the
 session's max_steps. A row may name its seeds for the feedback (`score_label`, default held-out); facts that
-withhold their program (`not_scored`: a method's rule) score 0 with that reason.
+withhold their program (`not_scored`: a method's rule) score 0 with that reason. A row with `diagnostics: true` (a
+method's training rows: RHO's) also gets the runs' evidence as `side_info`: each seed's outcome and its per-primitive
+trace (the engine's sim.digest), for a learner that reads the judge's result rather than a session's files.
 
 The engine's settings come from the launcher's environment: ASPIRE_ROOT (the checkout), ASPIRE_SIM_ENV (the
 simulator's environment, a JSON object), ASPIRE_OUT (where the runs go; the service's ledger is its sim-service/)."""
@@ -27,11 +29,11 @@ def score(task: dict, output) -> dict:
     unseen = facts.get("unseen")
     note = f"; unseen-check {unseen['passed']}/{unseen['total']}" if unseen else ""
     if facts.get("not_scored"):
-        return {"score": 0.0, "feedback": str(facts["not_scored"]), "seeds": len(seeds)}
+        return _diagnosed(task, {"score": 0.0, "feedback": str(facts["not_scored"]), "seeds": len(seeds)})
     program = facts.get("fix_code")
     if not program or not seeds:
-        return {"score": 0.0, "feedback": f"0/{len(seeds)} {what} seeds; not scored: "
-                                          f"{'no program' if not program else 'no seeds'}{note}"}
+        return _diagnosed(task, {"score": 0.0, "feedback": f"0/{len(seeds)} {what} seeds; not scored: "
+                                                           f"{'no program' if not program else 'no seeds'}{note}"})
     # A session with an attempt budget (its facts name its workspace): the program must be one its budget ran. A
     # session that runs its programs itself (no workspace: a direct actor) keeps its own count.
     if task.get("max_programs") and facts.get("workspace") and \
@@ -50,9 +52,31 @@ def score(task: dict, output) -> dict:
                                             task_id=int(task.get("task_id", 0)))
     passed = sum(r["task_success"] for r in records)
     (out / "stage2.json").write_text(json.dumps({"refused": refused, "records": records}, indent=1))
-    return {"score": passed / len(seeds),
-            "feedback": f"{passed}/{len(seeds)} {what} seeds{note}" + (f"; refused: {refused}" if refused else ""),
-            "passed": passed, "seeds": len(seeds)}
+    return _diagnosed(task, {"score": passed / len(seeds),
+                             "feedback": f"{passed}/{len(seeds)} {what} seeds{note}" +
+                                         (f"; refused: {refused}" if refused else ""),
+                             "passed": passed, "seeds": len(seeds)}, records, refused)
+
+
+def _diagnosed(task: dict, result: dict, records=(), refused=None) -> dict:
+    """The result with the runs' evidence as `side_info`, for a row that asks for it (`diagnostics: true`): the
+    feedback, whether the task was completed (a row of one seed), the harness's refusal, and per seed its outcome and
+    per-primitive trace (sim.digest). Evidence that cannot be read is named as such: it never changes the score."""
+    if not task.get("diagnostics"):
+        return result
+    info = {"feedback": result["feedback"]}
+    if len(records) == 1:
+        info["task_completed"] = bool(records[0].get("task_success"))
+    if refused:
+        info["refused"] = refused
+    for r in records:
+        try:
+            trace = sim.digest(r)
+        except Exception as exc:                        # noqa: BLE001 — the score stands without its trace
+            trace = f"(no trace: {type(exc).__name__}: {exc})"
+        outcome = ("task_success", "program_ok", "termination_reason", "steps_executed", "error")
+        info[f"seed {r.get('seed')}"] = {"outcome": {k: r.get(k) for k in outcome if k in r}, "trace": trace}
+    return {**result, "side_info": info}
 
 
 def _budget(workspace) -> list[str]:

@@ -34,7 +34,8 @@ FAKE_CLAUDE = f'''#!{sys.executable}
 It reads what to do from script.json beside it, one entry per call (the last one repeats): {{"case": <a fixture>,
 "text": <the reply's text>, "echo": true (the reply says what the session saw), "sleep": seconds, "edit": [path, text],
 "resets_in": seconds, "stderr": text printed there first, "probe": a path whose listing it records, where it then tries
-to write PAUSE and remove MAX_USED}}. A call it cannot number (its directory is read-only in a
+to write PAUSE and remove MAX_USED, "run": a shell command it runs from its working directory as the session's shell
+would, its exit code and output recorded}}. A call it cannot number (its directory is read-only in a
 sandbox) takes the first entry."""
 import fcntl, json, os, re, sys, time
 from pathlib import Path
@@ -77,6 +78,10 @@ if entry.get("probe"):        # what the session's process finds at a path, whet
         except OSError as exc:
             found[name] = type(exc).__name__
     saw["probe"] = found
+if entry.get("run"):
+    import subprocess
+    done = subprocess.run(entry["run"], shell=True, capture_output=True, text=True, timeout=600)
+    saw["ran"] = {{"code": done.returncode, "stdout": done.stdout[-4000:], "stderr": done.stderr[-4000:]}}
 try:
     with open(here / "seen.jsonl", "a") as out:
         out.write(json.dumps(saw) + "\\n")

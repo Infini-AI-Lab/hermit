@@ -47,6 +47,9 @@ ace = [
 rrsi = [
     "rrsi @ git+https://github.com/google-research/rrsi@be50316e1db05914068a973f322770ef08ed7ba1",
 ]
+rho = [
+    "helix-evo @ git+https://github.com/KE7/HELIX@417ef2eacbe84acfe40545ad93bd5a7036ff096c",
+]
 all = [
     { include-group = "she" },
     { include-group = "gepa" },
@@ -54,6 +57,7 @@ all = [
     { include-group = "harness2" },
     { include-group = "ace" },
     { include-group = "rrsi" },
+    { include-group = "rho" },
 ]
 
 [project.scripts]

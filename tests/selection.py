@@ -48,6 +48,7 @@ METHODS = {
                   "examples/*/reharness/*"],
     "rrsi_adapter": ["hermit/agent/evolver/methods/rrsi_adapter/*", "hermit/adapter/templates/rrsi_adapter/*",
                      "examples/*/rrsi_adapter/*"],
+    "rho": ["hermit/agent/evolver/methods/rho/*", "hermit/adapter/templates/rho/*", "examples/*/rho/*"],
 }
 # group -> the other groups whose tests read its files (tests/core/test_selection.py finds a method's tests naming
 # another group's directory)
