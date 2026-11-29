@@ -133,13 +133,13 @@ flowchart TD
    compile stops there.
 3. The run's model gets `SKILL_LIBRARY_PROMPT` with the list (`format_functions_for_prompt`, most frequent first), and
    after it the engine's rules (`prompts.ENGINE_RULES`, ours), with `max_tokens` 20,480 (cap-x sends none). Every
-   top-level function of the reply's Python blocks (` ```python `, ` ```py ` or bare), the first of each name, without
-   the type hints the engine cannot evaluate (`List[float]`, `np.ndarray`, which the verbatim prompt's "type hints"
-   invite: evaluated when the library is defined, they would stop every program), is kept if the template's check
-   accepts it together with the others (a function that calls one left out goes too), in the reply's order. A
-   curation is tried once more when its call fails, its reply was cut off (`finish_reason` `length`, or a last block
-   left open) or none of its functions is kept; a second failure fails the step and the library stays as it was. The
-   authors turned their curated text into the API module of nine functions themselves; this step is ours.
+   top-level function of the reply's Python blocks (` ```python `, ` ```py ` or bare), the first of each name, as
+   written (its type hints too: the engine compiles a program with `from __future__ import annotations` and never
+   evaluates one), is kept if the template's check accepts it together with the others (a function that calls one
+   left out goes too), in the reply's order. A curation is tried once more when its call fails, its reply was cut off
+   (`finish_reason` `length`, or a last block left open) or none of its functions is kept; a second failure fails the
+   step and the library stays as it was. The released code stops at the curated text (the paper calls the pipeline
+   automated, and the API module of nine functions is not made by the code); this step is ours.
 4. `skill_library.py` is written whole and checked with `check_spec`; a library that fails it is not kept.
 5. `continual`: the library is scored on the validation trials (`run_agent`; the starting library once, at the first
    step), and `finalize` keeps the best validation mean (a tie: the later library). `paper`: the synthesis runs once,
@@ -149,7 +149,7 @@ flowchart TD
 
 | | `paper` (the paper's pipeline) | `continual` (ours) |
 |---|---|---|
-| Training rollouts | the collection: the single-turn, low-level tier with no VDM, no ensemble and no library (the paper pools its S3 rollouts, whose documentation adds usage examples; the engine's API reference has none, so this tier is nearer its S4); each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
+| Training rollouts | the collection: the single-turn, low-level tier with no VDM, no ensemble and no library (the paper names its S3 rollouts, whose documentation adds usage examples; cap-x's compile pools the S3 and S4 experiments; the engine's API reference has no usage examples, as S4); each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
 | Syntheses | one, at the epoch's last step, over every collected success | one after every step, over every success so far |
 | Selection | none | the best validation mean among the starting library and every step's |
 | Test | `eval --adapter final`: CaP-Agent0 with the library, frozen | the same |
@@ -171,7 +171,9 @@ benchmark's venv), `sim_env` (default the launcher's `ASPIRE_SIM_ENV`), `model`,
 (default the acting model's), `ensemble` (`none`, `single`: `ensemble_temperatures`, default 0.1 to 0.9; `multi`:
 `ensemble_models`, a list of `{model, temperatures}`, and `synthesis_model`), `synthesis_temperature` (0.2),
 `decision_prompt` (`upstream` or `initial`, below), `max_steps` (8,000), `run_timeout_s`, `unserved_retries`,
-`stdout_chars`, `keep_runs`, `scratch` and `logs`. A row's own `multi_turn`, `vdm` and `ensemble` win over them.
+`stdout_chars`, `keep_runs`, `keep_images` (default true: the frames the VDM compared stay in each trial's log;
+false removes them when the trial ends), `scratch` and `logs`. A row's own `multi_turn`, `vdm` and `ensemble` win
+over them.
 
 ## The authors' implementation against this one
 
@@ -204,9 +206,9 @@ and the copies, with a cap-x checkout.
 | Reasoning effort | `reasoning_effort` sent to GPT models only (medium by default); other models get none | `effort` (medium) sent to the run's model, GLM 5.3 Flash included, on every call (code, VDM, ensemble, curation) | one setting for every call of the first evaluation's row |
 | Failed requests | retried without end | the client's retries, then `unserved_retries` with pauses, then the trial fails: an error row, which `hermit eval` counts in `errors` and as 0 in `mean_score` | an outage must not stall a run |
 | Score | the trial's own `task_completed` | the engine's judge: the final program once more on the seed; a rerun that ran no episode, or that refused the program the trial ran, is a judge error, not a 0; the actor's own success is `output` | the existing environment's judge |
-| Synthesis input | successful S3 rollouts (the low-level API with usage examples) of 12 models on 7 Robosuite tasks | the successful trials of one acting model on LIBERO's four suites: the single-turn, low-level tier on the engine's API reference, which has no usage examples (nearer S4; `paper`), or CaP-Agent0 (`continual`) | the request: training on LIBERO-Pro; examples for the engine's API would be ours |
+| Synthesis input | the paper: successful S3 rollouts (the low-level API with usage examples) of 12 models on 7 Robosuite tasks; the code (`is_reduced_api_experiment`) and its shipped LIBERO library: the S3 and S4 experiments (`_reduced_api`, `_reduced_api_exampleless`) | the successful trials of one acting model on LIBERO's four suites: the single-turn, low-level tier on the engine's API reference, which has no usage examples (as S4; `paper`), or CaP-Agent0 (`continual`) | the request: training on LIBERO-Pro; examples for the engine's API would be ours |
 | Extraction | each trial's summary.txt (its code and its log) | each trial's annotated code alone | a log's text is not code |
-| Curation | `SKILL_LIBRARY_PROMPT` to Gemini-3.1-Pro (no `max_tokens`), the curated text then made into the API module by the authors | the prompt verbatim with the engine's rules after it, to the run's model with `max_tokens` 20,480; the reply's functions, without the hints the engine cannot evaluate and checked, become the library; a reply cut off or with none kept is tried once more | the authors' last step is not code; the rules are the engine's; an endpoint's default may cut the reply short |
+| Curation | `SKILL_LIBRARY_PROMPT` to Gemini-3.1-Pro (no `max_tokens`); the released code stops at the curated text | the prompt verbatim with the engine's rules after it, to the run's model with `max_tokens` 20,480; the reply's functions, as written and checked, become the library; a reply cut off or with none kept is tried once more | the step from the text to a module is not in the code; the rules are the engine's; an endpoint's default may cut the reply short |
 | When learning happens | one synthesis pass ("inherently iterative") | `paper`: once, at the epoch's end; `continual`: after every step of fifty trials | `continual` is the setting the request adds |
 | The update | a new library | the library rewritten whole; the template's check per function and `check_spec` on the result | — |
 | Selection | none | `paper`: none; `continual`: the best validation mean (sixty trials) of the starting and every step's library | ours |

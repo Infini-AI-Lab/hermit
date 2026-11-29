@@ -1,6 +1,6 @@
 # CaP-Agent0 on LIBERO-Pro in the paper's own pipeline (CaP-X, arXiv:2603.22435, §4.1 and Table 2), in one run:
 # 1. the collection: the single-turn, low-level tier (no VDM, no ensemble, no library; the paper's S3 rollouts, whose
-#    API documentation adds usage examples the engine's lacks) on the four LIBERO suites, seeds 51-55
+#    API documentation adds usage examples the engine's lacks, as cap-x's S4) on the four LIBERO suites, seeds 51-55
 #    (splits/collect.txt; each row says the tier it runs);
 # 2. one synthesis pass at the epoch's end over the collection's successful trials (evolver setting: paper);
 # 3. `./launch.sh eval --adapter final`: CaP-Agent0 (multi-turn with the VDM and the parallel ensemble) with that

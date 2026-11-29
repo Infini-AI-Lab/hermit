@@ -43,6 +43,7 @@ program in its sandbox (sim.py `confine`), so the configs run this actor in the 
 """
 from __future__ import annotations
 
+import __future__
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -173,7 +174,7 @@ class CapAgent0Actor(Agent):
     ensemble (none | single | multi), ensemble_temperatures (single), ensemble_models (multi: [{model, temperatures}],
     a null model being the acting model), synthesis_model (multi; null: the acting model), synthesis_temperature,
     decision_prompt (upstream | initial), max_steps, run_timeout_s, unserved_retries, stdout_chars, keep_runs,
-    scratch, logs. A task row's multi_turn, vdm and ensemble win over these.
+    keep_images (default true), scratch, logs. A task row's multi_turn, vdm and ensemble win over these.
     """
     supports = ("context", "context_tool")    # the skill library, through the adapter's context tool
 
@@ -376,9 +377,12 @@ class _Trial:
         (self.log / "code.py").write_text(self.code + "\n")
 
     def clean(self):
-        """The trial's simulator runs, unless keep_runs: their keyframes are tens of megabytes a run."""
+        """The trial's simulator runs, unless keep_runs (their keyframes are tens of megabytes a run); and the frames
+        it kept for the VDM (images/: up to twelve), with keep_images false."""
         if not self.params.get("keep_runs"):
             shutil.rmtree(self.scratch, ignore_errors=True)
+        if not self.params.get("keep_images", True):
+            shutil.rmtree(self.log / "images", ignore_errors=True)
 
     # --- the engine ---------------------------------------------------------------------------------------------
     def run_program(self, name: str, source: str) -> dict:
@@ -415,12 +419,14 @@ class _Trial:
             shutil.rmtree(Path(run_dir) / "media", ignore_errors=True)
 
     def refusal(self, k: int) -> str | None:
-        """Why the engine refuses block k on its own (cached), or None: it must compile (a `return`, `break` or
-        `yield` outside a function or a loop parses but compiles nowhere, and the engine would refuse the whole
-        program for it), then pass the engine's validator."""
+        """Why the engine refuses block k on its own (cached), or None: it must compile as the engine compiles a
+        program (with `from __future__ import annotations`, which ASPIRE's runtime.py passes on to it; a `return`,
+        `break` or `yield` outside a function or a loop parses but compiles nowhere, and the engine would refuse the
+        whole program for it), then pass the engine's validator."""
         if k not in self.refused:
             try:
-                compile(self.blocks[k], "<generated-program>", "exec", dont_inherit=True)
+                compile(self.blocks[k], "<generated-program>", "exec", flags=__future__.annotations.compiler_flag,
+                        dont_inherit=True)
             except SyntaxError as exc:            # as the engine reports it
                 self.refused[k] = f"program rejected: SyntaxError: {exc}"
                 return self.refused[k]

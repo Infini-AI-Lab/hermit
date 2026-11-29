@@ -2,8 +2,9 @@
 Skill Libraries"; capgym/cap-x scripts/skill_library_compilation/ at acac62f) as an Evolver, in two settings:
 
 - `paper`: the paper's single synthesis pass. The rollouts are the collection (the configs' collection rows run the
-  single-turn, low-level tier: the paper pools its S3 rollouts, whose documentation adds usage examples, and the
-  engine's API reference has none, so this tier is nearer its S4); every step adds its successful trials to the pool,
+  single-turn, low-level tier on the engine's API reference, which has no usage examples: the paper says it pools
+  the S3 rollouts, whose documentation has them, and cap-x's compile and its shipped library take the S3 and S4
+  experiments, `_reduced_api` and `_reduced_api_exampleless`); every step adds its successful trials to the pool,
   and the last step of the epoch synthesizes the library once from all of them. The configs run one epoch.
 - `continual` (ours): CaP-Agent0 acts on the training tasks with the library as it stands, and after every step the
   library is synthesized again from every successful trial so far ("the process is inherently iterative. As
@@ -21,12 +22,11 @@ One synthesis, as cap-x's compile runs it (upstream/, verbatim but where named):
    (`format_functions_for_prompt`);
 3. `SKILL_LIBRARY_PROMPT` with that list, and after it the engine's program rules (prompts.ENGINE_RULES: ours), to the
    run's model (ctx.agent; cap-x calls Gemini-3.1-Pro once);
-4. ours, where the authors turned the curated text into their nine-function API module by hand: every top-level
-   function of the reply's Python blocks (```python, ```py or bare), the first of each name, without the type hints
-   that name what the engine does not define (`List[float]`, `np.ndarray`: evaluated when the library is defined,
-   they would stop every program), kept if the template's check accepts it in the library (a function that names
-   one left out goes too), in the reply's order; the library is written whole, so a function the new reply leaves
-   out is gone.
+4. ours, where the released code stops at the curated text (the paper calls the pipeline automated; the step from
+   that text to the nine-function API module is not in the code): every top-level function of the reply's Python
+   blocks (```python, ```py or bare), the first of each name, as written, kept if the template's check accepts it in
+   the library (a function that names one left out goes too), in the reply's order; the library is written whole, so
+   a function the new reply leaves out is gone.
 
 A synthesis with nothing to curate (no function in `min_occurrences` successful trials) leaves the library as it is,
 as cap-x's compile stops there. A curation is tried once more when its call fails, its reply was cut off (the
@@ -118,40 +118,11 @@ def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
     return out, skipped
 
 
-def bare_hints(src: str, known: set[str]) -> tuple[str, list[str]]:
-    """The function `src` without the type hints that name what `known` does not (`List[float]`, `np.ndarray`, a
-    benchmark's namespace, another library function): the library is defined before every program, and such a hint,
-    evaluated then, would stop every one. The function is printed again from its syntax tree when one goes (its
-    comments with it); the removed hints are returned."""
-    fn = ast.parse(src).body[0]
-    removed = []
-    a = fn.args
-    for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, *[x for x in (a.vararg, a.kwarg) if x is not None]]:
-        if arg.annotation is not None and _unknown(arg.annotation, known):
-            removed.append(f"{arg.arg}: {ast.unparse(arg.annotation)}")
-            arg.annotation = None
-    if fn.returns is not None and _unknown(fn.returns, known):
-        removed.append(f"-> {ast.unparse(fn.returns)}")
-        fn.returns = None
-    return (ast.unparse(fn) + "\n" if removed else src), removed
-
-
-def _unknown(hint: ast.AST, known: set[str]) -> bool:
-    return any(isinstance(n, ast.Name) and n.id not in known for n in ast.walk(hint))
-
-
-def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]], dict[str, list[str]]]:
-    """The library of the functions the template's check accepts together, why each other one was left out, and the
-    type hints removed from those kept (`bare_hints`): each round drops the failing ones, until the rest pass with
-    only each other."""
+def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]]]:
+    """The library of the functions the template's check accepts together, and why each other one was left out:
+    each round drops the failing ones, until the rest pass with only each other."""
     check = template_check()
-    known = set(check.HINTABLE) | {"math"}            # what a hint may name (the check's rule): defined before the library
-    kept, hints = [], {}
-    for name, src in functions:
-        src, removed = bare_hints(src, known)
-        kept.append((name, src))
-        if removed:
-            hints[name] = removed
+    kept = list(functions)
     dropped: dict[str, list[str]] = {}
     uses_math = any(re.search(r"\bmath\.", src) for _, src in kept)      # the library imports it then
     while True:
@@ -173,7 +144,7 @@ def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str,
         body = "\n\n\n".join(src.rstrip() for _, src in kept)
         text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + \
             ("\n\n" + body + "\n" if kept else "")
-    return text, dropped, {n: h for n, h in hints.items() if n not in dropped}
+    return text, dropped
 
 
 class CapAgent0Evolver(Evolver):
@@ -300,7 +271,7 @@ class CapAgent0Evolver(Evolver):
             usage.append(reply.get("usage"))
             (out / f"skill_library.attempt{n}.txt").write_text(content)
             functions, skipped = reply_functions(content)
-            text, dropped, hints = assemble(functions, how)
+            text, dropped = assemble(functions, how)
             kept = len(functions) - len(dropped)
             if reply.get("finish_reason") == "length":
                 failures.append("the reply was cut off at max_tokens (finish_reason length)")
@@ -312,8 +283,8 @@ class CapAgent0Evolver(Evolver):
                 failures.append(f"no function of the reply was kept ({found})")
             else:
                 (out / "skill_library.txt").write_text(content)
-                record.update(curated=len(functions), kept=kept, dropped=dropped, hints_removed=hints,
-                              skipped_blocks=skipped, attempts=failures + ["kept"], usage=usage)
+                record.update(curated=len(functions), kept=kept, dropped=dropped, skipped_blocks=skipped,
+                              attempts=failures + ["kept"], usage=usage)
                 return text
         record.update(attempts=failures, usage=usage)
         raise RuntimeError(f"no curated library: {'; '.join(failures) or 'stopped by the Trainer'}")
