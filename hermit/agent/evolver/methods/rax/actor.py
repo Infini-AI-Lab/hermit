@@ -29,8 +29,9 @@ example's service (examples/libero/rax/service.py), reached at the forwarded 127
     collect  ends the session at the service (RAX's frontend stopped, as RAX stops it when the agent ends) and lets
              its lease go, and returns the session's facts (the judge scores its submitted bundle with RAX's formal
              batch); writes what the session merged into its library (library.export) and the session's notes and
-             code into the log, and removes the .git of a session repository whose objects hold a key's value
-             (library.scrub); what it cannot read is recorded, and the session is judged as any other
+             code into the log, and removes the objects of every git store in the run's directory and the log
+             that holds a key's value (library.scrub); what it cannot read is recorded, and the session is judged
+             as any other
 
 RAX's own checkout comes from agent.params.rax_root (its START_PROMPT.md, bridge and agent environment must be declared
 readable: environment.read). The config gives the Claude Code session RAX's frontend server on the command line
@@ -61,7 +62,6 @@ MCP_SERVER = "auto_research"              # RAX's name of the frontend's MCP ser
 LIBRARY_SERVER = "skill_library"          # skill_library_merge's server (RAX's frontend serves it with the robot's)
 CLAUDE_MCP = ".rax-mcp.json"              # the session's servers (claude.args: --mcp-config .rax-mcp.json)
 HOOK_FILE = "hook.json"                   # <run>/rax/hook.json: what the Stop hook asks the service with
-LIBRARY_CLONE = library.rax.LIBRARY_DIR   # skill-library/: the session's clone of its library repository
 NOTES = ("memory", "code")                # the session's notes and controller code, kept in the log
 DENIED_TOOLS = ("WebFetch", "WebSearch")  # RAX's Claude Code launcher's
 SUBAGENT_TOOLS = ("Agent", "Task")        # ...and these when the session's subagent cap is 0 ('Task': the old name)
@@ -349,9 +349,9 @@ def answer(last_message: str, task: dict) -> dict:
 
 def _keep_notes(work: Path, log: Path) -> dict:
     """The session's notes and code (memory/, code/) in the log: regular files up to NOTE_FILE_BYTES each and
-    NOTE_BYTES in all, never through a link, and no git repository's own directory (.git, or any directory with a
-    HEAD and objects/): the learning material is scrubbed of key values as text, which git's compressed objects
-    are not."""
+    NOTE_BYTES in all, never through a link, and nothing of a git store (a .git, or any directory git takes for one:
+    library.is_store, memory/ or code/ itself included): the learning material is scrubbed of key values as text,
+    which git's compressed objects are not."""
     kept, total = 0, 0
     for name in NOTES:
         top = work / name
@@ -359,8 +359,10 @@ def _keep_notes(work: Path, log: Path) -> dict:
             continue
         for directory, dirs, files in os.walk(top, followlinks=False):
             here = Path(directory)
-            dirs[:] = sorted(d for d in dirs if not (here / d).is_symlink() and d not in ("__pycache__", ".git")
-                             and not ((here / d / "HEAD").is_file() and (here / d / "objects").is_dir()))
+            if library.is_store(here):
+                dirs[:] = []
+                continue
+            dirs[:] = sorted(d for d in dirs if not (here / d).is_symlink() and d not in ("__pycache__", ".git"))
             for file in sorted(files):
                 path = here / file
                 if path.is_symlink() or not path.is_file():
@@ -411,17 +413,21 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
         exported["name"] = record.get("name")
         (log / library.RECORD).write_text(json.dumps(exported, indent=1) + "\n")
         facts["library"] = {k: exported.get(k) for k in ("base", "head", "bundle", "error")}
-    # The run's directory is kept: a repository of the session's whose objects hold a key's value loses its .git (the
-    # two where `prepare` makes them, as the export reads the first)
-    removed = {}
-    for name, repository in (("repository", own(work) / "library" / library.ROBOT), ("clone", work / LIBRARY_CLONE)):
-        held = library.scrub(repository)
-        if held:
-            removed[name] = held
-    if removed:
-        facts.setdefault("library", {})["removed_git"] = removed
     try:
         facts["notes"] = _keep_notes(work, log)
     except OSError as exc:
         facts["notes"] = {"error": f"{type(exc).__name__}: {exc}"[:500]}
+    # The run's directory is kept: every git store in it (the session's library repository and clone, and any the agent
+    # made) and in the log whose objects hold a key's value loses them, once the export and the notes have been read
+    removed, run = {}, work.parent
+    try:
+        for top in (run, *(() if log.resolve().is_relative_to(run) else (log.resolve(),))):
+            for store in library.git_stores(top):
+                held = library.scrub(store)
+                if held:
+                    removed[os.path.relpath(store, run)] = held
+    except OSError as exc:
+        facts["git_scan_error"] = f"{type(exc).__name__}: {exc}"[:500]
+    if removed:
+        facts["removed_git"] = removed
     return facts

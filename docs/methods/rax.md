@@ -99,10 +99,11 @@ refusal, and RAX's `merge` against that repository). The prompt is RAX's `START_
 the session at the service and writes what the session merged into its library (a git bundle of the repository's main
 past its first commit, made in a fresh repository from copied objects; none when those objects hold the value of a key
 the session was given, which Hermit's redaction cannot scrub out of git's compressed objects) and the session's notes
-and code into the log; a repository of the session's (its library repository, its clone) whose objects hold such a value
-loses its `.git`, since the run's directory is kept. The judge, on the host, runs RAX's formal batch of the submitted
-bundle (the supervisor's `run_submission`, `formal.py`) on the row's formal layouts: the share of successful episodes,
-LIBERO's own binary check, errors counted as failures.
+and code into the log, without any git store's files; every git store in the run's directory and the log (the session's
+library repository and clone, and any the agent made) whose objects hold such a value loses its objects, since the run's
+directory is kept. The judge, on the host, runs RAX's formal batch of the submitted bundle (the supervisor's
+`run_submission`, `formal.py`) on the row's formal layouts: the share of successful episodes, LIBERO's own binary check,
+errors counted as failures.
 
 ## The step
 
@@ -171,26 +172,30 @@ URL, default `RAX_SERVICE_URL`) and `bin` (the CLI). The session's settings are 
 
 ## Boundaries
 
-The session never sees its formal layouts, their scores or another session's: the judge plays them on the host, and
-the Evolver reads only what each session merged (no scores, no evaluation frames). The test split's swap states are
-neither played nor scored by any training or validation session; `TASK.md` says, as RAX's does for every LIBERO-PRO
-session, that formal layouts may swap objects. The library is the only thing a session leaves the next, and every
-skill in it passed RAX's merge in the Evolver (over each skill a session changed) and the template's check (over every
-skill); the session's merge tool runs the same checks, but the session can also write its repository directly, so
-only these two hold. RAX's evidence is the agent's own record:
-the checks hold its format, not that the runs happened.
+The session never sees its formal layouts, their scores or another session's: the judge plays them on the host, and the
+Evolver reads only what each session merged (no scores, no evaluation frames). The test split's swap states are neither
+played nor scored by any training or validation session; `TASK.md` says, as RAX's does for every LIBERO-PRO session,
+that formal layouts may swap objects. The session's working directory, which Claude Code puts in the model's context,
+names its task's row and so its split (`.../test-libero_spatial_0-<hex>/work`), as for every method run by Hermit's CLI
+agents; the rows' layouts and collections are not in the sandbox (`rows.py`, these pages). The library is the only thing
+a session leaves the next, and every skill in it passed RAX's merge in the Evolver (over each skill a session changed)
+and the template's check (over every skill); the session's merge tool runs the same checks, but the session can also
+write its repository directly, so only these two hold. RAX's evidence is the agent's own record: the checks hold its
+format, not that the runs happened.
 
-The service trusts a session only with its workspace and task: it registers the one workspace the framework makes for a
-rollout, once (again only for a call run again whose session spent nothing; the configs run each call once), so a
-session cannot start a second session or a fresh budget. The sessions' run trees are the service's: the task sandbox
-shows them read-only and cannot list them, so a session reads its own and writes none. A session `prepare` registered
-but could not set up is ended at once; one whose `collect` cannot reach the service is ended by the judge; and one whose
-worker ends without `collect` (the CLI failed before its session, the call was stopped) is ended by the service when the
-worker's lease closes: a connection `prepare` opens and the worker holds, which goes with everything in the task
-sandbox. Gemini's calls (RAX's frontend on the host, OpenRouter) are outside Hermit's model layer and its usage
-accounting; their cost is in each session's facts and score (`gemini_usd`). The session's Claude Code calls go through
-Hermit's Claude Code agent (Model: the Claude login's model; Base Agent: Claude Code; Acting Agent: the CLI agent with
-RAX's task functions), with its login plan, timeout and usage. The Evolver calls no model.
+The service trusts a session only with its workspace and task: it registers only the one workspace the framework makes
+for a rollout, and that one again only while its session has spent nothing, three times at most (a call Hermit runs
+again; the configs run each call once). It cannot tell such a retry from a request of the session's own, which can only
+replace the session with a fresh one of the same row (the same layouts, seeds and budget): no session gains a budget.
+The sessions' run trees are the service's: the task sandbox shows them read-only and cannot list them, so a session
+reads its own and writes none. A session `prepare` registered but could not set up is ended at once; one whose `collect`
+cannot reach the service is ended by the judge; and one whose worker ends without `collect` (the CLI failed before its
+session, the call was stopped) is ended by the service when the worker's lease closes: a connection `prepare` opens and
+the worker holds, which goes with everything in the task sandbox. Gemini's calls (RAX's frontend on the host,
+OpenRouter) are outside Hermit's model layer and its usage accounting; their cost is in each session's facts and score
+(`gemini_usd`). The session's Claude Code calls go through Hermit's Claude Code agent (Model: the Claude login's model;
+Base Agent: Claude Code; Acting Agent: the CLI agent with RAX's task functions), with its login plan, timeout and usage.
+The Evolver calls no model.
 
 ## Example
 

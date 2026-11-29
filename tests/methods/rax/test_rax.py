@@ -21,6 +21,7 @@ from pathlib import Path
 import py_compile
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -466,6 +467,16 @@ def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_pat
         (mine / "relaunches").mkdir()                        # a count it cannot keep: no relaunch it cannot bound
         assert hook() is None
         (mine / "relaunches").rmdir()
+        # RAX's note is told once: asked for only once the relaunch is counted, so a count it cannot keep loses none
+        (mine / H.HOOK_FILE).write_text(json.dumps(asked))
+        (service.made[0] / "state.json").write_text("{}")   # open again
+        service.refunds["notes"].append(note)
+        (mine / "relaunches").mkdir()
+        asked_before = len(service.refunds["asked"])
+        assert hook() is None and len(service.refunds["asked"]) == asked_before and service.refunds["notes"] == [note]
+        (mine / "relaunches").rmdir()
+        assert hook() == {"decision": "block", "reason": f"{H.CONTINUE_PROMPT}\n\n{note}"}
+        assert service.refunds["notes"] == [] and (mine / "relaunches").read_text().strip() == "1"
         lost = subprocess.run(installed[:3], input="{}", capture_output=True, text=True, cwd=work, timeout=20)
         assert lost.returncode == 0 and not lost.stdout.strip() and "<run>/rax" in lost.stderr   # no directory given
     finally:
@@ -909,10 +920,11 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
         assert "record cannot be read" in facts["library"]["error"] and facts["notes"]["files"] == 1
 
 
-def test_collect_removes_the_git_of_a_session_repository_that_holds_a_key(tmp_path, monkeypatch):
-    """The run's directory is kept, and Hermit's redaction scrubs its files, not git's compressed objects: a key's value
-    the session committed (here into its clone, then deleted) costs the clone its .git, wherever the record points; a
-    repository that holds no key keeps its own."""
+def test_collect_removes_the_objects_of_every_git_store_of_the_run_that_holds_a_key(tmp_path, monkeypatch):
+    """The run's directory is kept, and Hermit's redaction scrubs its files as text, not git's compressed objects: a
+    key's value committed into any git store of the run (the session's clone, here then deleted; a repository of the
+    agent's own; memory/ made a bare repository; one in the log) costs that store its objects, wherever the record
+    points, and nothing of a store is in the notes; a store that holds no key keeps its own, and no link is followed."""
     secret = "sk-test-" + "7" * 24
     monkeypatch.setenv("RAX_TEST_API_KEY", secret)
     adapter = seed(tmp_path)
@@ -923,18 +935,39 @@ def test_collect_removes_the_git_of_a_session_repository_that_holds_a_key(tmp_pa
     commit(clone, "a key")
     (clone / "notes.txt").unlink()
     commit(clone, "the key removed")
+
+    def own_repository(path: Path, text: str) -> Path:
+        path.mkdir(parents=True)
+        (path / "env.txt").write_text(text)
+        L.git("init", "-q", cwd=path)
+        L.git("add", "-A", cwd=path)
+        L.git("commit", "-q", "-m", "a dump of the environment", cwd=path, env=L.BASE_IDENTITY)
+        return path
+    project = own_repository(work / "code" / "proj", f"RAX_TEST_API_KEY={secret}\n")   # RAX's prompts ask for none
+    source = own_repository(tmp_path / "source", secret)
+    L.git("clone", "-q", "--bare", str(source), str(work / "memory"), cwd=tmp_path)   # memory/ itself a store
+    log = work.parent / "log"
+    log.mkdir()
+    L.git("clone", "-q", "--bare", str(source), str(log / "planted.git"), cwd=tmp_path)
+    (work / "code" / "linked").symlink_to(source / ".git", target_is_directory=True)
+    assert L.git_stores(work) == [project / ".git", work / "memory", work / rax.LIBRARY_DIR / ".git"]
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         monkeypatch.setenv("RAX_SERVICE_URL", f"http://127.0.0.1:{s.getsockname()[1]}")
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, "127.0.0.1,localhost")
-    log = tmp_path / "log"
-    log.mkdir()
     facts = A.collect({"id": TASK}, work, log, {})
-    assert facts["library"]["removed_git"] == {"clone": "RAX_TEST_API_KEY"} and secret not in json.dumps(facts)
-    assert not (clone / ".git").exists() and (clone / "INDEX.md").is_file()       # the files stay (Hermit scrubs them)
-    assert (repository / ".git").is_dir()                                          # it holds no key
-    assert L.scrub(repository) is None and (repository / ".git").is_dir()
+    assert facts["removed_git"] == {f"work/{rax.LIBRARY_DIR}/.git": "RAX_TEST_API_KEY",
+                                    "work/code/proj/.git": "RAX_TEST_API_KEY", "work/memory": "RAX_TEST_API_KEY",
+                                    "log/planted.git": "RAX_TEST_API_KEY"}
+    assert secret not in json.dumps(facts)
+    for store in (clone / ".git", project / ".git", work / "memory", log / "planted.git"):
+        assert not (store / "objects").exists() and (store / "HEAD").is_file()  # its refs stay: text, scrubbed
+    assert (clone / "INDEX.md").is_file() and (project / "env.txt").is_file()   # the files stay (Hermit scrubs them)
+    assert (repository / ".git" / "objects").is_dir() and (source / ".git" / "objects").is_dir()  # no key; a link
+    copied = sorted(p.relative_to(log / "session").as_posix() for p in (log / "session").rglob("*") if p.is_file())
+    assert copied == ["code/proj/env.txt"] and facts["notes"]["files"] == 1     # nothing of a store in the notes
+    assert L.scrub(repository / ".git") is None and (repository / ".git" / "objects").is_dir()
 
 
 # ---------- the Evolver ----------
@@ -1216,6 +1249,22 @@ def test_the_service_registers_only_a_rollouts_own_workspace_and_one_session_a_r
     assert service.frontends_started[1].stops == 1
 
 
+def test_a_workspace_registers_at_most_max_registrations_times(tmp_path, service):
+    """A workspace whose session spent nothing registers again (Hermit's retry of the call, or the session's own
+    request: the service cannot tell them apart), each time stopping its last frontend, MAX_REGISTRATIONS times in
+    all: never a session that spent anything, and never an endless round of fresh sessions."""
+    service.state = {}
+    work = _registration(tmp_path, f"{TASK}-0e0e0e0e", f"{TASK}-1f1f1f1f")
+    sessions = [service.register({"workspace": str(work), "task": TASK})["session"]
+                for _ in range(service.module.MAX_REGISTRATIONS)]
+    assert sessions == ["session-0", "session-1", "session-2"] and service.module.MAX_REGISTRATIONS == 3
+    with pytest.raises(ValueError, match="registers no more"):
+        service.register({"workspace": str(work), "task": TASK})
+    assert [f.stops for f in service.frontends_started] == [1, 1, 0] and len(service.configured) == 3
+    entry = json.loads((tmp_path / "state" / "ledger.json").read_text())[str(work)]
+    assert entry["session"] == "session-2" and entry["superseded"] == [str(m) for m in service.made[:2]]
+
+
 def test_the_run_trees_cannot_be_listed_while_the_service_runs_and_can_once_it_stops(service):
     """While the service runs, its run trees' directory can be passed through, not listed (no session learns another's
     tree); once it stops, it can be listed again, so a run's directory can be removed."""
@@ -1263,10 +1312,57 @@ def test_a_service_started_again_ends_what_the_last_one_left_open_and_two_never_
         other.wait()
 
 
+def test_a_service_started_again_stops_the_frontends_left_all_at_once(tmp_path, service, monkeypatch):
+    """The frontends a killed service left: SIGTERM to all of them, SIGKILL to those still running once STOP_SECONDS
+    have passed in all (not each), and one that ends between the check and the signal is passed over."""
+    monkeypatch.setattr(service.module, "STOP_SECONDS", 2)
+    stubborn = ("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); "
+                "time.sleep(120)")
+    processes, ledger = {}, {}
+    for name, code in (("stubborn-1", stubborn), ("stubborn-2", stubborn), ("gone", stubborn)):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "configuration.json").write_text(json.dumps({"exploration_seeds": [1]}))
+        processes[name] = subprocess.Popen([sys.executable, "-c", code, "services.controller.frontend", "--config",
+                                            str(root / "configuration.json")], stdout=subprocess.PIPE)
+        processes[name].stdout.readline()                  # SIGTERM is ignored from here on
+        ledger[f"/w/{name}"] = {"task": TASK, "root": str(root), "session": name, "finished": None,
+                                "frontend_pid": processes[name].pid}
+    real_kill = os.kill
+
+    def kill(pid, sig):                                    # it ends between the check and the signal
+        if pid == processes["gone"].pid and sig == signal.SIGTERM:
+            real_kill(pid, signal.SIGKILL)
+            processes["gone"].wait()
+            raise ProcessLookupError(pid)
+        real_kill(pid, sig)
+    try:
+        state = tmp_path / "state2"
+        state.mkdir()
+        (state / "ledger.json").write_text(json.dumps(ledger))
+        monkeypatch.setattr(service.module.os, "kill", kill)
+        started = time.monotonic()
+        again = service.module.Service(SimpleNamespace(**{**vars(service.args), "state": state}), service.rows)
+        took = time.monotonic() - started
+        monkeypatch.setattr(service.module.os, "kill", real_kill)
+        assert [processes[n].wait(10) for n in ("stubborn-1", "stubborn-2", "gone")] == [-9, -9, -9]
+        assert 2 <= took < 3.8, took                       # one STOP_SECONDS for both, not one each
+        data = json.loads((state / "ledger.json").read_text())
+        assert all(data[k]["abandoned"] and data[k]["finished"] for k in ledger)
+        again.stop()
+        again.held.close()
+    finally:
+        for process in processes.values():
+            process.kill()
+            process.wait()
+            process.stdout.close()
+
+
 def test_a_session_whose_process_ends_without_collect_is_ended_when_its_lease_closes(tmp_path, service):
-    """The lease `prepare` takes: refused for a name that is not the open session's; a connection that closes while
-    its session is open (the worker gone, `collect` never run) ends the session as abandoned; one that closes after
-    its workspace registered again (the call's retry) or after /finish ends nothing."""
+    """The lease `prepare` takes: refused for a name that is not the open session's; the workspace's last open lease
+    closing while its session is open (the worker gone, `collect` never run) ends the session as abandoned, also one
+    the workspace registered since without a lease (the session's own request); a lease that closes while another is
+    open (the call's retry took its own first), or after /finish, ends nothing."""
     service.state = {}                                     # nothing spent: the call's retry may register again
 
     def entry(work):
@@ -1294,6 +1390,18 @@ def test_a_session_whose_process_ends_without_collect_is_ended_when_its_lease_cl
     assert service.frontends_started[2].stops == 1
     with pytest.raises(RuntimeError, match="no open session"):
         A._lease(service.url, str(other), reply["session"])          # a finished session takes none
+    third = _registration(tmp_path, f"{TASK}-2a3b4c5d", f"{TASK}-6e7f8a9b")
+    started = A._post(service.url + "/register", {"workspace": str(third), "task": TASK})
+    worker = A._lease(service.url, str(third), started["session"])
+    taken = A._lease(service.url, str(third), started["session"])    # one the session takes itself
+    own = A._post(service.url + "/register", {"workspace": str(third), "task": TASK})   # the session's own request
+    taken.close()
+    time.sleep(0.5)
+    assert not entry(third)["finished"]                    # the worker's lease is open
+    worker.close()
+    _until(lambda: entry(third)["finished"])
+    assert entry(third)["abandoned"] and entry(third)["session"] == own["session"]
+    assert [f.stops for f in service.frontends_started[3:]] == [1, 1] and service.leased == {}
 
 
 def test_the_services_routes_refuse_with_their_reason_and_its_health_names_its_launch(service):
@@ -1319,9 +1427,13 @@ def test_a_session_has_spent_something_once_any_of_raxs_records_says_so(tmp_path
     (root / "state.json").write_text(json.dumps({"exploration_started": 0, "bundles": {}, "results": []}))
     assert S_.spent(root) is False
     for state in ({"exploration_started": 1}, {"bundles": {"b": {}}}, {"results": [{}]}, {"submission": {"b": 1}},
-                  {"gemini_spend": {"reported": 1000}}):
+                  {"gemini_spend": {"reported": 1000}}, {"gemini_spend": {"reported": 0, "reserved": 25_000_000}},
+                  {"usage": {"development": {"calls": 1, "tokens": 0}}}):   # a call in flight, or its bill unread
         (root / "state.json").write_text(json.dumps(state))
         assert S_.spent(root) is True, state
+    (root / "state.json").write_text(json.dumps({"gemini_spend": {"reported": 0, "reserved": 0, "blocked": False},
+                                                 "usage": {p: {"calls": 0} for p in ("development", "formal")}}))
+    assert S_.spent(root) is False                           # RAX's fresh state: no call
     (root / "state.json").write_text("{}")
     (root / "exploration" / "state.json").write_text(json.dumps({"episodes": {"0": {"layout": 100}}}))
     assert S_.spent(root) is True

@@ -32,7 +32,7 @@ CONTINUE_PROMPT = ("Your previous turn ended while exploration is still open, an
 HOOK_FILE = "hook.json"
 
 
-def explored(mine: Path, relaunch: bool, timeout: float = 30.0) -> dict:
+def explored(mine: Path, relaunch: bool, timeout: float = 20.0) -> dict:
     """The RAX service's answer (POST /explored), straight to its loopback port (no proxy): whether the session's
     exploration is closed, by RAX's rule, and, when the hook would relaunch it, RAX's note for the next prompt."""
     asked = json.loads((mine / HOOK_FILE).read_text())
@@ -63,22 +63,30 @@ def main(argv: list[str] | None = None) -> int:
         count = int(count_file.read_text().strip() or 0) if count_file.is_file() else 0
     except (OSError, ValueError):
         count = MAX_RELAUNCHES                     # a count that cannot be read: no relaunch is owed
-    note = ""
-    try:
-        reply = explored(mine, relaunch=count < MAX_RELAUNCHES)
-        if reply["closed"]:
-            return 0
-        note = str(reply.get("note") or "")
-    except Exception as exc:                       # no answer: open, as RAX counts a state it cannot read
-        print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     if count >= MAX_RELAUNCHES:
         return 0
+    answered = False
+    try:
+        if explored(mine, relaunch=False)["closed"]:
+            return 0
+        answered = True
+    except Exception as exc:                       # no answer: open, as RAX counts a state it cannot read
+        print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     try:
         count_file.write_text(f"{count + 1}\n")
     except OSError as exc:                         # a relaunch it cannot count could be owed again and again
         print(f"rax stop hook: the relaunch count cannot be kept ({type(exc).__name__}: {exc}): the turn ends",
               file=sys.stderr)
         return 0
+    note = ""
+    if answered:                                   # RAX's note is told once: asked for once the relaunch is counted
+        try:
+            reply = explored(mine, relaunch=True)
+            if reply["closed"]:
+                return 0
+            note = str(reply.get("note") or "")
+        except Exception as exc:                   # the relaunch goes on without it
+            print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     print(json.dumps({"decision": "block", "reason": f"{CONTINUE_PROMPT}\n\n{note}" if note else CONTINUE_PROMPT}))
     return 0
 
