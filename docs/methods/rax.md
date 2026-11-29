@@ -144,6 +144,7 @@ URL, default `RAX_SERVICE_URL`) and `bin` (the CLI). The session's settings are 
 | Library | one repository per robot on the host; a session merges into it directly | each session merges into its own repository; the Evolver merges the sessions' merges with the same code | the session runs in the task sandbox; the learner's update is the Evolver's |
 | Library on LIBERO | the paper's LIBERO results use no library (independent sessions); the library is shown on the real RB-Y1 | the library across LIBERO's forty tasks | the reproduction's question; `--adapter none` is the paper's setting |
 | Session clock | none | Hermit's cap, 48 h (`claude.timeout_s`) | a run must end |
+| Rendering | NVIDIA's EGL on the simulators' GPU | the same; with `RAX_RENDER=cpu`, Mesa's llvmpipe through RAX's own `LIBERO_PRO_PYTHON` (physics unchanged, images differ by renderer noise) | a host whose GPUs run other processes' CUDA, which can break NVIDIA's EGL; a run with it says so |
 
 ## Boundaries
 
@@ -157,10 +158,13 @@ the checks hold its format, not that the runs happened.
 The service trusts a session only with its workspace and task: it registers the one workspace the framework makes for a
 rollout, once (again only for a retry of a session that spent nothing), so a session cannot start a second session or a
 fresh budget. A session `prepare` registered but could not set up is ended at once; one whose `collect` cannot reach the
-service is ended by the judge. Gemini's calls (RAX's frontend on the host, OpenRouter) are outside Hermit's model layer
-and its usage accounting; their cost is in each session's facts and score (`gemini_usd`). The session's Claude Code
-calls go through Hermit's Claude Code agent (Model: the Claude login's model; Base Agent: Claude Code; Acting Agent: the
-CLI agent with RAX's task functions), with its login plan, timeout and usage. The Evolver calls no model.
+service is ended by the judge; and one whose worker ends without `collect` (the CLI failed before its session, the call
+was stopped) is ended by the service when the worker's lease closes: a connection `prepare` opens and the worker holds,
+which goes with everything in the task sandbox. Gemini's calls (RAX's frontend on the host, OpenRouter) are outside
+Hermit's model layer and its usage accounting; their cost is in each session's facts and score (`gemini_usd`). The
+session's Claude Code calls go through Hermit's Claude Code agent (Model: the Claude login's model; Base Agent: Claude
+Code; Acting Agent: the CLI agent with RAX's task functions), with its login plan, timeout and usage. The Evolver calls
+no model.
 
 ## Example
 

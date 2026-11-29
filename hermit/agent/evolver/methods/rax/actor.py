@@ -16,12 +16,16 @@ example's service (examples/libero/rax/service.py), reached at the forwarded 127
              (stop_hook.py). With an adapter (the `rax` template), it makes the session's library repository of the
              adapter's files and RAX's clone of it, skill-library/, adds RAX's continual-learning skill (library.py)
              and serves RAX's skill_library_merge tool (library_server.py), as RAX's harness does for a workspace with a
-             library. Without one (`--adapter none`) the session is RAX's on LIBERO as published.
+             library. Without one (`--adapter none`) the session is RAX's on LIBERO as published. Last, it takes the
+             session's lease (`_lease`): a connection to the service this process holds while the session runs, so
+             that a session whose worker ends without `collect` (the CLI failed before its session, the call was
+             stopped: everything in the task sandbox goes with its worker) is ended by the service.
     prompt   RAX's START_PROMPT.md as its launcher gives it in code mode (`startup_prompt`)
     answer   the agent's last message
-    collect  ends the session at the service (RAX's frontend stopped, as RAX stops it when the agent ends), and
-             returns the session's facts (the judge scores its submitted bundle with RAX's formal batch); writes what
-             the session merged into its library (library.export) and the session's notes and code into the log
+    collect  ends the session at the service (RAX's frontend stopped, as RAX stops it when the agent ends) and lets
+             its lease go, and returns the session's facts (the judge scores its submitted bundle with RAX's formal
+             batch); writes what the session merged into its library (library.export) and the session's notes and
+             code into the log
 
 RAX's own checkout comes from agent.params.rax_root (its START_PROMPT.md, bridge and agent environment must be declared
 readable: environment.read). The config gives the Claude Code session RAX's frontend server on the command line
@@ -37,8 +41,10 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 
 from hermit.agent.evolver.methods.rax import library
@@ -56,6 +62,7 @@ SUBAGENT_TOOLS = ("Agent", "Task")        # ...and these when the session's suba
 PROTECTED = (".claude", ".mcp.json", CLAUDE_MCP)   # RAX's protected(): the workspace's files that configure Claude Code
 NOTE_FILE_BYTES = 1_000_000
 NOTE_BYTES = 20_000_000
+LEASES: dict[str, socket.socket] = {}    # workspace -> the lease this process holds of its session (`_lease`)
 
 
 def _service(params: dict) -> str:
@@ -74,6 +81,43 @@ def _post(url: str, body: dict, timeout: float = 1800.0) -> dict:
     if not reply.get("ok"):
         raise RuntimeError(f"RAX service {url.rsplit('/', 1)[-1]}: {reply.get('error')}")
     return reply
+
+
+def _lease(url: str, workspace: str, session: str, timeout: float = 600.0) -> socket.socket:
+    """The session's lease: a connection to the service (POST /lease), held open by this process while the session
+    runs. The service ends the session when the connection closes before /finish did: when this process is gone
+    (the CLI failed before its session, the call was stopped: everything in the task sandbox goes with its worker).
+    A Python socket is not inherited by the processes this one starts (the CLI)."""
+    where = urllib.parse.urlsplit(url)
+    body = json.dumps({"workspace": workspace, "session": session}).encode()
+    lease = socket.create_connection((where.hostname or "127.0.0.1", where.port or 80), timeout=timeout)
+    try:
+        lease.sendall(b"POST /lease HTTP/1.0\r\nHost: %b\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: %d\r\n\r\n%b" % (where.netloc.encode(), len(body), body))
+        received = b""
+        while b"\r\n\r\n" not in received and len(received) < 65536:
+            chunk = lease.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+        head, _, data = received.partition(b"\r\n\r\n")
+        length = re.search(rb"(?im)^content-length:\s*(\d+)\s*$", head)
+        while length and len(data) < int(length.group(1)):
+            chunk = lease.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        try:
+            reply = json.loads(data[:int(length.group(1))]) if length else {}
+        except ValueError:
+            reply = {}
+        if not reply.get("ok"):
+            raise RuntimeError(f"RAX service lease: {reply.get('error') or 'no reply'}")
+        lease.settimeout(None)
+        return lease
+    except BaseException:
+        lease.close()
+        raise
 
 
 def rax_root(params: dict) -> Path:
@@ -233,6 +277,7 @@ def prepare(task: dict, work: Path, params: dict) -> list:
     reply = _post(url + "/register", {"workspace": str(work), "task": task["id"]})
     try:
         _wire(task, work, params, rax, mine, reply)
+        lease = _lease(url, str(work), str(reply.get("session") or ""))
     except BaseException:
         # No session follows (the call fails, and `collect` is not run): RAX's frontend is stopped now
         try:
@@ -240,6 +285,10 @@ def prepare(task: dict, work: Path, params: dict) -> list:
         except Exception:                                   # noqa: BLE001 - the failure that brought us here wins
             pass
         raise
+    earlier = LEASES.pop(str(work), None)                  # a retry of the call: its first session's (ended there)
+    LEASES[str(work)] = lease
+    if earlier is not None:
+        earlier.close()
     return []
 
 
@@ -311,6 +360,9 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
         reply = _post(_service(params) + "/finish", {"workspace": str(work)})
     except Exception as exc:                                # noqa: BLE001 - the judge ends it from the ledger
         reply = {"finish_error": f"{type(exc).__name__}: {exc}"[:500]}
+    lease = LEASES.pop(str(work), None)                    # after /finish: the session is ended, its lease with it
+    if lease is not None:
+        lease.close()
     facts = {"workspace": str(work), **{k: reply.get(k) for k in ("session", "submitted_bundle", "rehearsals",
                                                                  "exploration_used", "exploration_budget",
                                                                  "gemini_usd")},

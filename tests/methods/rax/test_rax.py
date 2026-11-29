@@ -7,9 +7,10 @@ rows and splits, its host service, its judge and its configs.
 Stand-ins: a scripted `claude` on PATH that acts as the agent (it commits a skill in its clone and calls
 skill_library_merge through the server the session's MCP configuration names), a RAX checkout of the files the task
 functions read (its START_PROMPT.md, verbatim), the example's service with RAX's parts replaced (no operator script,
-no workspace maker, no frontend, no simulator), a robot socket that answers `status`. No model, no network, no GPU."""
+no workspace maker, no frontend, no simulator), a robot socket that answers `status`, and for the run through the
+Trainer RAX's modules formal.py imports (a supervisor whose batch succeeds on one episode). No model, no network, no
+GPU. The run through the Trainer uses bubblewrap and skips without it."""
 import base64
-import dataclasses
 import hashlib
 from http.server import ThreadingHTTPServer
 import importlib.util
@@ -26,10 +27,12 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from claude_stand import bwrap_works
 from hermit.agent.evolver.methods.rax import actor as A
 from hermit.agent.evolver.methods.rax import library as L
 from hermit.agent.evolver.methods.rax import library_server as S
@@ -63,6 +66,22 @@ def tmp_path():
     yield path
     if not os.environ.get("KEEP_TEST_DIRS"):
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_lease_left():
+    """A lease a test's `prepare` took and no `collect` let go is closed after it, never left to the next test."""
+    yield
+    while A.LEASES:
+        A.LEASES.popitem()[1].close()
+
+
+def _until(done, seconds: float = 20.0) -> None:
+    """Poll `done` until it holds, against a deadline."""
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "the condition did not hold in time"
+        time.sleep(0.02)
 
 
 def _load(name: str, path: Path):
@@ -523,12 +542,17 @@ def service(tmp_path, rax_root, monkeypatch):
 
 
 # The agent: it reads what the session was given, commits a skill in its clone and merges it with skill_library_merge
-# through the server its MCP configuration names, as Claude Code starts it, writes its notes and code, and ends.
+# through the server its MCP configuration names, as Claude Code starts it, writes its notes and code, and ends. The
+# skill's files are in the script itself: a task sandbox shows the CLI, not the files beside it.
+SKILL_JSON = json.dumps({k: base64.b64encode(v).decode() for k, v in skill_files("grasp-bowl").items()})
 FAKE_CLAUDE = f'''#!{sys.executable}
 import base64, json, os, subprocess, sys
 from pathlib import Path
-here = Path(__file__).resolve().parent
+SKILL = {SKILL_JSON!r}
 args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    raise SystemExit(0)
 prompt = sys.stdin.read()
 saw = {{"args": args, "prompt": prompt, "claude_md": Path("CLAUDE.md").read_text(),
        "settings": json.loads(Path(".claude/settings.json").read_text()),
@@ -538,8 +562,10 @@ saw = {{"args": args, "prompt": prompt, "claude_md": Path("CLAUDE.md").read_text
            json.loads(Path(".claude/settings.json").read_text())["env"]["RAX_MCP_SOCKET"]))}}
 servers = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text())["mcpServers"]
 saw["servers"] = servers
-if "skill_library" in servers:
-    for name, data in json.loads((here / "skill.json").read_text()).items():
+library = Path("skill-library/skills")
+saw["library"] = sorted(p.parent.name for p in library.glob("*/SKILL.md")) if library.is_dir() else None
+if "skill_library" in servers and "grasp-bowl" not in saw["library"]:
+    for name, data in json.loads(SKILL).items():
         target = Path("skill-library") / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(base64.b64decode(data))
@@ -574,8 +600,6 @@ def claude(tmp_path, monkeypatch):
     exe = bin_dir / "claude"
     exe.write_text(FAKE_CLAUDE)
     exe.chmod(0o755)
-    (bin_dir / "skill.json").write_text(json.dumps({k: base64.b64encode(v).decode()
-                                                    for k, v in skill_files("grasp-bowl").items()}))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return exe
 
@@ -960,6 +984,39 @@ def test_a_service_started_again_ends_what_the_last_one_left_open_and_two_never_
         other.wait()
 
 
+def test_a_session_whose_process_ends_without_collect_is_ended_when_its_lease_closes(tmp_path, service):
+    """The lease `prepare` takes: refused for a name that is not the open session's; a connection that closes while
+    its session is open (the worker gone, `collect` never run) ends the session as abandoned; one that closes after
+    its workspace registered again (the call's retry) or after /finish ends nothing."""
+    service.state = {}                                     # nothing spent: the call's retry may register again
+
+    def entry(work):
+        return json.loads((tmp_path / "state" / "ledger.json").read_text())[str(work.resolve())]
+    work = _registration(tmp_path, f"{TASK}-0a1b2c3d", f"{TASK}-4e5f6a7b")
+    first = A._post(service.url + "/register", {"workspace": str(work), "task": TASK})
+    with pytest.raises(RuntimeError, match="no open session"):
+        A._lease(service.url, str(work), "another")
+    lease = A._lease(service.url, str(work), first["session"])
+    again = A._post(service.url + "/register", {"workspace": str(work), "task": TASK})
+    held = A._lease(service.url, str(work), again["session"])
+    lease.close()                                          # the first session's: it ended when the call ran again
+    time.sleep(0.5)                                        # what must not happen: the wait is what this holds
+    assert not entry(work)["finished"] and entry(work)["session"] == again["session"]
+    held.close()                                           # the worker gone: its session ends
+    _until(lambda: entry(work)["finished"])
+    assert entry(work)["abandoned"] and [f.stops for f in service.frontends_started] == [1, 1]
+    other = _registration(tmp_path, f"{TASK}-1a2b3c4d", f"{TASK}-5e6f7a8b")
+    reply = A._post(service.url + "/register", {"workspace": str(other), "task": TASK})
+    lease = A._lease(service.url, str(other), reply["session"])
+    A._post(service.url + "/finish", {"workspace": str(other)})
+    lease.close()
+    time.sleep(0.5)
+    assert entry(other)["finished"] and "abandoned" not in entry(other)
+    assert service.frontends_started[2].stops == 1
+    with pytest.raises(RuntimeError, match="no open session"):
+        A._lease(service.url, str(other), reply["session"])          # a finished session takes none
+
+
 def test_the_services_routes_refuse_with_their_reason_and_its_health_names_its_launch(service):
     """A refusal is a reply (ok false, the error), not the service's end; /health carries the launch's nonce."""
     import urllib.request
@@ -1038,14 +1095,17 @@ def test_the_judge_runs_the_formal_batch_on_raxs_python_without_raxs_session_var
     python = rax_root / "runtime" / "envs" / "host" / "bin" / "python"
     python.unlink()
     python.write_text('#!/bin/sh\nprintf \'{"status": "completed", "args": "%s", "rax": "%s", "path": "%s", '
-                      '"cwd": "%s"}\\n\' "$*" "$(env | grep -c \'^RAX_\')" "$PYTHONPATH" "$(pwd)"\n')
+                      '"cwd": "%s", "bin": "%s"}\\n\' "$*" "$(env | grep -c \'^RAX_\')" "$PYTHONPATH" "$(pwd)" '
+                      '"${PATH%%:*}"\n')
     python.chmod(0o755)
     monkeypatch.setenv("RAX_ROOT", str(rax_root))
     monkeypatch.setenv("RAX_KEY_FILE", str(tmp_path / "key"))
     monkeypatch.setenv("RAX_STATE", str(tmp_path))
+    monkeypatch.setenv("RAX_BIN", str(tmp_path / "bin"))      # the launcher's bwrap for RAX's bundle sandbox
     outcome = J._formal(str(tmp_path / "session"))
     assert outcome["args"] == f"{EXAMPLE / 'formal.py'} --root {tmp_path / 'session'} --key-file {tmp_path / 'key'}"
     assert outcome["rax"] == "0" and outcome["path"] == str(rax_root) and outcome["cwd"] == str(rax_root)
+    assert outcome["bin"] == str(tmp_path / "bin")
     py_compile.compile(str(EXAMPLE / "formal.py"), cfile=str(tmp_path / "formal.pyc"), doraise=True)
 
 
@@ -1092,8 +1152,184 @@ def test_the_configs_run_raxs_session_on_claude_code_in_the_task_sandbox_with_th
 
 def test_the_launcher_serves_the_rollouts_it_runs_and_keeps_the_runs_out_of_raxs_checkout():
     """The service serves the workspaces hermit makes (agent.params.logs), the task functions get RAX's checkout
-    expanded, and the launcher parses."""
+    expanded, RAX's processes get the launcher's bwrap first, and the launcher parses."""
     text = (EXAMPLE / "launch.sh").read_text()
     assert '--workspaces "$OUT/actor-logs"' in text and '"agent.params.logs=$OUT/actor-logs"' in text
     assert '"agent.params.rax_root=$RAX_ROOT"' in text and "lies inside RAX_ROOT" in text
+    assert 'PATH="$RAX_BIN:$PATH" "$RAX_PYTHON" "$HERE/service.py"' in text
     assert subprocess.run(["bash", "-n", str(EXAMPLE / "launch.sh")]).returncode == 0
+
+
+def test_the_launcher_refuses_a_bwrap_that_cannot_run_raxs_bundle_sandbox(tmp_path, rax_root):
+    """RAX's bundle sandbox passes bwrap --size (RHEL 9's bubblewrap 0.6.3 has none): such a bwrap is refused before
+    anything starts, since every rehearsal and formal episode would fail and every session score 0."""
+    old = tmp_path / "old-bwrap"
+    old.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo "bubblewrap 0.6.3"; exit 0; }\n'
+                   'echo "bwrap: Unknown option --size" >&2\nexit 1\n')
+    old.chmod(0o755)
+    env = {**os.environ, "RAX_ROOT": str(rax_root), "RAX_SIM_GPU": "0", "RAX_BWRAP": str(old),
+           "RAX_OUT": str(tmp_path / "out"), "HERMIT_PYTHON": "false"}
+    done = subprocess.run(["bash", str(EXAMPLE / "launch.sh")], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "bubblewrap 0.6.3" in done.stderr and "takes no --size" in done.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_launcher_gives_raxs_simulators_a_cpu_renderer_when_asked(tmp_path, rax_root):
+    """RAX_RENDER=cpu: RAX's simulators get a Python (LIBERO_PRO_PYTHON, which RAX reads) that selects Mesa's software
+    EGL device, which egl_device.py finds, and no CUDA device; a host without one, or another value, is refused."""
+    bwrap = tmp_path / "bwrap"
+    bwrap.write_text("#!/bin/sh\nexit 0\n")
+    simulator = tmp_path / "simulator python"                 # a path with a space, as a checkout may have
+    simulator.write_text('#!/bin/sh\ncase "$2" in *egl_device.py) [ -n "$NO_DEVICE" ] && exit 1; '
+                         '[ "$__EGL_VENDOR_LIBRARY_FILENAMES" = /usr/share/glvnd/egl_vendor.d/50_mesa.json ] && '
+                         'echo 8; exit 0;; esac\n'
+                         'printf "%s|%s|%s|%s|%s\\n" "$__EGL_VENDOR_LIBRARY_FILENAMES" "${CUDA_VISIBLE_DEVICES-unset}" '
+                         '"$MUJOCO_EGL_DEVICE_ID" "$LP_NUM_THREADS" "$*"\n')
+    for tool in (bwrap, simulator):
+        tool.chmod(0o755)
+    env = {**os.environ, "RAX_ROOT": str(rax_root), "RAX_SIM_GPU": "0", "RAX_BWRAP": str(bwrap),
+           "RAX_OUT": str(tmp_path / "out"), "HERMIT_PYTHON": "false", "LIBERO_PRO_PYTHON": str(simulator),
+           "RAX_RENDER": "cpu"}
+    done = subprocess.run(["bash", str(EXAMPLE / "launch.sh")], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1, done.stderr                  # it stops at rows.py: HERMIT_PYTHON is `false`
+    wrapper = tmp_path / "out" / "rax-service" / "bin" / "libero-pro-python"
+    ran = subprocess.run([str(wrapper), "-m", "services.libero_pro.server"], capture_output=True, text=True,
+                         env={"PATH": os.environ["PATH"], "MUJOCO_EGL_DEVICE_ID": "3", "CUDA_VISIBLE_DEVICES": "",
+                              "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"})
+    assert ran.stdout == "/usr/share/glvnd/egl_vendor.d/50_mesa.json||8|2|-m services.libero_pro.server\n", ran
+
+    refused = subprocess.run(["bash", str(EXAMPLE / "launch.sh")], env={**env, "NO_DEVICE": "1"},
+                             capture_output=True, text=True, timeout=60)
+    assert refused.returncode == 1 and "no Mesa software EGL device" in refused.stderr
+    other = subprocess.run(["bash", str(EXAMPLE / "launch.sh")], env={**env, "RAX_RENDER": "osmesa"},
+                           capture_output=True, text=True, timeout=60)
+    assert other.returncode == 2 and "RAX_RENDER is gpu or cpu" in other.stderr
+
+
+MESA = Path("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+
+
+@pytest.mark.skipif(not MESA.is_file(), reason="needs Mesa's EGL")
+def test_the_egl_device_helper_finds_mesas_software_device():
+    """egl_device.py (RAX_RENDER=cpu) on this host's Mesa: the index of its software (llvmpipe) EGL device."""
+    done = subprocess.run([sys.executable, "-I", str(EXAMPLE / "egl_device.py")], capture_output=True, text=True,
+                          env={**os.environ, "__EGL_VENDOR_LIBRARY_FILENAMES": str(MESA)}, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip().isdigit(), (done.stdout, done.stderr)
+
+
+# ---------- through the Trainer, in the sandboxes ----------
+
+def _formal_stand_in(root: Path) -> None:
+    """The RAX modules formal.py imports, in the stand-in checkout: a supervisor whose formal batch succeeds on one of
+    the row's two episodes, so formal.py's own code runs (its imports, its outcome, its record, its last line)."""
+    files = {
+        "services/__init__.py": "",
+        "services/agent_formal/__init__.py": "",
+        "services/agent_formal/checkpoint.py": (
+            "def _outcome(batch, state, bundle):\n"
+            "    return {'status': 'completed', 'success_count': batch['successes'],\n"
+            "            'episode_count': batch['episodes'], 'bundle': bundle}\n"),
+        "services/controller/__init__.py": "",
+        "services/controller/backend.py": "def make_backend(config):\n    return None\n",
+        "services/controller/frontend.py": (
+            "from pathlib import Path\nfrom types import SimpleNamespace\n\n\n"
+            "def load_configuration(path):\n"
+            "    return SimpleNamespace(root=Path(path).parent, external_perception=False, formal_collection=1,\n"
+            "                           formal_seed=0, formal_episodes=2)\n"),
+        "services/controller/gemini.py": "class GeminiRouter:\n    pass\n\n\ndef load_key(path):\n    return None\n",
+        "services/controller/storage.py": (
+            "import json\nfrom pathlib import Path\n\n\n"
+            "def persist(path, value):\n    Path(path).write_text(json.dumps(value))\n"),
+        "services/controller/supervisor.py": (
+            "import json\n\n\nclass Supervisor:\n"
+            "    def __init__(self, config, backend, router):\n"
+            "        self.state = json.loads((config.root / 'state.json').read_text())\n\n"
+            "    def submission_done(self):\n        return False\n\n"
+            "    def run_submission(self):\n        self.state['formal_batch'] = {'successes': 1, 'episodes': 2}\n\n"
+            "    def close(self):\n        pass\n"),
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+def _smoke_config(tmp_path, rax_root, monkeypatch):
+    """smoke.yaml as launch.sh runs it, on the stand-ins: its rows written, RAX's checkout and the service's state
+    named, the runs, trees, workspaces and plan in the test's directory, a token that is no login's."""
+    from hermit.config import Config
+    _formal_stand_in(rax_root)
+    rows = tmp_path / "rows"
+    R = _load("rax_rows", EXAMPLE / "rows.py")
+    monkeypatch.setattr(sys, "argv", ["rows.py", "--out", str(rows)])
+    R.main()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("RAX_ROOT", str(rax_root))
+    monkeypatch.setenv("RAX_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake-setup-token-never-real")
+    return Config.load(EXAMPLE / "smoke.yaml", [
+        f"data.tasks={rows / 'tasks'}", f"data.train={rows / 'splits' / 'smoke.txt'}",
+        f"data.test={rows / 'splits' / 'smoke_test.txt'}", f"trainer.output_dir={tmp_path / 'runs'}",
+        f"trainer.tree_dir={tmp_path / 'trees'}", f"agent.params.rax_root={rax_root}",
+        f"agent.params.logs={tmp_path / 'logs'}", f"agent.claude.plan_dir={tmp_path / 'plan'}"])
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
+def test_a_run_trains_through_the_trainer_in_the_sandboxes_and_evaluates_its_final_library(
+        tmp_path, rax_root, service, claude, monkeypatch):
+    """The smoke config as launch.sh runs it, on the stand-ins: the training session in the task sandbox (its /tmp/rax
+    link in the sandbox's own /tmp, the service's port forwarded, RAX's checkout shown in part), its merge taken into
+    the adapter by the merge program in the evolver sandbox, the judge's formal batch on the host; then the evaluation
+    session on the final library, whose clone holds the skill."""
+    from hermit.evaluate import evaluate
+    from hermit.trainer.trainer import Trainer
+    config = _smoke_config(tmp_path, rax_root, monkeypatch)
+    Trainer(config, log=lambda *_: None).train()
+    run = tmp_path / "runs" / "rax-libero-smoke"
+    [step] = [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines()]
+    assert step["status"] == "done" and "took in 1 of 1" in step["evolver"]["summary"], step
+    final = run / "checkout"
+    assert (final / "skills" / "grasp-bowl" / "SKILL.md").read_bytes() == skill_files("grasp-bowl")[
+        "skills/grasp-bowl/SKILL.md"]
+    assert "(skills/grasp-bowl/SKILL.md)" in (final / "INDEX.md").read_text() and spec(final)["passed"]
+    records = {p.name: json.loads(p.read_text()) for p in (run / "sandbox").glob("*.json")}
+    assert any(name.startswith("rollout-") for name in records), sorted(records)
+    for name, record in records.items():
+        assert record["enforced"] and record["probe"]["passed"], (name, record)
+    [trained] = (tmp_path / "logs").glob("*/smoke-libero_spatial_0-*/workspaces/*/saw.json")
+    saw = json.loads(trained.read_text())
+    assert saw["library"] == [] and saw["socket_dir"] == str(trained.parent / "rax" / "sock")
+    merged = json.loads(saw["merge"][1]["result"]["content"][0]["text"])
+    assert merged["merged"] and merged["skills"] == ["grasp-bowl"], saw.get("merge_stderr")
+
+    result = evaluate(config, "final", log=lambda *_: None)
+    assert result["mean_score"] == 0.5, result
+    [evaluated] = (tmp_path / "logs").glob("*/smoke_test-libero_spatial_0-*/workspaces/*/saw.json")
+    saw = json.loads(evaluated.read_text())
+    assert saw["library"] == ["grasp-bowl"] and "merge" not in saw          # the final library, read, not merged again
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text())
+    assert sorted(e["task"] for e in ledger.values()) == ["smoke-libero_spatial_0", "smoke_test-libero_spatial_0"]
+    assert all(e["finished"] for e in ledger.values())
+    assert json.loads((service.made[1] / "hermit-formal.json").read_text())["success_count"] == 1
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
+def test_a_session_whose_cli_fails_before_it_starts_is_ended_when_its_worker_is_gone(tmp_path, rax_root, service,
+                                                                                    claude, monkeypatch):
+    """The CLI exits before its session (no event): the call fails and `collect` never runs. The session `prepare`
+    registered is ended (`abandoned`) once the worker's sandbox is gone, by its lease, instead of keeping RAX's
+    frontend and simulators until the launch ends."""
+    from hermit.trainer.trainer import Trainer
+    claude.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.332 (Claude Code)"; exit 0; }\n'
+                      'echo "the CLI broke" >&2\nexit 1\n')
+    config = _smoke_config(tmp_path, rax_root, monkeypatch)
+    Trainer(config, log=lambda *_: None).train()
+    [step] = [json.loads(line) for line in (tmp_path / "runs" / "rax-libero-smoke" / "steps.jsonl").read_text()
+              .splitlines()]
+    assert "none of the 1 sessions" in step["evolver"]["summary"], step
+
+    def ledger():
+        return json.loads((tmp_path / "state" / "ledger.json").read_text())
+    assert ledger()
+    _until(lambda: all(e["finished"] for e in ledger().values()))
+    assert all(e.get("abandoned") for e in ledger().values())
+    assert service.frontends_started and all(f.stops == 1 for f in service.frontends_started)
