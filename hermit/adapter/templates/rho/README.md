@@ -15,8 +15,9 @@ change; this file, `exports.yaml` and `.hermit/` are fixed.
   bundled into one program (`.hermit/bundle.py`): every module in path order, `solver/main.py` last, then
   `result = run(get_task_context())`. The modules share that one namespace: a module calls another module's
   functions by name and never imports them, and no top-level name may be defined in two modules (a function, an
-  import or a name assigned with `=`) or be a top-level loop's variable in a module other than the one defining it;
-  changing a shared object (`REGISTRY[key] = ...`) or a `+=` defines nothing.
+  import, or a name bound with `=`, `:=` or a `match` pattern), nor be a top-level loop's variable or `except ... as`
+  name in a module other than the one defining it; changing a shared object (`REGISTRY[key] = ...`) or a `+=`
+  defines nothing.
 - Every module follows the harness's program rules: `import math` is the only import (without aliasing); no class,
   `with`, `global`, `nonlocal`, `del`, `async` or `from ... import`; no name or attribute that starts with `_`. The
   harness injects the perception, planning and motion tools and the constructors (`Pose`, `MotionStrategy`, ...) as
