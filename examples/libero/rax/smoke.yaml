@@ -1,0 +1,60 @@
+# Smoke of run.yaml: the same session, service, judge and Evolver on one task with Claude Haiku 5.5: training on
+# smoke-libero_spatial_0 (two exploration episodes on layouts 300-301, scored on official LIBERO init states 0-1), its
+# evaluation on smoke_test-libero_spatial_0 (layouts 302-303, scored on LIBERO-Pro swap states 0-1). It checks RAX's
+# setup, the service, the robot tools in the sandbox, the library's clone and merge, and the formal batch before a
+# long run:
+#   RAX_CONFIG=smoke.yaml ./launch.sh                then   RAX_CONFIG=smoke.yaml ./launch.sh eval --adapter final
+data:
+  tasks: tasks                       # rows.py's task directories, each read as its row
+  view: rows.py:task_row
+  train: splits/smoke.txt
+  test: splits/smoke_test.txt
+  step_size: 1                       # one session a step: each starts from the library the last one left, as in RAX
+  shuffle: false                     # LIBERO's order: Spatial, Object, Goal, then Long
+task_info: task-info
+agent:
+  base: claude
+  concurrency: 1
+  model: {name: claude-haiku-5-5, login: claude, effort: medium}
+  params:
+    prompt: hermit.agent.evolver.methods.rax.actor:prompt
+    prepare: hermit.agent.evolver.methods.rax.actor:prepare
+    answer: hermit.agent.evolver.methods.rax.actor:answer
+    collect: hermit.agent.evolver.methods.rax.actor:collect
+    rax_root: $RAX_ROOT              # RAX's checkout (launch.sh passes it expanded)
+  claude:
+    web_search: false                # RAX's agent works offline (its DENIED_TOOLS: WebFetch, WebSearch)
+    timeout_s: 10800                 # Hermit's cap on the smoke's session
+    retries: 1                       # no second attempt: it would remove the session's workspace and log,
+                                     # and RAX never starts a session again (docs/methods/rax.md)
+    args: [--mcp-config, .rax-mcp.json, --strict-mcp-config]   # RAX's: only the session's servers (prepare writes them)
+    env:                             # RAX's Claude Code session (harness/claude_cli/auto_research.py agent_environment)
+      MCP_TOOL_TIMEOUT: "1728300000"         # a robot call (a rehearsal) may block for days: CALL_SECONDS + 300 s in ms
+      BASH_MAX_TIMEOUT_MS: "1728000000"
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0"
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000"
+      ENABLE_PROMPT_CACHING_1H: "1"
+      CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 1h
+environment:                         # the task sandbox: RAX's agent Python, MCP bridge, start prompt and run trees
+  read:
+    - $RAX_ROOT/runtime/envs/host
+    - $RAX_ROOT/harness/mcp_bridge.py
+    - $RAX_ROOT/auto_research_agent/START_PROMPT.md
+    - $RAX_STATE/run-trees           # the sessions' run trees (the service's): read-only, never listed
+  env: [RAX_SERVICE_URL]             # the host's RAX service (launch.sh): its 127.0.0.1 port is forwarded
+judge:
+  path: judge.py                     # on the host: RAX's formal batch of the submitted bundle on the row's layouts
+template: rax
+evolver:
+  name: rax                          # RAX's merge of each session's skill-library merges; no learner model
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rax-libero-smoke
+  epochs: 1
+  call_timeout_min: 30               # the Evolver's merge
+  budget: {usd: null, hours: 8}
+eval:
+  repeats: 1

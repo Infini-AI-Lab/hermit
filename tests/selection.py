@@ -48,6 +48,8 @@ METHODS = {
                   "examples/*/reharness/*"],
     "rrsi_adapter": ["hermit/agent/evolver/methods/rrsi_adapter/*", "hermit/adapter/templates/rrsi_adapter/*",
                      "examples/*/rrsi_adapter/*"],
+    "rax": ["hermit/agent/evolver/methods/rax/*", "hermit/adapter/templates/rax/*", "examples/*/rax/*",
+            "docs/methods/rax.md"],                    # its fidelity table names the vendored files the tests pin
 }
 # group -> the other groups whose tests read its files (tests/core/test_selection.py finds a method's tests naming
 # another group's directory)

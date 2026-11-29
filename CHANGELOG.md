@@ -143,6 +143,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
+  library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
+  `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and
+  RAX's exploration session as task functions (`hermit/agent/evolver/methods/rax/actor.py`: RAX's start prompt and
+  workspace, RAX's MCP bridge to its frontend on the host, its relaunch policy as a Claude Code Stop hook, the
+  library's clone and RAX's `skill_library_merge`). RAX's library code is vendored unchanged with its license.
+  `examples/libero/rax/`: LIBERO's forty tasks on RAX's LIBERO-PRO backend (its host service, judge and formal
+  batch), with disjoint train, validation and test splits, a smoke and the paper's protocol.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
