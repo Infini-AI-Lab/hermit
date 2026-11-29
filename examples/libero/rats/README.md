@@ -119,8 +119,11 @@ What a program can do there is what their request protocols take, which `serve.s
 service's environment (a service still reads what its user can read, which the guards keep requests from reaching).
 The guards and the clean environment hold for the services `serve.sh` started: it leaves a port that already answers
 alone, and `launch.sh` checks only that each port answers, so stop a service started any other way first. The actor
-checks that a row's services answer before it starts RATs and after the row: a row whose services do not is a failed
-run, not the method's result.
+checks that a row's services take a connection before it starts RATs and after the row. A row whose services do not
+before it is not run; after it, an exec row whose trials all succeeded keeps its result (`services_down` in its
+output), and any other row is a failed run, as a trial may have failed for want of the service. Hermit scores a
+failed run 0 within `mean_score` and counts it in `errors` (its trials are in the actor log's `result.json`): run
+such a row again. The check finds a service that has stopped, not one that listens but hangs or fails its requests.
 
 ## Run
 

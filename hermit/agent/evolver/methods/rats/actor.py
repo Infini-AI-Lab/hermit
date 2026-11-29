@@ -25,8 +25,10 @@ which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes t
 (hermit.agent.base.endpoint, over one Direct call each, Layer 1) that sends it to the run's model with the provider's
 key, which the sandbox never holds, and counts its tokens and cost. The vision services run outside the sandbox
 (examples/libero/rats/serve.sh starts them, with no key in their environment); what RATs' process sends them is their
-request protocol (examples/libero/rats/README.md, "Trust"). A row whose services (its config's) do not answer before
-it or after it is a failed run, not the method's result.
+request protocol (examples/libero/rats/README.md, "Trust"). A row whose services (its config's) do not take a
+connection before it is not run, and one whose services do not after it is a failed run unless it is an exec row whose
+trials all succeeded: either is not the method's result. (A connection is what is checked: a service that listens
+but hangs, or fails every request, is not found.)
 
 Log: result.json (what each iteration returned), RATs' records of the iteration(s) it ran (iteration_<n>.json,
 final_summary.json, report.md), runner.log, the handed-back adapter/ (play) and sandbox/ (the sandbox's records);
@@ -220,7 +222,8 @@ def probed_servers(root: Path) -> list[int]:
 
 
 def unanswered(ports) -> list[int]:
-    """The loopback ports among `ports` where no service accepts a connection."""
+    """The loopback ports among `ports` where no service accepts a connection (a service that listens but hangs, or
+    fails its requests, is not found)."""
     down = []
     for port in ports:
         try:
@@ -450,13 +453,16 @@ class RatsActor(Agent):
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         down = unanswered(services)
         if down:
-            # a service that stopped answering during the row: the trials that needed it failed for want of it, not of
-            # the method, so the row is a failed run (a play iteration's hand-back is not applied)
-            why = (f"the vision services on 127.0.0.1:{', '.join(map(str, down))} did not answer after the row: "
-                   "a trial that needed them failed for want of them")
-            result["services_down"] = down
-            output["error"] = result["error"] = "; ".join(x for x in (output.get("error"), why) if x)
-            extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
+            # A service stopped listening during the row. An exec row whose trials all succeeded on LIBERO's own check
+            # keeps its result; any other is a failed run, as a trial may have failed for want of the service rather
+            # than of the method (and a play iteration's hand-back, whose failure records it may hold, is not applied)
+            result["services_down"] = output["services_down"] = down
+            whole = mode == "exec" and output.get("trials") and output.get("successes") == output.get("trials")
+            if not whole:
+                why = (f"the vision services on 127.0.0.1:{', '.join(map(str, down))} did not answer after the row: "
+                       "a trial may have failed for want of them")
+                output["error"] = result["error"] = "; ".join(x for x in (output.get("error"), why) if x)
+                extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         (log / "result.json").write_text(json.dumps(result, indent=1, default=str))
         return RunOutput(output=output, log=log, cost_usd=spent["cost_usd"], tokens=spent["tokens"] or None,
                          wall_s=time.time() - started, extra=extra)

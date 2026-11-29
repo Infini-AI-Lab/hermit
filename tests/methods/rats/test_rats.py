@@ -1168,7 +1168,7 @@ def test_the_evolver_says_why_when_a_play_row_failed_to_run(tmp_path):
                                      "error": "the agent's session failed: the row timed out after 60 s"}}, {})
     result = E.RatsEvolver().step(context(tmp_path, adapter))
     assert result.status == "done" and not result.extra["applied"]
-    assert result.summary.startswith("play-004: the play iteration did not run (the agent's session failed: the row")
+    assert result.summary.startswith("play-004: the play row failed as a run (the agent's session failed: the row")
     assert (adapter / "skills.json").read_bytes() == seed
 
 
@@ -1298,16 +1298,16 @@ def test_a_row_that_times_out_or_crashes_keeps_what_finished_and_says_why(tmp_pa
     root = fake_rats(tmp_path / "RATs")
     params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
               "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
-              "env": {"FAKE_RATS_HANG": "2"}, "timeout_s": 8}
+              "env": {"FAKE_RATS_HANG": "2"}, "timeout_s": 20}  # the first trial ends well within it, the second hangs
     row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
            "first_state": 0, "trials": 3}
     out = A.RatsActor(params, tmp_path).run(row, None)
-    assert out.output["timed_out"] and out.output["error"] == "the row timed out after 8 s"
+    assert out.output["timed_out"] and out.output["error"] == "the row timed out after 20 s"
     assert (out.output["successes"], out.output["ran"], out.output["trials"]) == (1, 1, 3)
     assert "session_failed" not in out.extra and out.tokens == 15             # the finished trial's call counted
     assert JUDGE.score(row, out.output)["feedback"].startswith("1/3 trials in init states 0-2 (2 did not run)")
     crash(root)
-    out = A.RatsActor({**params, "env": {}}, tmp_path).run(row, None)
+    out = A.RatsActor({**params, "env": {}, "timeout_s": 600}, tmp_path).run(row, None)   # it exits at once
     assert out.output["ran"] == 0 and out.output["error"] == "run_rats.py exited with 3"
     assert out.extra["session_failed"].startswith("run_rats.py exited with 3 (see ")
 
@@ -1329,21 +1329,27 @@ def test_a_row_whose_services_do_not_answer_never_starts_rats(tmp_path, provider
 
 
 @pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
-def test_a_row_whose_services_stop_answering_during_it_is_a_failed_run(tmp_path, provider, monkeypatch):
-    """A service that stops answering during a row (a crash, a restart) fails the trials that needed it for want of
-    it, not of the method: the row is a failed run (`session_failed`), with what RATs did kept in its record."""
+def test_a_row_whose_services_stop_answering_during_it_is_a_failed_run_unless_every_trial_succeeded(
+        tmp_path, provider, monkeypatch):
+    """A service that stops answering during a row (a crash, a restart) may fail a trial for want of it, not of the
+    method: an exec row with a trial that did not succeed is then a failed run (`session_failed`), with what RATs did
+    kept in its record; one whose trials all succeeded on LIBERO's own check keeps its result, the outage noted."""
     monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
-    answers = iter([[], [GRASPGEN]])                    # the services answer before the row, GraspGen not after it
+    answers = iter([[], [GRASPGEN], [], [GRASPGEN]])    # each row: the services answer before it, GraspGen not after
     monkeypatch.setattr(A, "unanswered", lambda ports: next(answers))
     root = fake_rats(tmp_path / "RATs")
     params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
-              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"}}
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {"FAKE_RATS_VLM_ONLY": "2"}}            # the second trial fails LIBERO's check
     row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
-           "first_state": 0, "trials": 1}
+           "first_state": 0, "trials": 2}
     out = A.RatsActor(params, tmp_path).run(row, None)
-    assert out.output["ran"] == 1 and out.extra["rats"]["services_down"] == [GRASPGEN]
+    assert (out.output["ran"], out.output["successes"]) == (2, 1) and out.output["services_down"] == [GRASPGEN]
     assert out.extra["session_failed"].startswith(f"the vision services on 127.0.0.1:{GRASPGEN} did not answer after")
     assert out.output["error"].startswith(f"the vision services on 127.0.0.1:{GRASPGEN}")
+    out = A.RatsActor({**params, "env": {}}, tmp_path).run(row, None)
+    assert (out.output["successes"], out.output["services_down"]) == (2, [GRASPGEN]) and not out.output["error"]
+    assert "session_failed" not in out.extra
 
 
 # ---------- the vision services (serve.sh) ----------
@@ -1439,6 +1445,146 @@ def test_graspgen_runs_with_the_requests_that_would_run_code_or_stop_it_refused(
     assert seen["two_frames"] == repr({"action": GUARD.FRAMES_REFUSED}) and seen["client_frames"] == "reply"
     assert (seen["argv"], seen["path0"], seen["name"]) == ([str(server), "--port", "5556", str(out)],
                                                            str(server.parent), "__main__")
+
+
+# The upstream checkouts with their venvs, when this host has them (README.md; RATS_ROOT as launch.sh and serve.sh
+# take it, GraspGen beside it unless GRASPGEN_ROOT says otherwise): the guards' checks against the real libraries
+UPSTREAM_RATS = Path(os.environ["RATS_ROOT"]) if os.environ.get("RATS_ROOT") else None
+UPSTREAM_GRASPGEN = (Path(os.environ["GRASPGEN_ROOT"]) if os.environ.get("GRASPGEN_ROOT") else
+                     UPSTREAM_RATS.parent / "GraspGen" if UPSTREAM_RATS else None)
+
+
+def _venv_python(root: Path | None) -> Path | None:
+    python = root / ".venv" / "bin" / "python" if root else None
+    return python if python and python.exists() else None
+
+
+def _upstream(python: Path, script: str, *args: str, cwd: Path, pythonpath: Path | None = None) -> dict:
+    """`script` run by an upstream venv's Python with no bytecode written (into its checkout or any other), no GPU,
+    offline; what it printed last, as JSON."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "PYTHONDONTWRITEBYTECODE": "1", "CUDA_VISIBLE_DEVICES": "",
+           "HF_HUB_OFFLINE": "1"}
+    if pythonpath is not None:
+        env["PYTHONPATH"] = str(pythonpath)
+    (cwd / "probe.py").write_text(textwrap.dedent(script))
+    run = subprocess.run([str(python), "-B", str(cwd / "probe.py"), *args], cwd=str(cwd), env=env,
+                         capture_output=True, text=True, timeout=900)
+    lines = [line for line in run.stdout.splitlines() if line.startswith("{")]
+    assert run.returncode == 0 and lines, run.stderr[-3000:]
+    return json.loads(lines[-1])
+
+
+GRASPGEN_SERVER_PROBE = """
+    import importlib.util, json, socket, sys, threading, time
+    import msgpack, msgpack_numpy, numpy as np, zmq
+    guard_file, guarded = sys.argv[1], sys.argv[2] == "guarded"
+    if guarded:
+        spec = importlib.util.spec_from_file_location("graspgen_guard", guard_file)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.refuse_object_arrays()
+        guard.one_frame_requests()
+    from grasp_gen.serving.zmq_server import GraspGenZMQServer
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    server = object.__new__(GraspGenZMQServer)          # its serve_forever and handlers, no model loaded
+    server._host, server._port, server._metadata, server._sampler = "127.0.0.1", port, {"gripper_name": "probe"}, None
+    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop.start()
+    time.sleep(0.5)
+    ctx = zmq.Context()
+    def ask(frames):
+        client = ctx.socket(zmq.REQ)
+        client.setsockopt(zmq.LINGER, 0)
+        client.RCVTIMEO = 5000
+        client.connect(f"tcp://127.0.0.1:{port}")
+        try:
+            client.send_multipart(frames)
+            return msgpack.unpackb(client.recv(), raw=False)
+        except zmq.Again:
+            return "no reply"
+        finally:
+            client.close()
+    pack = lambda obj: msgpack.packb(obj, use_bin_type=True)
+    infer = lambda cloud: pack({"action": "infer", "point_cloud": cloud})
+    seen = {"two_frames": ask([pack({"action": "health"}), b"more"])}
+    seen["serving_after"] = loop.is_alive() and ask([pack({"action": "health"})]) == {"status": "ok"}
+    if guarded:
+        seen["objects"] = ask([infer({b"nd": True, b"kind": b"", b"type": "|O", b"shape": [2], b"data": b"\\0" * 16})])
+        seen["object_field"] = ask([infer({b"nd": True, b"kind": b"V", b"type": [[b"a", "|O"]], b"shape": [1],
+                                           b"data": b"\\0" * 8})])
+        seen["pickled"] = ask([infer({b"nd": True, b"kind": b"O", b"type": "|O", b"shape": [1], b"data": b"N."})])
+        seen["floats"] = ask([msgpack_numpy.packb({"action": "infer", "point_cloud": np.zeros((4, 2), np.float32)})])
+        seen["serving_at_end"] = loop.is_alive()
+    print(json.dumps(seen, default=str))
+    """
+
+
+@pytest.mark.skipif(_venv_python(UPSTREAM_GRASPGEN) is None,
+                    reason="needs NVlabs/GraspGen with its venv (GRASPGEN_ROOT, or beside RATS_ROOT; README.md)")
+def test_graspgen_guard_on_graspgen_s_own_server_and_libraries(tmp_path):
+    """The guard on GraspGen's own server loop (its serve_forever, no model loaded) with its msgpack, msgpack_numpy,
+    numpy and pyzmq: without the guard a request in two frames stops the server; with it, that request and every
+    array whose type holds Python objects are answered as errors and the server serves on, while a float point cloud
+    decodes and reaches GraspGen's handler."""
+    python = _venv_python(UPSTREAM_GRASPGEN)
+    plain = _upstream(python, GRASPGEN_SERVER_PROBE, str(EXAMPLE / "graspgen_guard.py"), "plain", cwd=tmp_path)
+    assert plain == {"two_frames": "no reply", "serving_after": False}
+    seen = _upstream(python, GRASPGEN_SERVER_PROBE, str(EXAMPLE / "graspgen_guard.py"), "guarded", cwd=tmp_path)
+    assert seen["two_frames"] == {"error": f"Unknown action: {GUARD.FRAMES_REFUSED}"} and seen["serving_after"]
+    for name in ("objects", "object_field", "pickled"):
+        assert seen[name]["error"].startswith("an array of Python objects is refused"), (name, seen[name])
+    assert seen["floats"] == {"error": "point_cloud must be (N, 3), got (4, 2)"} and seen["serving_at_end"]
+
+
+SAM3_DECODER_PROBE = """
+    import base64, io, json, runpy, subprocess, sys
+    from PIL import Image
+    ran = []
+    def record(*args, **kwargs):                        # what Pillow would run, recorded instead
+        ran.append(str(args[0] if args else kwargs.get("args")))
+        raise OSError("no subprocess in this probe")
+    subprocess.check_call = subprocess.Popen = subprocess.run = subprocess.call = record
+    from rats.serving import launch_sam3_server as server
+    def encoded(image, fmt):
+        buf = io.BytesIO(); image.save(buf, format=fmt); return base64.b64encode(buf.getvalue()).decode()
+    images = {"png": encoded(Image.new("RGB", (512, 512)), "PNG"), "jpeg": encoded(Image.new("RGB", (64, 64)), "JPEG"),
+              "eps": base64.b64encode(b"%!PS-Adobe-3.0 EPSF-3.0\\n%%BoundingBox: 0 0 10 10\\nshowpage\\n").decode(),
+              "large_png": encoded(Image.new("1", (5000, 5000)), "PNG")}
+    def decode_all():
+        seen = {}
+        for name, data in images.items():
+            try:
+                seen[name] = {"size": list(server.decode_image(data).size)}
+            except Exception as e:
+                seen[name] = {"status": getattr(e, "status_code", type(e).__name__),
+                              "detail": str(getattr(e, "detail", e))[:120]}
+        return seen
+    before = decode_all()
+    ran_before, ran[:] = list(ran), []
+    from PIL import EpsImagePlugin
+    EpsImagePlugin.gs_binary = None                     # Pillow looks for Ghostscript again (it keeps what it found)
+    runpy.run_path(sys.argv[1])["png_only"](server)
+    print(json.dumps({"before": before, "ran_before": ran_before, "guarded": decode_all(), "ran_guarded": ran}))
+    """
+
+
+@pytest.mark.skipif(_venv_python(UPSTREAM_RATS) is None,
+                    reason="needs RATs with its venv (RATS_ROOT; README.md)")
+def test_sam3_guard_on_rats_own_decoder_and_pillow(tmp_path):
+    """The guard on RATs' own SAM3 decoder (launch_sam3_server.decode_image, no model loaded) with RATs' Pillow and
+    FastAPI: RATs' decoder sends an EPS image to Ghostscript and decodes JPEG and a 5000 x 5000 PNG; the guarded one
+    decodes the PNG camera image, answers the others with HTTP 400, and starts no process."""
+    seen = _upstream(_venv_python(UPSTREAM_RATS), SAM3_DECODER_PROBE, str(EXAMPLE / "sam3_guard.py"), cwd=tmp_path,
+                     pythonpath=UPSTREAM_RATS)
+    before, guarded = seen["before"], seen["guarded"]
+    assert before["png"] == {"size": [512, 512]} and before["jpeg"] == {"size": [64, 64]}
+    assert before["large_png"] == {"size": [5000, 5000]}
+    assert any("'gs'" in cmd for cmd in seen["ran_before"])                 # Pillow would run Ghostscript
+    assert guarded["png"] == {"size": [512, 512]}
+    for name in ("jpeg", "eps"):                                            # refused as no PNG, before any plugin
+        assert guarded[name]["status"] == 400 and "cannot identify image file" in guarded[name]["detail"], name
+    assert guarded["large_png"]["status"] == 400 and "pixels, past" in guarded["large_png"]["detail"]
+    assert seen["ran_guarded"] == []
 
 
 def test_sam3_decodes_png_only_as_serve_sh_starts_it(tmp_path):

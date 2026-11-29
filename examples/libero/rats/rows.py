@@ -5,7 +5,8 @@ rows/<key>/, one folder per set of options); by hand, from this folder:
 
     python rows.py --out .
 
-The three splits share nothing:
+The three splits share no row (what their tasks share, as LIBERO-PRO's suites perturb LIBERO's: docs/methods/rats.md,
+"Data splits"):
 
 - train (`play-<k>`): RATs' play iterations, `mode: play`. No benchmark task: RATs proposes its own tasks in LIBERO's
   scenes (its LIBERO catalog of objects and fixtures). Play starts in its bootstrap task, libero_spatial task 0 (as
