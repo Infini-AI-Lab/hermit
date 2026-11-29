@@ -62,8 +62,8 @@ def test_a_benchmarks_shared_files_run_the_methods_with_an_example_there():
         "rrsi_adapter", "core"}
     assert groups_for("examples/servelearnbench/utils/x.py") == {"mwm", "core"}
     # an engine several benchmarks run on: the methods with an example under any of them
-    assert groups_for("examples/cap_harness/utils/agent/sim.py") == {"aspire", "core"}
-    assert groups_for("examples/libero/utils/agent/task.py") == {"aspire", "core"}
+    assert groups_for("examples/cap_harness/utils/agent/sim.py") == {"aspire", "cap_agent0", "core"}
+    assert groups_for("examples/libero/utils/agent/task.py") == {"aspire", "cap_agent0", "core"}
     assert groups_for("examples/robosuite/aspire/run.yaml") == {"aspire", "core"}
     groups, why = select(["hermit/cli.py", "examples/officeqa/rrsi_adapter/README.md", "docs/index.md"])
     assert groups == {"core", "rrsi_adapter"} and why == {"core": "hermit/cli.py",

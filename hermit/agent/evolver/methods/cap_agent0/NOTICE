@@ -1,0 +1,13 @@
+upstream/ holds verbatim excerpts of cap-x (https://github.com/capgym/cap-x, commit
+acac62fcb1b6f9e02975004a2c729a65e11bffed): capx/envs/trial.py (_annotate_code_blocks), capx/llm/client.py
+(collapse_text_image_inputs), capx/utils/launch_utils.py (_extract_code, _build_multi_turn_decision_prompt,
+_parse_multi_turn_decision), scripts/skill_library_compilation/parse_outputs.py (FUNCTION_DEF_PATTERN,
+FUNCTION_SIG_PATTERN, extract_functions_from_code, compile_successful_functions) and
+scripts/skill_library_compilation/compile_skill_library.py (EXCLUDED_FUNCTION_NAMES, SKILL_LIBRARY_PROMPT,
+FunctionInfo, AggregatedFunction, parse_functions_file, filter_functions, format_functions_for_prompt). prompts.py
+copies cap-x's prompt texts (env_configs/libero/franka_libero_cap_agent0.yaml, capx/envs/tasks/base.py,
+capx/envs/trial.py, capx/llm/client.py). actor.py follows capx/envs/trial.py (_run_single_trial,
+_capture_initial_visual_feedback, _describe_initial_scene, _get_visual_differencing_feedback, _query_initial_code,
+_handle_multi_turn_step) and capx/llm/client.py (query_model_ensemble, query_single_model_ensemble); evolver.py
+follows scripts/skill_library_compilation/compile_skill_library.py (collect_all_functions, main).
+cap-x is Copyright (c) 2026 Max Fu, licensed under the MIT License (upstream/LICENSE).
