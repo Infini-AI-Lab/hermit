@@ -10,7 +10,7 @@ python -m pytest --integration ...  # also the tests that run an agent CLI insta
 | Group | What it covers |
 |---|---|
 | `core/` | the framework: the Trainer, templates and `check_spec`, deployment and host exporters, the agent layers (Base Agents, CLI agents, model bindings), the sandbox and isolation, the generic AgentEvolvers |
-| `methods/<name>/` | one method: its Evolver, its template and its examples (`ace`, `ahe`, `aspire`, `continual_harness`, `evosafe`, `harness2`, `meta_harness_adapter`, `mwm`, `opro`, `optimizers` for GEPA and SkillOpt, `reharness`, `rrsi_adapter`, `she`) |
+| `methods/<name>/` | one method: its Evolver, its template and its examples (`ace`, `ahe`, `aspire`, `continual_harness`, `evosafe`, `harness2`, `meta_harness_adapter`, `mwm`, `opro`, `optimizers` for GEPA and SkillOpt, `reharness`, `rho`, `rrsi_adapter`, `she`) |
 
 `--changed` reads `selection.py`: `core/` runs for every change but documentation (its tests also read every
 method's template, manifest and packaging); a method's own files (its Evolver, its template, its examples, its tests)
@@ -24,8 +24,9 @@ framework module a shared layer or a method's tests import is not shared.
 A test marked `integration` runs an agent CLI installed on the machine (`codex`, `claude`, `dsh`, `hermes`) and holds what a
 release of it does; it is skipped unless `--integration` is given (those that run Claude Code in its container also skip
 without Docker and the image `docker/claude/` builds, named by HERMIT_CLAUDE_IMAGE and HERMIT_CLAUDE_NETWORK). Some
-methods' tests (`gepa`, `skillopt`, `harness2`, `rrsi`) skip themselves without the method's dependency group; the
-sandbox and MWM tests need Linux and a working bubblewrap, and some do not yet skip without it (CONTRIBUTING.md).
+methods' tests (`gepa`, `skillopt`, `harness2`, `rrsi`, and RHO's Evolver tests) skip themselves without the method's
+dependency group; the sandbox and MWM tests need Linux and a working bubblewrap, and some do not yet skip without it
+(CONTRIBUTING.md).
 
 AgentDojo task regressions live in `examples/agentdojo/utils/tests/` and are
 selected with the benchmark’s `evosafe` example (plus `core` and the existing

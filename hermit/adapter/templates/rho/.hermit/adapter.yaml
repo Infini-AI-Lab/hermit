@@ -1,0 +1,21 @@
+# The RHO adapter (arXiv:2606.16458, §3): a multi-file policy repository (Repositories-as-Policies), `solver/`, which
+# the coding-agent mutator edits as a whole and which is deployed by running its entry point once per episode with no
+# model in the loop (S4). On the cap-harness engine (LIBERO, Robosuite) a program is one file, so the repository's
+# modules share the program's namespace and are bundled by .hermit/bundle.py (solver/main.py last, then
+# `result = run(get_task_context())`). Only the Evolver's mutator writes it; nothing of it is exported to an agent.
+template:
+  id: rho
+  version: "1.0"
+  contract: "2"
+  name: RHO policy repository
+structure:
+  learnable:
+    - path: solver/**                  # the policy: Python modules (bundled and run) and Markdown notes (kept)
+      format: {text: true, max_bytes: 200000, max_files: 64}
+  fixed:
+    - README.md                        # the repository's contract, which the mutator reads
+    - exports.yaml                     # nothing is exported: the method's acting function runs the bundle
+check: .hermit/check.py:check
+# The policy runs only through hermit's acting function (the bundle handed to the engine's judge); a host has no use
+# for it.
+plugin-portable: false

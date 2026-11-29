@@ -1,0 +1,42 @@
+description: >-
+  RHO (arXiv:2606.16458): HELIX's reflective evolution of a multi-file robot policy repository (github.com/KE7/HELIX,
+  the `rho` dependency group), one HELIX generation per training step: a coding-agent mutator session (Codex, Claude
+  Code, Pi, OpenCode, DeepSeek Harness or Hermes) on the parent's repository, with the robot simulator as a service on
+  the training seeds; the child gated on the paired training minibatch and the (staged) validation split, and kept on
+  an instance-level Pareto frontier.
+class: evolver.py:RHOEvolver
+needs: [validation_data]        # data.val: the validation instances, run only through run_agent
+params:
+  # HELIX's [project] objective and [agent] background: files, relative to the run config
+  objective: null
+  background: null
+  # The robot environment as a service (RHO's REaaS) for the mutator, on the cap-harness engine: its task functions
+  # (`engine`: utils/agent/task.py), the REaaS rows (`rows`: one per training task, its training seeds; rows.py), the
+  # root the simulator service serves (`root`: <ASPIRE_OUT>/actor-logs), and the engine's `aspire_root`,
+  # `aspire_docs` and `max_steps`. null: the mutator works from the diagnostics alone.
+  reaas: null
+  # HELIX's [evolution], as RHO's reported runs set it (arXiv:2606.16458 A.1, A.2.7)
+  minibatch_size: 2               # data.step_size must be at least the minibatch (the Trainer runs it)
+  batch_sampler: stratified       # or epoch_shuffled (HELIX's default)
+  num_sampled_groups: null        # null: minibatch_size groups (tasks) of one instance each
+  num_examples_per_group: null
+  group_key_separator: "__"       # an instance id is <task>__<trial>: its group is the task
+  frontier_type: instance
+  candidate_selection_strategy: pareto   # pareto, current_best, epsilon_greedy, top_k_pareto
+  candidate_selection_epsilon: null
+  candidate_selection_top_k: null
+  acceptance_criterion: strict_improvement   # or improvement_or_equal
+  val_stage_size: null            # the first N validation ids gate a child before the rest (null or 0: no stage)
+  perfect_score_threshold: 1.0    # no mutation of a parent perfect on its whole minibatch (null: always mutate)
+  max_generations: 10             # HELIX's default; ends with a `stop` step: set trainer.allow_early_stop: true
+  stop_at_score: null             # a validation mean that ends the search
+  rng_seed: 0
+  # The mutator (HELIX's [agent]): the Base Agent's settings, as the built-in Agent Evolvers take them
+  backend: codex
+  max_turns: 150                  # in the prompt (HELIX's turn budget); a hard cap for claude (--max-turns), hermes
+  model: null                     # evolver.model in the layered form
+  args: []
+  price: null
+  home: []                        # nothing of the user's agent home: the model comes from the binding or the login
+  tools: [check_spec]
+  web_search: false
