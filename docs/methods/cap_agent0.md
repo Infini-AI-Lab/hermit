@@ -47,11 +47,12 @@ engine's API reference in the prompt, as cap-x lists its synthesized functions a
 what would stop them all: anything at the top level but functions (a docstring and `import math` first), a function the
 engine's validator would refuse (only `import math`; no classes, `with`, `global`, `nonlocal`, `del`, `async`, or names
 starting with `_`), code the engine's compile would refuse (`break` outside a loop, a repeated keyword argument; as
-Python 3.10, the oldest ASPIRE runs on, so far as the parser tells newer grammar), a decorator or a default that is not
-a literal (they run when the library is defined), a name the function neither binds nor finds in the engine or the
-library, a name the engine owns, a missing docstring, privileged access, and a file past 60,000 bytes. No existing
-template fits: `prompt-only` and `ace` are text the agent reads, `aspire`'s library is Markdown entries, and none runs
-its content as code before the agent's own.
+Python 3.10, the oldest ASPIRE runs on, so far as Hermit's parser tells newer grammar: not a 3.12 f-string that reuses
+its quote or holds a backslash, nor `a[*b]`, which the Evolver leaves to the engine's own validator), a decorator or a
+default that is not a literal (they run when the library is defined), a name the function neither binds nor finds in the
+engine or the library, a name the engine owns, a missing docstring, privileged access, and a file past 60,000 bytes. No
+existing template fits: `prompt-only` and `ace` are text the agent reads, `aspire`'s library is Markdown entries, and
+none runs its content as code before the agent's own.
 
 ## One trial
 
@@ -139,11 +140,14 @@ flowchart TD
    written (its decorators, which the check refuses, and its type hints, which it does not: the engine compiles a
    program with `from __future__ import annotations` and never evaluates one), is kept if the template's check accepts
    it together with the others (a function that calls one left out goes too), in the reply's order, as long as the
-   library stays within 60,000 bytes (past them the last function goes, and the rest are checked again). A curation is
-   tried once more when its call fails, its reply was cut off (`finish_reason` `length`, or a last block left open) or
-   none of its functions is kept; a second failure fails the step and the library stays as it was. The released code
-   stops at the curated text (the paper calls the pipeline automated, and the API module of nine functions is not made
-   by the code); this step is ours.
+   library stays within 60,000 bytes (past them the last function goes, and the rest are checked again), and, with
+   `params.engine` named (the configs name the engine's `sim.py`, and `aspire_root`), as long as the engine's own
+   validator takes it, on the benchmark venv's Python (it is asked about each function when it refuses the library, and
+   those it refuses go): ASPIRE runs on Python 3.10 to 3.12, and the template's check, on Hermit's, cannot tell all that
+   3.10 refuses. A curation is tried once more when its call fails, its reply was cut off (`finish_reason` `length`, or
+   a last block left open) or none of its functions is kept; a second failure fails the step and the library stays as it
+   was. The released code stops at the curated text (the paper calls the pipeline automated, and the API module of nine
+   functions is not made by the code); this step is ours.
 4. `skill_library.py` is written whole and checked with `check_spec`; a library that fails it is not kept.
 5. `continual`: the library is scored on the validation trials (`run_agent`; the starting library once, at the first
    step), and `finalize` keeps the best validation mean (a tie: the later library). `paper`: the synthesis runs once,

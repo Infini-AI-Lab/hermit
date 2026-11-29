@@ -42,6 +42,8 @@ evolver:
   model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
   params:
     setting: continual
+    engine: ../../cap_harness/utils/agent/sim.py   # each library checked by the engine's own validator
+    aspire_root: $ASPIRE_ROOT       # on its venv's Python (ASPIRE runs on 3.10 to 3.12)
     select: validation
 environment:
   runner: host                      # the actor starts the GPU simulator itself; each program runs in its sandbox

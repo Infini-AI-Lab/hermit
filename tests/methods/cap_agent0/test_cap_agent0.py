@@ -16,6 +16,7 @@ import base64
 import builtins
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import dataclasses
 import importlib.util
 import inspect
 import io
@@ -124,6 +125,14 @@ def test_the_check_refuses_a_file_off_the_surface_and_a_library_past_its_size(tm
     problems = [i["problem"] for i in spec(adapter)["issues"]]
     assert any("notes.md is off the adapter's surface" in p for p in problems), problems
     assert any("past 60000" in p for p in problems), problems
+
+
+def test_the_check_takes_the_names_a_match_pattern_binds():
+    """`case (a, b):` binds a and b (3.10's grammar, which the engine runs): they are the function's own names."""
+    library = ('"""L."""\n\n\ndef total(p):\n    """The total."""\n    match p:\n        case (a, b):\n'
+               '            return a + b\n        case [x, *rest]:\n            return x\n'
+               '        case {"k": v, **others}:\n            return v\n    return 0\n')
+    assert CHECK.library_problems(library) == []
 
 
 @pytest.mark.parametrize("library, problem", [
@@ -863,6 +872,65 @@ def test_reply_functions_and_assemble_keep_what_the_engine_takes():
     assert "helper" in dropped and "helper" in dropped["user"][0] and CHECK.library_problems(text) == []
 
 
+def test_a_reply_whose_blocks_sit_in_a_list_is_read_as_markdown_reads_it():
+    """A curation reply that numbers its functions puts each block inside a list item, indented with it: Markdown
+    takes the fence's indentation off each line, and so does the Evolver (each block parsed as it stood failed as an
+    unexpected indent, and the step kept nothing)."""
+    reply = ('1. **reach**: moves to a target.\n   ```python\n   def reach(target):\n       """Reach it."""\n'
+             '       return move_to_pose(target)\n   ```\n2. **lift**:\n\n    ```py\n    def lift(h=0.1):\n'
+             '        """Lift by h."""\n        return h\n    ```\n')
+    functions, skipped = E.reply_functions(reply)
+    assert [n for n, _ in functions] == ["reach", "lift"] and skipped == []
+    assert functions[0][1].startswith('def reach(target):\n    """Reach it."""\n    return move_to_pose')
+    text, dropped = E.assemble(functions, "how")
+    assert not dropped and CHECK.library_problems(text) == []
+
+
+def test_a_library_the_engines_own_validator_refuses_loses_the_functions_it_refuses():
+    """The check runs on Hermit's Python, and the engine's venv may be Python 3.10, whose parser refuses an f-string
+    that reuses its quote (3.12 takes it). The engine's validator is asked about a library the check passes, and when
+    it refuses it, about each function: those it refuses go, a function that calls one goes too, the rest stay."""
+    calls = []
+
+    def refuse(text):                                  # Python 3.10's parser, as far as these functions go
+        calls.append(text)
+        return "SyntaxError: f-string: unmatched '['" if 'f"{d["' in text else None
+    functions = [("label", 'def label(d):\n    """The label."""\n    return f"{d["name"]}"\n'),
+                 ("show", 'def show(d):\n    """Show it."""\n    return label(d)\n'),
+                 ("reach", 'def reach(target):\n    """Reach it."""\n    return move_to_pose(target)\n')]
+    assert CHECK.library_problems(E.assemble(functions, "how")[0]) == []      # the check alone takes them all
+    text, dropped = E.assemble(functions, "how", refuse)
+    assert sorted(dropped) == ["label", "show"] and "unmatched '['" in dropped["label"][0]
+    assert "def reach" in text and "def label" not in text and CHECK.library_problems(text) == []
+    calls.clear()
+    assert E.assemble(functions[2:], "how", refuse)[1] == {} and len(calls) == 1     # one call when it takes it
+
+
+def test_the_evolver_asks_the_engine_named_in_its_params_about_each_library(tmp_path, monkeypatch):
+    """`params.engine` (relative to the run config, as the actor's) and `aspire_root`: the engine's validator, on
+    the benchmark's venv, checks the curated library before it is kept; a function it refuses is not in it."""
+    sim = A.engine_module(ENGINE / "agent" / "sim.py")
+    made = []
+
+    class Engine:
+        def __init__(self, root, **k):
+            made.append((Path(root), k.get("benchmark")))
+
+        def validate(self, program):
+            return "SyntaxError: f-string: unmatched '['" if 'f"{d["' in Path(program).read_text() else None
+    monkeypatch.setattr(sim, "Engine", Engine)
+    adapter = seed(tmp_path)
+    reply = ('```python\ndef label(d):\n    """The label."""\n    return f"{d["name"]}"\n\n\n'
+             'def reach(target):\n    """Reach it."""\n    return move_to_pose(target)\n```\n')
+    ctx = context(tmp_path, adapter, Curator(reply), STEP1, setting="paper",
+                  engine="../../cap_harness/utils/agent/sim.py", aspire_root=str(tmp_path / "aspire-checkout"))
+    result = E.CapAgent0Evolver().step(dataclasses.replace(ctx, base=EXAMPLE))
+    library = (adapter / "skill_library.py").read_text()
+    assert result.status == "done" and "def reach" in library and "def label" not in library
+    assert "the engine's validator refuses it" in result.extra["record"]["dropped"]["label"][0]
+    assert made == [(tmp_path / "aspire-checkout", "libero-pro")]
+
+
 def test_the_paper_setting_pools_every_step_and_synthesizes_once_at_the_epochs_end(tmp_path):
     """`setting: paper`: a step before the epoch's end adds its successful trials to the pool (once: the same step's
     material read again adds nothing) and leaves the library; the last step's synthesis runs cap-x's compile over the
@@ -997,6 +1065,10 @@ def test_a_curation_cut_off_or_with_nothing_kept_is_tried_once_more_then_fails_t
     assert "cut off at max_tokens" in result.summary and "no function of the reply was kept (1 found: spread" in \
         result.summary
     assert (adapter / "skill_library.py").read_text() == start
+    unparsed = Curator("```python\ndef reach(:\n```\n")
+    result = E.CapAgent0Evolver().step(context(tmp_path, adapter, unparsed, STEP1, step=3, setting="paper"))
+    assert result.status == "failed" and "no function of the reply was kept (0 found: block 1 does not parse" in \
+        result.summary
     summary = E.CapAgent0Evolver().finalize(ctx).summary
     assert summary.startswith("the current library, empty (the last step: failed: RuntimeError: no curated library")
 
@@ -1385,6 +1457,29 @@ def test_the_reader_is_cap_xs_combined_doc(tmp_path):
     api = SimpleNamespace(functions=lambda: {name: functions[name] for name in names})
     reader = _load("cap_agent0_reader_capx", seed(tmp_path, LIBRARY + SIGNATURES) / "interface.py")
     assert reader.library()["text"] == namespace["combined_doc"](api)
+
+
+@needs_aspire
+def test_the_checks_compile_is_the_engines():
+    """ASPIRE compiles a program after its validator takes it (runtime.py: `compile(tree, "<generated-program>",
+    "exec")`, inheriting the module's `from __future__ import annotations`): the check's compile refuses what that
+    compile refuses and takes what it takes (type hints naming anything, a match statement)."""
+    runtime = (ASPIRE / "src" / "cap_harness" / "runtime.py").read_text()
+    assert 'compile(tree, "<generated-program>", "exec")' in runtime
+    flags = compile(runtime, "runtime.py", "exec", dont_inherit=True).co_flags & __future__.annotations.compiler_flag
+    assert flags                                       # what the program inherits
+    cases = {"def f():\n    break\n": True, "f(a=1, a=2)\n": True, "def f(x, x):\n    pass\n": True,
+             "def f(x: (y := 1)):\n    pass\n": True, "def f() -> (yield):\n    pass\n": True,
+             "[y for x in (y := [1])]\n": True, "*a = [1]\n": True,
+             "def f(x: List[float]) -> np.ndarray:\n    return x\n": False,
+             "match p:\n    case (a, b):\n        pass\n": False}
+    for src, refused in cases.items():
+        try:
+            compile(ast.parse(src), "<generated-program>", "exec", flags=flags, dont_inherit=True)
+            engine = None
+        except SyntaxError as exc:
+            engine = exc.msg
+        assert (engine is not None) == refused == (CHECK.compile_problem(src) is not None), (src, engine)
 
 
 @needs_aspire

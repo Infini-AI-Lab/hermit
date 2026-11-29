@@ -16,3 +16,7 @@ params:
   max_tokens: 20480            # the curation request's (cap-x sends none; an endpoint's default may cut the library
                                # short): the acting calls' cap-x default
   temperature: null            # null: the endpoint's default (cap-x sends none)
+  engine: null                 # the engine's sim.py (relative to the config): its own validator, on the benchmark's
+                               # Python, checks each library before it is kept (null: the template's check alone)
+  aspire_root: null            # the engine's ASPIRE checkout (null: ASPIRE_ROOT)
+  benchmark: libero-pro        # the engine's benchmark, whose venv's Python the validator runs on
