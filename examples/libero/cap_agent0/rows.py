@@ -43,8 +43,8 @@ from sim import seeds_of  # noqa: E402
 TRAIN_SUITES = ("libero_object", "libero_spatial", "libero_goal", "libero_10")
 TEST_SUITES = tuple(f"libero_{family}_{kind}" for family in ("object", "spatial", "goal") for kind in ("swap", "task"))
 LONG_SUITES = ("libero_10_swap", "libero_10_task")
-# The single-turn, low-level tier the paper's library was synthesized from (its S3; the engine's API reference has no
-# usage examples, so nearer S4): no VDM, no ensemble, no library
+# The single-turn, low-level tier the paper's library was synthesized from (its S3, by the paper; S3 and S4 in cap-x's
+# compile; the engine's API reference has no usage examples, as S4): no VDM, no ensemble, no library
 COLLECT = {"multi_turn": False, "vdm": False, "ensemble": "none"}
 DEFAULTS = {"train": "51-55", "val": "66", "test": "1-50", "sample": "1-5"}
 
@@ -73,7 +73,7 @@ def main(argv=None) -> None:
         if set(seeds[one]) & set(seeds[other]):
             ap.error(f"the {one} and {other} seeds overlap: {sorted(set(seeds[one]) & set(seeds[other]))[:10]}")
     if not set(seeds["sample"]) <= set(seeds["test"]):
-        ap.error("the sample's seeds are test seeds")
+        ap.error(f"the sample's seeds must be test seeds: {sorted(set(seeds['sample']) - set(seeds['test']))[:10]}")
     benchmark = task_rows(a.benchmark / "tasks")
     of = lambda *suites: [t for t in benchmark.values() if t["suite"] in suites and not t.get("rerun_of")]
     missing = [s for s in (*TRAIN_SUITES, *TEST_SUITES, *LONG_SUITES) if not of(s)]

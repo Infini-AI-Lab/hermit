@@ -8,7 +8,9 @@ rerun did not judge the program, and each scored run's images removed afterwards
   such a rerun 0 with status ok: a successful trial would then leave the paper setting's pool, and a validation
   run would count as a real 0 rather than be run again.
 - A row is one episode and a test split thousands of them, and an episode's keyframes are tens of megabytes: the
-  scores, the records and the traces stay, the images go. CAP_AGENT0_KEEP_MEDIA=1 keeps them."""
+  scores, the records and the traces stay, and each recorded run's `media/` goes (by the run directories the rerun's
+  stage2.json records: ASPIRE writes a run as <output-root>/<seed:04d>/<run-id>/). CAP_AGENT0_KEEP_MEDIA=1 keeps
+  them."""
 from __future__ import annotations
 
 import hashlib
@@ -36,17 +38,39 @@ def score(task: dict, output) -> dict:
         return result
     finally:
         if os.environ.get("CAP_AGENT0_KEEP_MEDIA") != "1":
-            for media in stage2.glob(f"{task['id']}-*/runs/*/media"):
-                shutil.rmtree(media, ignore_errors=True)
+            prune(task, output, stage2)
 
 
-def not_judged(task: dict, output, stage2: Path) -> str | None:
-    """Why the engine judge's rerun of the trial's program (its stage2.json) is no verdict on it, or None."""
+def rerun_folder(task: dict, output, stage2: Path) -> Path | None:
+    """Where the engine judge reran the trial's program (its stage2/<id>-<digest>/), or None when it reran
+    nothing."""
     facts = (output.extra or {}).get("task") or {}
     program = facts.get("fix_code")
     if facts.get("not_scored") or not program or not engine_judge.sim.seeds_of(task.get("eval_seeds")):
         return None                                    # nothing was rerun: the engine judge's own 0
-    folder = stage2 / f"{task['id']}-{hashlib.sha256(program.encode()).hexdigest()[:12]}"
+    return stage2 / f"{task['id']}-{hashlib.sha256(program.encode()).hexdigest()[:12]}"
+
+
+def prune(task: dict, output, stage2: Path) -> None:
+    """The images of the rerun's runs: each record's run directory (inside the rerun's own output: the engine
+    keeps no other), or without a record ASPIRE's layout there (runs/<seed>/<run-id>/)."""
+    folder = rerun_folder(task, output, stage2)
+    if folder is None:
+        return
+    try:
+        records = json.loads((folder / "stage2.json").read_text()).get("records") or []
+        runs = [Path(r["run_dir"]) for r in records if r.get("run_dir")]
+    except (OSError, ValueError, AttributeError):
+        runs = list(folder.glob("runs/*/*"))
+    for run in runs:
+        shutil.rmtree(run / "media", ignore_errors=True)
+
+
+def not_judged(task: dict, output, stage2: Path) -> str | None:
+    """Why the engine judge's rerun of the trial's program (its stage2.json) is no verdict on it, or None."""
+    folder = rerun_folder(task, output, stage2)
+    if folder is None:
+        return None
     try:
         rerun = json.loads((folder / "stage2.json").read_text())
     except (OSError, ValueError) as exc:

@@ -7,7 +7,7 @@ data:
   view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it always was
   train: splits/collect_smoke.txt
   test: splits/test_smoke.txt
-  step_size: 50                     # the collection in four steps; the library is synthesized at the epoch's end
+  step_size: 50                     # the two collection trials in one step; the library is synthesized then
   shuffle: false
 task_info: ../utils/benchmark/task-info
 agent:

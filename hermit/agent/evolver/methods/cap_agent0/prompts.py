@@ -186,17 +186,16 @@ def synthesis_messages(successful: list[dict], prompt: list[dict], *, is_multitu
 
 # Adapted (ours): after SKILL_LIBRARY_PROMPT (upstream/compile_skill_library.py, verbatim), the rules the library's
 # functions run under: the engine prepends the library to every program, so a function it would refuse stops every
-# program. The authors turned their curated text into the API module of nine functions themselves
-# (capx/integrations/franka/libero_reduced_skill_library.py); the Evolver takes the functions from the reply's
-# ```python blocks instead, so the note also asks for the code there.
+# program. The released code stops at the curated text; the API module of nine functions
+# (capx/integrations/franka/libero_reduced_skill_library.py) is not made by it. The Evolver takes the functions from
+# the reply's ```python blocks, so the note also asks for the code there.
 ENGINE_RULES = """
 ---
 The library is Python that runs under these rules, before every program the coding agent writes (ASPIRE's
 Code-as-Policy harness): the only import is `import math` (no numpy, no other module); no classes, `with`, `global`,
 `nonlocal`, `del`, `async` or decorators; no names or attributes that start with `_`; the only builtins are
 {builtins}; besides them a function may use only `math`, the harness's functions and constructors ({api}), and the
-library's other functions. Defaults are literals, and type hints name only builtins, the harness's constructors and
-`math` (`list[float]`, `Pose`; any other, such as `List[float]` or `np.ndarray`, is removed). Each function needs a
-docstring: the coding agent reads the library as each function's signature and docstring. Put the code of every
-function you select in ```python blocks (top-level `def`s only); a function that breaks these rules is left out.
+library's other functions. Defaults are literals. Each function needs a docstring: the coding agent reads the
+library as each function's signature and docstring. Put the code of every function you select in ```python blocks
+(top-level `def`s only); a function that breaks these rules is left out.
 """

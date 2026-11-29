@@ -10,6 +10,7 @@ ASPIRE checkout (`checkout`): its cap-harness runs each program as ASPIRE's Prog
 on a scene of a bowl and a plate that record keyframes. The models are scripted; no simulator, no network. With
 CAPX_ROOT (a cap-x checkout with acac62f) and ASPIRE_ROOT (an ASPIRE checkout at fa00f0e) set, the copies are compared
 with their sources; without them those tests skip."""
+import __future__
 import ast
 import base64
 import builtins
@@ -130,9 +131,7 @@ def test_the_check_refuses_a_file_off_the_surface_and_a_library_past_its_size(tm
     ("import numpy\n", "only function definitions"),
     ('class Grip:\n    """A class."""\n', "only function definitions"),
     ('def f():\n    """F."""\n    return np.zeros(3)\n', "names neither the engine nor the library defines: np"),
-    ('def f() -> Pose3D:\n    """F."""\n', "names neither the engine nor the library defines: Pose3D"),
-    ('def f(p: robosuite.Pose):\n    """F."""\n', "a type hint names robosuite"),      # another benchmark's
-    ('def f() -> g:\n    """F."""\n\n\ndef g():\n    """G."""\n', "a type hint names g"),   # defined after it
+    ('def f():\n    """F."""\n    return Pose3D(0.0)\n', "names neither the engine nor the library defines: Pose3D"),
     ('def f():\n    """F."""\n    return math.pi\n', "names neither the engine nor the library defines: math"),
     ("def f():\n    return 1\n", "no docstring"),
     ('def f(n=len([])):\n    """F."""\n    return n\n', "a default that is not a literal"),
@@ -199,11 +198,13 @@ def _import(name, *args, **kwargs):
 
 
 def run_as_the_engine(source: str) -> str:
-    """`source` as ASPIRE's ProgramExecutor runs it: its builtins only, one namespace, stdout captured."""
+    """`source` as ASPIRE's ProgramExecutor runs it: its builtins only, one namespace, stdout captured, compiled with
+    the `from __future__ import annotations` of its runtime.py (a type hint is never evaluated)."""
     assert CHECK.program_problem(source) is None, CHECK.program_problem(source)    # its validator takes it
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        exec(compile(source, "<generated-program>", "exec"), g := {"__builtins__": {**SAFE, "__import__": _import}}, g)
+        exec(compile(source, "<generated-program>", "exec", flags=__future__.annotations.compiler_flag,
+                     dont_inherit=True), g := {"__builtins__": {**SAFE, "__import__": _import}}, g)
     return out.getvalue()
 
 
@@ -273,7 +274,10 @@ each motion, and writes the run's files where ASPIRE does: results.jsonl, outcom
 and media/keyframes/<n>-<before|after>-<tool>/agentview.png. The bowl released over the plate is the task done, which
 ends the episode (LIBERO's done): a motion after it fails. With FAKE_JITTER set, every frame differs from run to run
 (a service that is not deterministic); FAKE_CRASH=harness_error ends each seed before its episode (ASPIRE's
-harness_error), FAKE_CRASH=no_results writes no row for it (a sweep that died)."""
+harness_error), FAKE_CRASH=no_results writes no row for it (a sweep that died). As ASPIRE at fa00f0e: a run is
+<output-root>/<seed:04d>/<run-id>/ (artifacts.py RunRecorder, --flat-run-dir), and a program inherits the
+`from __future__ import annotations` of runtime.py, whose compile() runs it (a type hint is never evaluated)."""
+from __future__ import annotations
 import argparse, ast, contextlib, io, json, os, pathlib, sys, types
 sys.path.insert(0, os.getcwd())                     # the checkout, where the engine runs it: its cap_harness
 from cap_harness.runtime import SAFE_BUILTINS, _ProgramValidator
@@ -291,7 +295,7 @@ code = pathlib.Path(a.program).read_text()
 out = pathlib.Path(a.output_root)
 rows = []
 for seed in a.seeds:
-    run = out / f"seed-{seed}"
+    run = out / f"{int(seed):04d}" / f"run-stand-in-{os.urandom(4).hex()}"
     (run / "source").mkdir(parents=True, exist_ok=True)
     crash = os.environ.get("FAKE_CRASH")
     if crash == "no_results":
@@ -527,15 +531,17 @@ def test_a_block_that_raises_is_its_stderr_and_finish_ends_the_trial(tmp_path, m
 def test_a_collection_row_runs_the_single_turn_tier_and_a_refused_block_is_its_refusal(tmp_path, monkeypatch):
     """The paper's collection rows (multi_turn, vdm and ensemble off on the row, over the CaP-Agent0 params): one
     request, no VDM, one block, no decision. A block the engine's validator refuses is left out of the program, and
-    its refusal is the turn's stderr; a turn that made no motion compares no frame."""
+    its refusal is the turn's stderr; a turn that made no motion compares no frame. With keep_images false the trial's
+    frames go when it ends."""
     monkeypatch.delenv("ASPIRE_OUT", raising=False)
     root = checkout(tmp_path)
     script = Script(lambda text, kind: '```python\nimport numpy\nmove_to_pose("bowl")\n```')
     monkeypatch.setattr(A.CapAgent0Actor, "direct", scripted(script))
     row = {**ROW, "id": "collect-libero_object-t00-s051", "role": "collect", "multi_turn": False, "vdm": False,
            "ensemble": "none"}
-    out = actor(tmp_path, root, multi_turn=True, vdm=True, ensemble="single").run(row, None)
+    out = actor(tmp_path, root, multi_turn=True, vdm=True, ensemble="single", keep_images=False).run(row, None)
     assert [c["kind"] for c in script.calls] == ["request"]
+    assert (out.log / "trial.json").is_file() and not (out.log / "images").exists()     # keep_images: false
     turn = json.loads((out.log / "trial.json").read_text())["turns"][0]
     assert turn["stderr"].startswith("program rejected: ValueError: Import of a module other than math")
     assert turn["replay_matches"] is None and "decision" not in turn and out.output == 0.0
@@ -811,30 +817,29 @@ STEP2 = [record("libero_spatial-t03-s051", trial_code(REACH, OTHER, main='tilt(1
 def test_reply_functions_and_assemble_keep_what_the_engine_takes():
     """The reply's Python blocks (```python, ```py or bare), every top-level function, the first of each name; a
     function the check refuses is left out, and so is one that names it, round after round; `import math` when a kept
-    function uses it. A type hint the engine cannot evaluate (`List[float]`, `np.ndarray`, which the verbatim prompt
-    invites) is removed rather than the function dropped; a last block left open is the reply cut off."""
+    function uses it. A type hint stays as written (`List[float]`, `np.ndarray`, which the verbatim prompt invites):
+    the engine never evaluates one. A last block left open is the reply cut off."""
     functions, skipped = E.reply_functions(CURATED)
     assert [n for n, _ in functions] == ["reach", "grasp_at", "spread", "spread_twice", "norm"]
     assert len(skipped) == 1 and skipped[0].startswith("block 3 does not parse")
-    text, dropped, hints = E.assemble(functions, "how")
-    assert hints == {}
+    text, dropped = E.assemble(functions, "how")
     assert sorted(dropped) == ["spread", "spread_twice"]
     assert "np" in dropped["spread"][0] and "spread" in dropped["spread_twice"][0]
     assert text.startswith(E.HEADER.format(how="how") + "\nimport math\n\n\ndef reach(target: str")
     assert CHECK.library_problems(text) == []
     assert [n for n, _ in E.reply_functions("```python\n" + text + "```")[0]] == ["reach", "grasp_at", "norm"]
     big = [(f"f{i}", f'def f{i}():\n    """{"x" * 2000}"""\n') for i in range(40)]
-    text, dropped, _ = E.assemble(big, "big")                 # the cap: the last of the reply's order go
+    text, dropped = E.assemble(big, "big")                    # the cap: the last of the reply's order go
     assert len(text.encode()) <= CHECK.LIBRARY_MAX and "f0" not in dropped and "f39" in dropped
     assert E.assemble([], "none")[0] == E.HEADER.format(how="none")
     hinted = ("Notes first.\n\n```text\nnot code\n```\n\n```\ndef lift(points: List[float], height: float = 0.1) -> "
               "np.ndarray:\n    \"\"\"Lift to `height`.\"\"\"\n    # a comment\n    return move_to_pose(height)\n```\n")
     functions, skipped = E.reply_functions(hinted)
     assert [n for n, _ in functions] == ["lift"] and skipped == []
-    text, dropped, hints = E.assemble(functions, "how")
-    assert not dropped and hints == {"lift": ["points: List[float]", "-> np.ndarray"]}
-    assert "def lift(points, height: float=0.1):\n    \"\"\"Lift to `height`.\"\"\"" in text
-    assert CHECK.library_problems(text) == []
+    text, dropped = E.assemble(functions, "how")
+    assert not dropped and "def lift(points: List[float], height: float = 0.1) -> np.ndarray:" in text
+    assert "    # a comment\n" in text and CHECK.library_problems(text) == []
+    assert run_as_the_engine(text + "print(bool(lift))\n") == "True\n"           # defined: its hints are text
     functions, skipped = E.reply_functions(hinted + "\n```python\ndef cut(x):\n    return")
     assert [n for n, _ in functions] == ["lift"] and skipped == ["block 3 is not closed: the reply was cut off"]
 
@@ -1178,6 +1183,9 @@ def test_the_configs_read_the_rows_and_keep_the_papers_pipeline_apart_from_ours(
 
 @needs_bwrap
 def test_the_judge_is_the_engines_and_prunes_the_images_of_the_runs_it_scored(tmp_path, monkeypatch):
+    """The engine's judge on the row's seed, then each rerun's media/ removed by the run directories its stage2.json
+    records (ASPIRE writes a run at <output-root>/<seed:04d>/<run-id>/: a pattern one level short removed nothing,
+    and a test split's keyframes filled the disk); CAP_AGENT0_KEEP_MEDIA=1 keeps them."""
     root = checkout(tmp_path)
     monkeypatch.setenv("ASPIRE_ROOT", str(root))
     monkeypatch.setenv("ASPIRE_OUT", str(tmp_path / "out"))
@@ -1186,13 +1194,13 @@ def test_the_judge_is_the_engines_and_prunes_the_images_of_the_runs_it_scored(tm
     program = 'move_to_pose("bowl")\nclose_gripper()\nmove_to_pose("plate")\nopen_gripper()\n'
     out = RunOutput(output=1.0, extra={"task": {"fix_code": program, "max_steps": 8000}})
     assert judge.score(dict(ROW), out)["score"] == 1.0
-    runs = list((tmp_path / "out" / "stage2").glob(f"{ROW['id']}-*/runs/seed-51"))
+    runs = list((tmp_path / "out" / "stage2").glob(f"{ROW['id']}-*/runs/0051/run-*"))
     assert len(runs) == 1 and (runs[0] / "outcome.json").is_file() and not (runs[0] / "media").exists()
     monkeypatch.setenv("CAP_AGENT0_KEEP_MEDIA", "1")
     shutil.rmtree(tmp_path / "out" / "stage2")
     assert judge.score(dict(ROW), RunOutput(output=0.0, extra={"task": {"fix_code": 'move_to_pose("bowl")\n'}}))[
         "score"] == 0.0
-    assert list((tmp_path / "out" / "stage2").glob(f"{ROW['id']}-*/runs/seed-51/media/keyframes/*"))
+    assert list((tmp_path / "out" / "stage2").glob(f"{ROW['id']}-*/runs/0051/run-*/media/keyframes/*"))
 
 
 @needs_bwrap
@@ -1211,7 +1219,7 @@ def test_a_judges_rerun_that_ran_no_episode_is_a_judge_error_not_a_zero(tmp_path
         with pytest.raises(RuntimeError) as failed:
             judge.score(dict(ROW), out)
         assert f"the judge's rerun ran no episode on seed 51 {says}" in str(failed.value)
-        assert not list((tmp_path / "out" / "stage2").glob("*/runs/*/media"))      # pruned all the same
+        assert not list((tmp_path / "out" / "stage2").glob("*/runs/*/*/media"))    # pruned all the same
     rec = run_one(dict(ROW), None, lambda task, adapter: out, judge.score)
     assert rec["status"] == "judge_error" and "ran no episode" in rec["error"]
     monkeypatch.setenv("ASPIRE_SIM_ENV", "{}")

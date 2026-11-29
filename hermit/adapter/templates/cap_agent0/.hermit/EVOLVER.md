@@ -11,8 +11,7 @@ reader `library` in `interface.py`), and the engine runs the library's code befo
 - The library runs before every program, so a function the engine would refuse, or one that fails while it is
   defined, stops every program: only `import math`, no classes, `with`, `global`, `nonlocal`, `del`, `async`,
   decorators or names starting with `_`; literal defaults; names from the function itself, the engine (its builtins,
-  tools, constructors, `math`) or the library's other functions; type hints that name only builtins, tools,
-  constructors or `math` (a hint runs when the library is defined); a docstring each; no engine name taken
-  (`.hermit/check.py` checks all of it).
+  tools, constructors, `math`) or the library's other functions (type hints aside: the engine never evaluates
+  them); a docstring each; no engine name taken (`.hermit/check.py` checks all of it).
 - No other statement at the top level: it would run before every program.
 - Fixed: `.hermit/`, `exports.yaml`, `interface.py`, `README.md`.
