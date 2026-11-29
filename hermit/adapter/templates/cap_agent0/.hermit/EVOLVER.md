@@ -12,8 +12,9 @@ reader `library` in `interface.py`), and the engine runs the library's code befo
   defined, stops every program: only `import math`, no classes, `with`, `global`, `nonlocal`, `del`, `async`,
   decorators or names starting with `_`; literal defaults; names from the function itself, the engine (its builtins,
   tools, constructors, `math`) or the library's other functions (type hints aside: the engine never evaluates
-  them); a docstring each; no engine name taken; code that compiles as Python 3.10 (the engine compiles every
-  program: `break` outside a loop or a repeated keyword argument stops them all) (`.hermit/check.py` checks all of
-  it).
+  them); a docstring each; no engine name taken; code that compiles as the engine compiles it, as Python 3.10 too
+  (`break` outside a loop or a repeated keyword argument stops every program, and on a 3.10 venv so does an f-string
+  that reuses its quote). `.hermit/check.py` checks all of it, the grammar as far as Hermit's Python tells (not that
+  f-string: the CaP-Agent0 Evolver asks the engine's own validator).
 - No other statement at the top level: it would run before every program.
 - Fixed: `.hermit/`, `exports.yaml`, `interface.py`, `README.md`.

@@ -9,8 +9,9 @@ first), and nothing else beside the fixed files. Each function:
   names or attributes starting with `_`, no class, with, global, nonlocal, del, async or await;
 - compiles as the engine compiles a program (runtime.py `execute_program`, with its `from __future__ import
   annotations`): some errors only compiling finds (`break` outside a loop, a repeated keyword argument or parameter);
-  and parses as Python 3.10, the oldest ASPIRE runs on (its requires-python), so far as the parser tells newer grammar
-  (`except*`, type parameters; not 3.12's f-string quoting);
+  and parses as Python 3.10, the oldest ASPIRE runs on (its requires-python), so far as this parser tells newer
+  grammar (`except*`, type parameters; not a 3.12 f-string that reuses its quote or holds a backslash, nor `a[*b]`:
+  only the engine's own Python tells those, and the CaP-Agent0 Evolver asks its validator);
 - has a docstring (the acting agent reads the library as each function's signature and docstring), no decorator,
   and literal defaults (a default runs when the library is defined, in every program);
 - uses only its own names, the engine's builtins, tools and constructors, a benchmark's namespace, the library's
@@ -111,8 +112,8 @@ def code_nodes(fn: ast.FunctionDef) -> list[ast.AST]:
 
 def free_names(fn: ast.FunctionDef) -> set[str]:
     """The names `fn` reads that it never binds (its parameters, assignments, loop and comprehension targets,
-    except-as names, nested functions and lambdas), but in its type hints: what must come from the engine or the
-    library."""
+    except-as names, match captures, nested functions and lambdas), but in its type hints: what must come from the
+    engine or the library."""
     nodes = code_nodes(fn)
     bound: set[str] = set()
     for node in nodes:
@@ -126,6 +127,10 @@ def free_names(fn: ast.FunctionDef) -> set[str]:
             bound.add(node.name)
         elif isinstance(node, ast.alias):
             bound.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)                       # `case (a, b):`, `case [x, *rest]:`
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)                       # `case {"k": v, **rest}:`
     loads = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
     return loads - bound
 

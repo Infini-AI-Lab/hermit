@@ -26,7 +26,9 @@ One synthesis, as cap-x's compile runs it (upstream/, verbatim but where named):
    that text to the nine-function API module is not in the code): every top-level function of the reply's Python
    blocks (```python, ```py or bare), the first of each name, as written (its decorators too), kept if the template's
    check accepts it in the library (a function that names one left out goes too), in the reply's order, and within
-   the library's size cap; the library is written whole, so a function the new reply leaves out is gone.
+   the library's size cap; and with `params.engine` named, if the engine's own validator on its benchmark's Python
+   takes the library (ASPIRE's venv may be an older Python than Hermit's); the library is written whole, so a
+   function the new reply leaves out is gone.
 
 A synthesis with nothing to curate (no function in `min_occurrences` successful trials) leaves the library as it is,
 as cap-x's compile stops there. A curation is tried once more when its call fails, its reply was cut off (the
@@ -38,16 +40,20 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from dataclasses import dataclass
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import textwrap
 
 from hermit.agent.evolver.base import Evolver, FinalResult, StepContext, StepResult, ask
 from hermit.trainer.budget import BudgetExceeded
 
 from hermit.agent.evolver.methods.cap_agent0 import prompts as P
+from hermit.agent.evolver.methods.cap_agent0.actor import engine_module
 from hermit.agent.evolver.methods.cap_agent0.upstream.compile_skill_library import (
     SKILL_LIBRARY_PROMPT, AggregatedFunction, filter_functions, format_functions_for_prompt, parse_functions_file)
 from hermit.agent.evolver.methods.cap_agent0.upstream.parse_outputs import compile_successful_functions
@@ -79,20 +85,22 @@ def template_check():
 
 
 def fenced_blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
-    """(info string, body) of each fenced block, read line by line as Markdown reads them; and whether the last one
-    is left open (a reply cut off)."""
-    blocks, info, lines = [], None, []
+    """(info string, body) of each fenced block, read line by line as Markdown reads them: a fence indented (a block
+    inside a list item) takes as much indentation off each of its lines (CommonMark), and what all of them still share
+    goes too; and whether the last one is left open (a reply cut off)."""
+    blocks, info, lines, indent = [], None, [], 0
     for line in (text or "").splitlines():
         mark = line.strip()
         if info is None:
             if mark.startswith("```"):
                 words = mark[3:].strip().split()
                 info, lines = (words[0].lower() if words else ""), []
+                indent = len(line) - len(line.lstrip(" "))
         elif mark == "```":
-            blocks.append((info, "\n".join(lines)))
+            blocks.append((info, textwrap.dedent("\n".join(lines))))
             info = None
         else:
-            lines.append(line)
+            lines.append(line[min(indent, len(line) - len(line.lstrip(" "))):])
     return blocks, info is not None
 
 
@@ -119,10 +127,12 @@ def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
     return out, skipped
 
 
-def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]]]:
+def assemble(functions: list[tuple[str, str]], how: str, refuse=None) -> tuple[str, dict[str, list[str]]]:
     """The library of the functions the template's check accepts together, and why each other one was left out:
     each round drops the failing ones, until the rest pass with only each other; a library past the size cap loses
-    its last function (the reply's order), and the rest are checked again (a function that called it goes too)."""
+    its last function (the reply's order), and the rest are checked again (a function that called it goes too).
+    `refuse` (`engine_check`: the engine's own validator, on its benchmark's Python) is asked about a library that
+    passes; when it refuses it, the functions it refuses on their own go, and the rest are checked again."""
     check = template_check()
     kept = list(functions)
     dropped: dict[str, list[str]] = {}
@@ -138,11 +148,41 @@ def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str,
             body = "\n\n\n".join(src.rstrip() for _, src in kept)
             text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + \
                 ("\n\n" + body + "\n" if kept else "")
-            if not kept or len(text.encode()) <= check.LIBRARY_MAX:
+            if kept and len(text.encode()) > check.LIBRARY_MAX:
+                failing = {kept[-1][0]: [f"the library would pass {check.LIBRARY_MAX} bytes"]}
+            elif kept and refuse is not None and (whole := refuse(text)):
+                failing = {n: [f"the engine's validator refuses it: {why}"] for n, s in kept if (why := refuse(s))}
+                if not failing:                    # refused only together: none of them is sure to run
+                    failing = {n: [f"the engine's validator refuses the library: {whole}"] for n, _ in kept}
+            else:
                 return text, dropped
-            failing = {kept[-1][0]: [f"the library would pass {check.LIBRARY_MAX} bytes"]}
         dropped.update(failing)
         kept = [(n, s) for n, s in kept if n not in failing]
+
+
+def engine_check(ctx):
+    """The engine's own validator on a library's text (sim.Engine.validate: ASPIRE's, on its benchmark's Python, in
+    the engine's sandbox), or None when `params.engine` names no engine. The template's check runs on Hermit's Python,
+    and ASPIRE's venv may be Python 3.10 or 3.11, whose parser refuses what 3.12's takes (an f-string that reuses its
+    quote or holds a backslash, `a[*b]`): every program would then be refused, the library first."""
+    p = ctx.params
+    if not p.get("engine"):
+        return None
+    root = p.get("aspire_root") or os.environ.get("ASPIRE_ROOT")
+    if not root:
+        raise ValueError("evolver.params.aspire_root (or ASPIRE_ROOT): the engine's ASPIRE checkout")
+    base = Path(ctx.base) if ctx.base else Path.cwd()
+    sim = engine_module(base / os.path.expandvars(str(p["engine"])))
+    engine = sim.Engine(base / os.path.expandvars(str(root)), env=json.loads(os.environ.get("ASPIRE_SIM_ENV") or "{}"),
+                        workers=1, benchmark=p.get("benchmark") or "libero-pro")
+    folder = ctx.workspace.scratch / "engine-check"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def refuse(text: str) -> str | None:
+        path = folder / f"{hashlib.sha256(text.encode()).hexdigest()[:16]}.py"
+        path.write_text(text)
+        return engine.validate(path)
+    return refuse
 
 
 class CapAgent0Evolver(Evolver):
@@ -253,6 +293,7 @@ class CapAgent0Evolver(Evolver):
         (out / "prompt.md").write_text(prompt)
         sampling = {k: p[k] for k in ("max_tokens", "temperature") if p.get(k) is not None}
         how = f"{len(filtered)} candidate functions from {experiments} experiments"
+        refuse = engine_check(ctx)
         failures, usage = [], []
         for n in range(1, ATTEMPTS + 1):
             if ctx.cancel is not None and ctx.cancel.is_set():
@@ -269,14 +310,14 @@ class CapAgent0Evolver(Evolver):
             usage.append(reply.get("usage"))
             (out / f"skill_library.attempt{n}.txt").write_text(content)
             functions, skipped = reply_functions(content)
-            text, dropped = assemble(functions, how)
+            text, dropped = assemble(functions, how, refuse)
             kept = len(functions) - len(dropped)
             if reply.get("finish_reason") == "length":
                 failures.append("the reply was cut off at max_tokens (finish_reason length)")
             elif fenced_blocks(content)[1]:
                 failures.append("the reply was cut off: its last block is not closed")
             elif not kept:
-                why = "; ".join(f"{k}: {v[0]}" for k, v in list(dropped.items())[:3])
+                why = "; ".join([f"{k}: {v[0]}" for k, v in list(dropped.items())[:3]] + skipped[:3])
                 found = f"{len(functions)} found" + (f": {why}" if why else "")
                 failures.append(f"no function of the reply was kept ({found})")
             else:
