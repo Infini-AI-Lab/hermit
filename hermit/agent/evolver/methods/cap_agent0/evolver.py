@@ -24,9 +24,9 @@ One synthesis, as cap-x's compile runs it (upstream/, verbatim but where named):
    run's model (ctx.agent; cap-x calls Gemini-3.1-Pro once);
 4. ours, where the released code stops at the curated text (the paper calls the pipeline automated; the step from
    that text to the nine-function API module is not in the code): every top-level function of the reply's Python
-   blocks (```python, ```py or bare), the first of each name, as written, kept if the template's check accepts it in
-   the library (a function that names one left out goes too), in the reply's order; the library is written whole, so
-   a function the new reply leaves out is gone.
+   blocks (```python, ```py or bare), the first of each name, as written (its decorators too), kept if the template's
+   check accepts it in the library (a function that names one left out goes too), in the reply's order, and within
+   the library's size cap; the library is written whole, so a function the new reply leaves out is gone.
 
 A synthesis with nothing to curate (no function in `min_occurrences` successful trials) leaves the library as it is,
 as cap-x's compile stops there. A curation is tried once more when its call fails, its reply was cut off (the
@@ -111,8 +111,9 @@ def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
             continue
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name not in seen:
-                seen.add(node.name)
-                out.append((node.name, ast.get_source_segment(block, node)))
+                seen.add(node.name)            # its decorators too (the segment starts at `def`): the check sees them
+                decorators = "".join(f"@{ast.get_source_segment(block, d)}\n" for d in node.decorator_list)
+                out.append((node.name, decorators + ast.get_source_segment(block, node)))
     if unclosed:
         skipped.append(f"block {len(blocks) + 1} is not closed: the reply was cut off")
     return out, skipped
@@ -120,7 +121,8 @@ def reply_functions(reply: str) -> tuple[list[tuple[str, str]], list[str]]:
 
 def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str, list[str]]]:
     """The library of the functions the template's check accepts together, and why each other one was left out:
-    each round drops the failing ones, until the rest pass with only each other."""
+    each round drops the failing ones, until the rest pass with only each other; a library past the size cap loses
+    its last function (the reply's order), and the rest are checked again (a function that called it goes too)."""
     check = template_check()
     kept = list(functions)
     dropped: dict[str, list[str]] = {}
@@ -133,18 +135,14 @@ def assemble(functions: list[tuple[str, str]], how: str) -> tuple[str, dict[str,
             if problems:
                 failing[name] = problems
         if not failing:
-            break
+            body = "\n\n\n".join(src.rstrip() for _, src in kept)
+            text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + \
+                ("\n\n" + body + "\n" if kept else "")
+            if not kept or len(text.encode()) <= check.LIBRARY_MAX:
+                return text, dropped
+            failing = {kept[-1][0]: [f"the library would pass {check.LIBRARY_MAX} bytes"]}
         dropped.update(failing)
         kept = [(n, s) for n, s in kept if n not in failing]
-    body = "\n\n\n".join(src.rstrip() for _, src in kept)
-    text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + ("\n\n" + body + "\n" if kept else "")
-    while kept and len(text.encode()) > check.LIBRARY_MAX:          # the cap: the last ones (the reply's order) go
-        name, _ = kept.pop()
-        dropped[name] = [f"the library would pass {check.LIBRARY_MAX} bytes"]
-        body = "\n\n\n".join(src.rstrip() for _, src in kept)
-        text = HEADER.format(how=how) + ("\nimport math\n" if uses_math else "") + \
-            ("\n\n" + body + "\n" if kept else "")
-    return text, dropped
 
 
 class CapAgent0Evolver(Evolver):

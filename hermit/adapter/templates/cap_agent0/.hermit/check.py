@@ -7,6 +7,10 @@ first), and nothing else beside the fixed files. Each function:
 
 - runs under the engine's program rules (ASPIRE cap_harness/runtime.py `_ProgramValidator`): only `import math`, no
   names or attributes starting with `_`, no class, with, global, nonlocal, del, async or await;
+- compiles as the engine compiles a program (runtime.py `execute_program`, with its `from __future__ import
+  annotations`): some errors only compiling finds (`break` outside a loop, a repeated keyword argument or parameter);
+  and parses as Python 3.10, the oldest ASPIRE runs on (its requires-python), so far as the parser tells newer grammar
+  (`except*`, type parameters; not 3.12's f-string quoting);
 - has a docstring (the acting agent reads the library as each function's signature and docstring), no decorator,
   and literal defaults (a default runs when the library is defined, in every program);
 - uses only its own names, the engine's builtins, tools and constructors, a benchmark's namespace, the library's
@@ -22,6 +26,7 @@ named.
 """
 from __future__ import annotations
 
+import __future__
 import ast
 from pathlib import Path
 import re
@@ -49,6 +54,7 @@ FORBIDDEN = (ast.AsyncFunctionDef, ast.Await, ast.ClassDef, ast.Delete, ast.Glob
 PRIVILEGED = re.compile(r"\b(?:env\.sim|sim\.(?:data|model)|sim\.forward|check_success|get_reward|"
                         r"native_env|handle\.env|parsed_problem|eval_predicate|obj_body_id|getattr|setattr)\b")
 LITERALS = (ast.Constant, ast.Tuple, ast.List, ast.UnaryOp)
+OLDEST_PYTHON = (3, 10)                 # ASPIRE's requires-python (>=3.10,<3.13): its venv may be the oldest
 
 
 def program_problem(src: str) -> str | None:
@@ -66,6 +72,17 @@ def program_problem(src: str) -> str | None:
             return "private and dunder attribute access is not allowed"
         if isinstance(node, ast.Name) and node.id.startswith("_"):
             return "private and dunder names are not allowed"
+    return None
+
+
+def compile_problem(src: str) -> str | None:
+    """Why the engine's Python would not compile `src`, or None: the validator only parses, and ASPIRE compiles a
+    program after it (with `from __future__ import annotations`), on Python 3.10 to 3.12."""
+    try:
+        ast.parse(src, feature_version=OLDEST_PYTHON)
+        compile(src, "<generated-program>", "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
+    except (SyntaxError, ValueError) as exc:
+        return f"{getattr(exc, 'msg', None) or exc} (line {getattr(exc, 'lineno', None)})"
     return None
 
 
@@ -120,6 +137,8 @@ def function_problems(fn: ast.FunctionDef, src: str, library: set[str]) -> list[
     why = program_problem(src)
     if why:
         out.append(f"the engine would refuse it: {why}")
+    elif why := compile_problem(src):
+        out.append(f"the engine would not compile it: {why}")
     if fn.name.startswith("_"):
         out.append("a name that starts with `_`: a program may not call it")
     if fn.name in RESERVED:
@@ -171,6 +190,8 @@ def library_problems(text: str) -> list[str]:
         src = ast.get_source_segment(text, node) or ""
         out += [f"`{node.name}`: {p}" for p in function_problems(node, src, names)]
     why = program_problem(text)
+    if why is None and (error := compile_problem(text)):
+        why = f"it would not compile: {error}"
     if why and not out:
         out.append(f"the engine would refuse the library: {why}")
     return out

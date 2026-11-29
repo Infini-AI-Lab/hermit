@@ -8,9 +8,11 @@ rerun did not judge the program, and each scored run's images removed afterwards
   such a rerun 0 with status ok: a successful trial would then leave the paper setting's pool, and a validation
   run would count as a real 0 rather than be run again.
 - A row is one episode and a test split thousands of them, and an episode's keyframes are tens of megabytes: the
-  scores, the records and the traces stay, and each recorded run's `media/` goes (by the run directories the rerun's
-  stage2.json records: ASPIRE writes a run as <output-root>/<seed:04d>/<run-id>/). CAP_AGENT0_KEEP_MEDIA=1 keeps
-  them."""
+  scores, the records and the traces stay, and each run's `media/` goes: every run folder of the rerun (ASPIRE writes
+  a run as <output-root>/<seed:04d>/<run-id>/, and leaves the folder of a run it lost with no record) and every run
+  directory its stage2.json records. Only a real directory inside the rerun's own folder is removed, reached through
+  no link: the confined program could write links there, and the engine's removal of them may have failed (the
+  judge then raised, with no stage2.json written). CAP_AGENT0_KEEP_MEDIA=1 keeps the images."""
 from __future__ import annotations
 
 import hashlib
@@ -52,18 +54,35 @@ def rerun_folder(task: dict, output, stage2: Path) -> Path | None:
 
 
 def prune(task: dict, output, stage2: Path) -> None:
-    """The images of the rerun's runs: each record's run directory (inside the rerun's own output: the engine
-    keeps no other), or without a record ASPIRE's layout there (runs/<seed>/<run-id>/)."""
+    """The images of the rerun's runs: the `media/` of every run folder in its runs/<seed>/<run-id>/ (links left
+    out) and of each run directory its stage2.json records, each one only if it is a real directory whose real path
+    is inside the rerun's folder."""
     folder = rerun_folder(task, output, stage2)
     if folder is None:
         return
+    inside = folder.resolve()
+    runs = [run for seed in _real_dirs(folder / "runs") for run in _real_dirs(seed)]
     try:
         records = json.loads((folder / "stage2.json").read_text()).get("records") or []
-        runs = [Path(r["run_dir"]) for r in records if r.get("run_dir")]
-    except (OSError, ValueError, AttributeError):
-        runs = list(folder.glob("runs/*/*"))
-    for run in runs:
-        shutil.rmtree(run / "media", ignore_errors=True)
+        runs += [Path(r["run_dir"]) for r in records if r.get("run_dir")]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass                                           # no record (the judge raised first): the run folders alone
+    for media in dict.fromkeys(run / "media" for run in runs):
+        try:                                           # a folder the program made unreadable is passed over
+            real = not media.is_symlink() and media.is_dir() and media.resolve().is_relative_to(inside)
+        except OSError:
+            continue
+        if real:
+            shutil.rmtree(media, ignore_errors=True)
+
+
+def _real_dirs(path: Path) -> list[Path]:
+    """The directories in `path`, without following a link."""
+    try:
+        with os.scandir(path) as entries:
+            return [Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
 
 
 def not_judged(task: dict, output, stage2: Path) -> str | None:
