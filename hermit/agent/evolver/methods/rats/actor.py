@@ -1,0 +1,536 @@
+"""The RATs actor: RATs' own loop (Playful-RATs/RATs, scripts/run_rats.py) on one task row, in RATs' venv, in a
+bubblewrap sandbox of its own (runner.py inside). Its configs run it on the host (environment.runner: host): it
+renders LIBERO on a GPU and reaches RATs' vision services, and confines RATs itself.
+
+A row is one of two modes (examples/libero/rats/rows.py writes them):
+
+- `play`: one play iteration (arXiv:2606.19419, Algorithm 1: PROPOSE_TASK, RUN_TASK and UPDATE_MEMORY;
+  `run_rats.py --explore` on LIBERO), resumed from the adapter: the skill library and the play-time state under
+  state/, laid out as RATs' output directory. RATs' memory team updates its copy as RATs does in each iteration
+  (skills extracted from a success, the reliability counters, failure records and lessons, and every
+  RATS_CURATE_EVERY iterations the curators and the skill proposer); the copy comes back in the log, under adapter/,
+  and the Evolver makes it the adapter.
+- `exec`: RATs Exec on one LIBERO task with the library frozen (the LIBERO-PRO batch driver's job:
+  --fixed-task --no-skill-reuse --no-failure-memory), its `trials` trials in one process, trial j in the task's init
+  state `first_state` + j. The output is the number of trials whose native success check passed
+  (RATS_VERIFIER_STRICT_BENCHMARK=1).
+
+The sandbox shows RATs' checkout and venv read-only, less what no row may read (its git history, its runs, the skill
+libraries the authors learned, and in play every LIBERO-PRO suite besides the original LIBERO ones), writes only the
+row's RATs output directory, reaches no network but the model endpoint and RATs' vision services on their loopback
+ports, and sees one GPU. Every model call of RATs goes to an endpoint of this process (hermit.agent.base.endpoint, over
+one Direct call each, Layer 1) that sends it to the run's model with the provider's key, which the sandbox never holds,
+and counts its tokens and cost.
+
+Log: result.json (what each iteration returned), RATs' records of the iteration(s) it ran (iteration_<n>.json,
+final_summary.json, report.md), runner.log, the handed-back adapter/ (play) and sandbox/ (the sandbox's records);
+RATs' whole output directory (videos, generated BDDL, attempt artifacts) stays under `agent.params.scratch`.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+
+from hermit.agent.acting import Agent
+from hermit.common import RunOutput
+
+HERE = Path(__file__).resolve().parent
+RUNNER = HERE / "runner.py"
+# The authors' configs (Playful-RATs/RATs env_configs/libero/): play on LIBERO with the full API and Contact-GraspNet,
+# RATs Exec on LIBERO-PRO with the reduced API and GraspGen (the batch driver's default)
+PLAY_CONFIG = "env_configs/libero/rats_libero_play.yaml"
+EXEC_CONFIG = "env_configs/libero/rats_libero_pro_nonpriv.yaml"
+# RATs' vision services on their fixed loopback ports: SAM3, Contact-GraspNet, PyRoki, GraspGen, Molmo
+SERVICE_PORTS = (8114, 8115, 8116, 5556, 8122)
+# What of RATs' checkout no row reads: its git history (and the submodules' under it), its runs and their logs, the
+# libraries its authors learned (capx-baseline's preserved ones; skill_library's learned files are found by content),
+# LIBERO's demonstrations when downloaded
+HIDDEN = (".git", "outputs", "logs", "rats-cache", "capx-baseline/skill_libraries", "capx-baseline/outputs",
+          "rats/third_party/LIBERO-PRO/libero/datasets")
+LIBERO_FILES = "rats/third_party/LIBERO-PRO/libero/libero"
+# The original LIBERO suites: play's bootstrap scene and the validation rows; play sees no other suite's BDDL or
+# init states (LIBERO-PRO's perturbations, the test rows)
+ORIGINAL_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90")
+# RATs' per-role model variables: every role calls the run's one model
+ROLE_MODELS = ("RATS_LLM_MODEL", "RATS_CURATOR_MODEL", "RATS_DIAGNOSER_MODEL", "RATS_FEEDBACK_GENERATOR_MODEL",
+               "RATS_PER_STEP_VERIFIER_MODEL", "RATS_PLANNER_VERIFIER_MODEL", "RATS_POLICY_WRITER_MODEL",
+               "RATS_VERIFIER_MODEL")
+SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
+# run_rats.py flags no play row takes: the first puts the 60 LIBERO-PRO test tasks' descriptions into the task
+# proposer's prompt (RATs' optional task-aware play, off by default; the test suites' task names are in LIBERO-PRO's
+# Python task map, which play imports, so hiding their files does not hide them); the others name the scene or the
+# output, which the row's mode sets
+PLAY_REFUSED = ("--proposer-include-eval-task-context", "--libero-suite", "--libero-task", "--output-dir", "--resume",
+                "--skill-library")
+HANDED_BACK_MAX = 64 << 20             # bytes of state a play iteration may hand back
+RECORD_MAX = 32 << 20                  # bytes of one RATs record copied into the log
+PLAY_TIMEOUT_S = 6 * 3600            # one play iteration: six attempts at most (run_rats.py --max-retries 5)
+TRIAL_TIMEOUT_S = 3600               # one exec trial
+
+
+class _Meter:
+    """The run's model as one rollout's RATs process calls it: every request sent to the configured model (RATs names
+    its own per role; the run has one), its usage kept."""
+
+    def __init__(self, client):
+        self.client = client
+        self.usage: list = []
+        self._lock = threading.Lock()
+
+    @property
+    def model(self) -> str:
+        return self.client.model
+
+    def chat(self, messages: list, **kwargs):
+        kwargs.pop("model", None)
+        message, usage = self.client.chat(messages, **kwargs)
+        with self._lock:
+            self.usage.append(usage)
+        return message, usage
+
+    def spent(self) -> dict:
+        with self._lock:
+            usage = list(self.usage)
+        tokens = sum(u.input_tokens + u.output_tokens for u in usage)
+        costs = [u.cost_usd for u in usage]
+        cost = None if any(c is None for c in costs) else sum(costs)
+        return {"calls": len(usage), "input_tokens": sum(u.input_tokens for u in usage),
+                "cached_input_tokens": sum(u.cached_input_tokens for u in usage),
+                "output_tokens": sum(u.output_tokens for u in usage), "tokens": tokens, "cost_usd": cost}
+
+
+class _Gpus:
+    """The GPUs the rollouts render on, at most `per_gpu` rollouts on each, the least loaded first."""
+
+    def __init__(self, gpus: list[int], per_gpu: int):
+        self.load = {int(g): 0 for g in gpus}
+        self.per_gpu = max(1, int(per_gpu))
+        self._cv = threading.Condition()
+
+    def take(self) -> int | None:
+        if not self.load:
+            return None
+        with self._cv:
+            while min(self.load.values()) >= self.per_gpu:
+                self._cv.wait()
+            gpu = min(self.load, key=lambda g: (self.load[g], g))
+            self.load[gpu] += 1
+            return gpu
+
+    def give(self, gpu: int | None) -> None:
+        if gpu is None:
+            return
+        with self._cv:
+            self.load[gpu] -= 1
+            self._cv.notify_all()
+
+
+def learned_libraries(root: Path) -> list[Path]:
+    """The skill libraries in RATs' skill_library/ that hold learned skills (what its authors' play produced); the
+    primitive-only ones stay, as RATs' defaults."""
+    out = []
+    for f in sorted((root / "skill_library").glob("*.json")):
+        try:
+            skills = json.loads(f.read_text())
+        except (OSError, ValueError):
+            out.append(f)
+            continue
+        if not isinstance(skills, list) or any(isinstance(s, dict) and not s.get("is_primitive") for s in skills):
+            out.append(f)
+    return out
+
+
+def held_out_suites(root: Path) -> list[Path]:
+    """Every LIBERO-PRO suite's BDDL files and init states but the original LIBERO suites': what play never reads."""
+    out = []
+    for kind in ("bddl_files", "init_files"):
+        d = root / LIBERO_FILES / kind
+        if d.is_dir():
+            out += [p for p in sorted(d.iterdir()) if p.name not in ORIGINAL_SUITES]
+    return out
+
+
+def copy_regular(src: Path, dst: Path, limit: int) -> int:
+    """The regular files under `src` (a directory a sandboxed process wrote) copied to `dst`: never through a link,
+    never a pipe or a device, at most `limit` bytes in all. The bytes copied."""
+    total = 0
+    if not src.is_dir() or src.is_symlink():
+        return 0
+    for entry in sorted(os.scandir(src), key=lambda e: e.name):
+        if entry.is_symlink():
+            continue
+        target = dst / entry.name
+        if entry.is_dir(follow_symlinks=False):
+            total += copy_regular(Path(entry.path), target, limit - total)
+        elif entry.is_file(follow_symlinks=False):
+            data = _read_bytes(Path(entry.path), limit - total)
+            if data is None:
+                raise ValueError(f"{entry.path}: past {limit} bytes, or not a regular file")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            total += len(data)
+    return total
+
+
+def _read_bytes(path: Path, limit: int) -> bytes | None:
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, limit + 1) if limit >= 0 else b""
+        chunks = [data]
+        while data and sum(map(len, chunks)) <= limit:
+            data = os.read(fd, 1 << 20)
+            chunks.append(data)
+        out = b"".join(chunks)
+        return None if len(out) > limit else out
+    finally:
+        os.close(fd)
+
+
+def _json(path: Path, limit: int = RECORD_MAX):
+    data = _read_bytes(path, limit)
+    if data is None:
+        return None
+    try:
+        return json.loads(data.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+
+
+class RatsActor(Agent):
+    supports = ()                       # the adapter is RATs' own library file, read by RATs' loop
+
+    def __init__(self, params=None, base=None):
+        super().__init__(params, base)
+        self._gpus: _Gpus | None = None
+        self._gpus_lock = threading.Lock()
+
+    def gpus(self) -> _Gpus:
+        with self._gpus_lock:
+            if self._gpus is None:
+                gpus = self.params.get("gpus")
+                if isinstance(gpus, str):
+                    gpus = os.path.expandvars(gpus)
+                    if "$" in gpus:
+                        raise ValueError(f"agent.params.gpus: {gpus} is not set (launch.sh passes RATS_GPUS)")
+                    gpus = [int(g) for g in gpus.replace(",", " ").split()]
+                elif isinstance(gpus, int):
+                    gpus = [gpus]
+                if not gpus:
+                    raise ValueError("agent.params.gpus: the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)")
+                self._gpus = _Gpus([int(g) for g in gpus], int(self.params.get("per_gpu", 2)))
+            return self._gpus
+
+    # ---- the model ----
+
+    def _model(self) -> dict:
+        """The run's model as a spec: a `<backend>/<model>` reference, or a mapping (a spec with `base_url`, or
+        `model`/`ref` with its request fields), with `effort` as each request's `reasoning_effort` (default medium,
+        the framework's first-evaluation row; false sends none; a request of RATs' own that sets it keeps its own)."""
+        from hermit.agent.model.backends import registry, resolve
+        model = self.params.get("model")
+        if not model:
+            raise ValueError("agent.params.model: the model RATs' roles call (a `<backend>/<model>` reference)")
+        if isinstance(model, dict) and model.get("base_url"):
+            spec = dict(model)
+        else:
+            rest = dict(model) if isinstance(model, dict) else {}
+            ref = model if not isinstance(model, dict) else (rest.pop("ref", None) or rest.pop("model", None))
+            base = resolve(ref, registry()).spec()
+            spec = {**base, **rest, "extra_body": {**(base.get("extra_body") or {}), **(rest.get("extra_body") or {})}}
+        extra = dict(spec.get("extra_body") or {})
+        own = spec.pop("effort", None)                  # {ref, effort}, as Layer 1 writes a model
+        effort = self.params.get("effort")
+        if effort is None:
+            effort = own if own is not None else extra.get("reasoning_effort") or "medium"
+        if effort:
+            extra["reasoning_effort"] = effort
+        else:
+            extra.pop("reasoning_effort", None)
+        spec["extra_body"] = extra
+        if self.params.get("price") is not None:
+            spec["price"] = self.params["price"]
+        return spec
+
+    def _rats_model(self, spec: dict) -> tuple[str, str]:
+        """What RATs is told its model is, and which of its request forms it sends: an OpenAI model as
+        `openai/<id>` in RATs' OpenAI form, any other as its id in RATs' generic form."""
+        dialect = self.params.get("dialect") or ("openai" if spec.get("backend") == "openai" else "chat")
+        if dialect not in ("openai", "chat"):
+            raise ValueError("agent.params.dialect: openai or chat")
+        name = self.params.get("rats_model") or (f"openai/{spec['model']}" if dialect == "openai" else spec["model"])
+        return str(name), dialect
+
+    # ---- one row ----
+
+    def run(self, task: dict, adapter: Path | None, environment=None) -> RunOutput:
+        p = self.params
+        mode = task.get("mode")
+        if mode not in ("play", "exec"):
+            raise ValueError(f"{task.get('id')}: a RATs row is `mode: play` or `mode: exec`, not {mode!r}")
+        root = self.path(os.path.expandvars(str(p.get("rats_root") or os.environ.get("RATS_ROOT") or "")))
+        python = self.path(os.path.expandvars(str(p.get("python") or (root / ".venv" / "bin" / "python"))))
+        if not (root / "scripts" / "run_rats.py").is_file() or not python.exists():
+            raise FileNotFoundError(f"agent.params.rats_root: a RATs checkout with its venv ({root}; "
+                                    f"see examples/libero/rats/README.md)")
+        started = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{threading.get_ident() % 100000}"
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(task["id"]))
+        log = self.log_dir() / f"{name}-{stamp}"
+        scratch = self.path(p.get("scratch") or (self.log_dir() / "scratch")) / f"{name}-{stamp}"
+        for d in (log, scratch):
+            if d.resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"{d} lies inside RATs' checkout {root}, which the sandbox shows: keep the logs "
+                                 "elsewhere")
+        out, home = scratch / "rats", scratch / "home"
+        for d in (log, out, home / "tmp"):
+            d.mkdir(parents=True, exist_ok=True)
+        args, shown = self._prepare(task, mode, adapter, root, out, scratch)
+        spec = self._model()
+        rats_model, dialect = self._rats_model(spec)
+        from hermit.agent.base.endpoint import ChatEndpoint
+        from hermit.agent.model.direct import Direct
+        from hermit.agent.model.llm import ChatClient
+        meter = _Meter(ChatClient.from_spec(spec, max_retries=int(p.get("max_retries", 4)),
+                                            retry_wait=float(p.get("retry_wait", 4.0)), retry_wait_max=60.0,
+                                            timeout=float(p.get("call_timeout_s", 900))))
+        gpus = self.gpus()
+        gpu = gpus.take()
+        endpoint = held = None
+        try:
+            endpoint = ChatEndpoint(Direct({}, meter)).start()
+            env, cache = self._environment(mode, root, python, home, endpoint.url, rats_model, dialect)
+            command = [str(python), str(RUNNER), mode, "--rats-root", str(root), "--out", str(out), *args]
+            held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
+                                               writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
+                                               port=endpoint.port, log=log)
+            timeout = float(task.get("timeout_s") or p.get("timeout_s") or
+                            (PLAY_TIMEOUT_S if mode == "play" else
+                             int(task.get("trials", 1)) * float(p.get("trial_timeout_s", TRIAL_TIMEOUT_S))))
+            code, timed_out = self._call(command, env, root, log / "runner.log", timeout)
+        finally:
+            if endpoint is not None:
+                endpoint.close()
+            gpus.give(gpu)
+            if held is not None:
+                held.close()
+            shutil.rmtree(home, ignore_errors=True)
+        spent = meter.spent()
+        result = self._collect(task, mode, out, log)
+        result.update(exit_code=code, timed_out=timed_out, gpu=gpu, model=spec.get("ref") or spec.get("model"),
+                      usage=spent, scratch=str(out))
+        output = result["output"]
+        output["timed_out"] = timed_out
+        # A row that ended early says so: its finished trials count, the rest failed (the judge says how many)
+        failure = (f"the row timed out after {timeout:.0f} s" if timed_out else
+                   None if (out / "hermit" / "result.json").is_file() else f"the runner left no result (exit {code})")
+        if failure and not output.get("error"):
+            output["error"] = result["error"] = failure
+        extra = {"rats": result}
+        if output.get("error") and (output.get("iteration") is None if mode == "play" else not output.get("ran")):
+            # Nothing of RATs' ran to an outcome: not the method's result but a failed run (an error in the records,
+            # its cost and log kept)
+            extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
+        (log / "result.json").write_text(json.dumps(result, indent=1, default=str))
+        return RunOutput(output=output, log=log, cost_usd=spent["cost_usd"], tokens=spent["tokens"] or None,
+                         wall_s=time.time() - started, extra=extra)
+
+    def _prepare(self, task: dict, mode: str, adapter: Path | None, root: Path, out: Path,
+                 scratch: Path) -> tuple[list[str], list[Path]]:
+        """(The runner's arguments, what the sandbox shows read-only besides RATs' checkout): play lays the adapter's
+        library and state out in `out` as RATs' output directory (RATs resumes in place), exec copies the library
+        beside it, shown read-only (frozen)."""
+        p = self.params
+        rats_args = [str(a) for a in (p.get("rats_args") or [])]
+        refused = [a for a in rats_args if a.split("=", 1)[0] in PLAY_REFUSED]
+        if mode == "play" and refused:
+            raise ValueError(f"agent.params.rats_args: {refused[0]} is not for a play row (the test tasks stay out of "
+                             "play; the row sets its scene and its output)")
+        extra = [f"--rats-arg={a}" for a in rats_args]
+        if mode == "play":
+            if adapter is not None:
+                shutil.copy2(adapter / "skills.json", out / "skills.json")
+                if (adapter / "state").is_dir():
+                    shutil.copytree(adapter / "state", out, dirs_exist_ok=True)
+            else:                                       # no adapter: RATs' own LIBERO primitive library L0
+                shutil.copy2(root / "skill_library" / "libero_skills.json", out / "skills.json")
+            config, shown = self._rats_config(p.get("play_config"), PLAY_CONFIG, root)
+            return ["--config", config, *extra], shown
+        for key in ("suite", "task_id"):
+            if task.get(key) is None:
+                raise ValueError(f"{task.get('id')}: an exec row names its `suite` and `task_id`")
+        first, trials = int(task.get("first_state", 0)), int(task.get("trials", 1))
+        if first < 0 or trials < 1 or first + trials > 50:
+            raise ValueError(f"{task.get('id')}: init states {first}..{first + trials - 1} are not among LIBERO's 50")
+        if adapter is not None:
+            library = scratch / "library" / "skills.json"
+            library.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(adapter / "skills.json", library)
+        else:
+            # No adapter: RATs' no-library condition, the default it picks for the reduced API (run_rats.py)
+            library = root / "skill_library" / "libero_nonpriv_skills.json"
+        config, shown = self._rats_config(p.get("exec_config"), EXEC_CONFIG, root)
+        return ["--config", config, "--skills", str(library), "--suite", str(task["suite"]), "--task",
+                str(int(task["task_id"])), "--first-state", str(first), "--trials", str(trials), *extra], \
+            [*shown, *([library.parent] if adapter is not None else [])]
+
+    def _rats_config(self, value, default: str, root: Path) -> tuple[str, list[Path]]:
+        """An env config of RATs' (its name as run_rats.py takes it; what the sandbox must show of it besides the
+        checkout): one of its checkout's (env_configs/..., relative to it), or a file of the run's own (relative to
+        the run config's folder)."""
+        name = str(value or default)
+        if not Path(name).is_absolute() and (root / name).is_file():
+            return name, []
+        own = self.path(name)
+        if not own.is_file():
+            raise FileNotFoundError(f"RATs env config {name}: neither in {root} nor at {own}")
+        return str(own), [own]
+
+    def _environment(self, mode: str, root: Path, python: Path, home: Path, url: str, rats_model: str,
+                     dialect: str) -> tuple[dict, list[Path]]:
+        """RATs' runtime environment (its docs/setup.md and the batch driver's), and nothing of this process's: no
+        key, no token; and what the sandbox must show for it besides the checkout (a robot-description cache of the
+        run's own)."""
+        libero = root / LIBERO_FILES
+        (home / ".libero").mkdir(parents=True, exist_ok=True)
+        # LIBERO asks for its paths on stdin without this file (RATs' docs/setup.md)
+        (home / ".libero" / "config.yaml").write_text(
+            f"benchmark_root: {libero}\nbddl_files: {libero}/bddl_files\ninit_states: {libero}/init_files\n"
+            f"datasets: {libero.parent}/datasets\nassets: {libero}/assets\n")
+        env = {"PATH": f"{python.parent}:/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(home / "tmp"),
+               "LANG": os.environ.get("LANG", "C.UTF-8"), "PYTHONPATH": str(root), "PYTHONUNBUFFERED": "1",
+               "CAPX_ENV_STACK": "libero", "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
+               "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1", "HERMIT_RATS_URL": url, "HERMIT_RATS_DIALECT": dialect,
+               # RATs attaches videos to its vision calls (Gemini takes them); a model that takes none gets the
+               # images and text (agent.params.video: true keeps them)
+               "HERMIT_RATS_VIDEO": "1" if self.params.get("video") else "0"}
+        # The robot descriptions RATs' IK loads (robot_descriptions clones them on first use; the sandbox has no
+        # network): a cache fetched once on the host (README.md), read-only here
+        cache = self.path(os.path.expandvars(str(self.params.get("robot_descriptions")
+                                                 or (root / ".cache" / "robot_descriptions"))))
+        env["ROBOT_DESCRIPTIONS_CACHE"] = str(cache)
+        if mode == "exec":
+            env["RATS_VERIFIER_STRICT_BENCHMARK"] = "1"   # only the native task_completed counts (docs/evaluation.md)
+        for name in ROLE_MODELS:
+            env[name] = rats_model
+        for key, value in (self.params.get("env") or {}).items():
+            if SECRET.search(str(key)):
+                raise ValueError(f"agent.params.env: {key} looks like a secret; RATs' process holds none (its model "
+                                 "calls go through the actor's endpoint)")
+            env[str(key)] = str(value)
+        return env, ([] if cache.is_relative_to(root) or not cache.exists() else [cache])
+
+    def _confine(self, command: list[str], *, mode: str, root: Path, python: Path, env: dict, writable: list[Path],
+                 readable: list[Path], home: Path, gpu: int | None, port: int, log: Path):
+        """The runner in a bubblewrap sandbox of its own: (what to close after; its command; its environment)."""
+        from hermit.sandbox import Sandbox
+        venv = python.parent.parent
+        hide = [root / h for h in HIDDEN] + learned_libraries(root)
+        if mode == "play":
+            hide += held_out_suites(root)
+        ports = sorted({port, *(int(x) for x in (self.params.get("service_ports") or SERVICE_PORTS))})
+        box = Sandbox(enabled=True, enforce="required", network="no-network", readable=[root, venv],
+                      writable=list(writable), framework=False, gpu=[gpu] if gpu is not None else [],
+                      forward=ports, record_dir=log / "sandbox", role="rats")
+        box.hide = [*box.hide, *(h for h in hide if os.path.lexists(h))]
+        # A venv's interpreter, by its own name; the shell runs it by that name (hermit.sandbox, #95)
+        args, env = box.wrap(["/bin/sh", "-c", 'exec "$0" "$@"', *command], env=env, chdir=root, env_ports=False,
+                             readable=[RUNNER, *readable], writable=list(writable), home=home)
+        return box, args, env
+
+    @staticmethod
+    def _call(command: list[str], env: dict, cwd: Path, log_path: Path, timeout: float) -> tuple[int | None, bool]:
+        with open(log_path, "ab") as stream:
+            proc = subprocess.Popen(command, env=env, cwd=str(cwd), stdout=stream, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+            try:
+                return proc.wait(timeout=timeout), False
+            except subprocess.TimeoutExpired:
+                _kill(proc)
+                return None, True
+            except BaseException:
+                _kill(proc)
+                raise
+
+    def _collect(self, task: dict, mode: str, out: Path, log: Path) -> dict:
+        """What the row produced, read on the host from what the sandboxed process left: the runner's result, RATs'
+        records of the iterations it ran, and (play) the handed-back adapter."""
+        result = _json(out / "hermit" / "result.json") or {}
+        iterations = [r for r in (result.get("iterations") or []) if isinstance(r, dict)]
+        ran = {int(r["iteration"]) for r in iterations if isinstance(r.get("iteration"), int)}
+        for f in sorted(out.glob("iteration_*.json")):
+            m = re.fullmatch(r"iteration_(\d+)\.json", f.name)
+            if m and int(m.group(1)) in ran and not f.is_symlink():
+                data = _read_bytes(f, RECORD_MAX)
+                if data is not None:
+                    (log / "rats").mkdir(exist_ok=True)
+                    (log / "rats" / f.name).write_bytes(data)
+        for name in ("final_summary.json", "report.md"):
+            data = _read_bytes(out / name, RECORD_MAX)
+            if data is not None:
+                (log / "rats").mkdir(exist_ok=True)
+                (log / "rats" / name).write_bytes(data)
+        record = {"mode": mode, "iterations": iterations, "error": result.get("error"),
+                  "argv": result.get("argv")}
+        if mode == "play":
+            last = iterations[-1] if iterations else {}
+            handed = 0
+            if _plain_dir(out, "hermit/adapter"):
+                try:
+                    handed = copy_regular(out / "hermit" / "adapter", log / "adapter", HANDED_BACK_MAX)
+                except ValueError as exc:
+                    shutil.rmtree(log / "adapter", ignore_errors=True)
+                    record["error"] = record["error"] or f"the handed-back state was refused: {exc}"
+            record.update(handed_back_bytes=handed, iteration=last.get("iteration"),
+                          success=bool(last.get("success")), task=last.get("task"))
+            record["output"] = {"mode": "play", "iteration": last.get("iteration"), "success": bool(last.get("success")),
+                                "task": (last.get("task") or {}).get("language"),
+                                "skills_learned": last.get("skills_learned") or [],
+                                "state": bool(handed), "error": record["error"]}
+            return record
+        first, n = int(task.get("first_state", 0)), int(task.get("trials", 1))
+        by_iteration = {int(r["iteration"]): r for r in iterations if isinstance(r.get("iteration"), int)}
+        trials = []
+        for j in range(n):
+            r = by_iteration.get(first + j + 1)          # trial j: iteration first + j + 1, init state first + j
+            trials.append({"init_state": first + j, "iteration": first + j + 1, "ran": r is not None,
+                           "success": bool(r and r.get("success")), "attempts": (r or {}).get("total_attempts"),
+                           "error": (r or {}).get("error")})
+        record["trials"] = trials
+        record["output"] = {"mode": "exec", "suite": task.get("suite"), "task_id": task.get("task_id"),
+                            "successes": sum(t["success"] for t in trials), "trials": n,
+                            "ran": sum(t["ran"] for t in trials), "error": record["error"]}
+        return record
+
+
+def _plain_dir(base: Path, rel: str) -> bool:
+    """Whether base/rel is a directory reached through no link."""
+    p = base
+    for part in Path(rel).parts:
+        p = p / part
+        try:
+            if not stat.S_ISDIR(os.lstat(p).st_mode):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
