@@ -11,7 +11,7 @@ data:
   val: splits/val.txt               # 30 tasks x seeds 94-100, listed seed by seed: the first 45 cover every task
   test: splits/test.txt             # LIBERO-Pro: 60 tasks x seeds 1-50
   step_size: 2
-  shuffle: false
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
 task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
 start_from: $ASPIRE_OUT/rho-libero/checkout   # the first lane's final adapter (its run's checkout)
 agent:

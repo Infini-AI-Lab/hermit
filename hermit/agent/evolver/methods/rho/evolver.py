@@ -28,7 +28,8 @@ only (`reaas`; HELIX's own check-service pattern, examples/maniskill_pick_place/
                            scores and per-instance diagnostics (the judge's side_info), the background (the run's,
                            then this workspace and its REaaS), the task, the turn budget
                         3. a child that fails the template's check is rejected unscored (HELIX's tamper check); so is
-                           one that changed nothing, which HELIX would score as a child of its own
+                           one that changed nothing, or only its notes (its program is its parent's), which HELIX
+                           would score as a child of its own
                         4. the child on the same minibatch (run_agent), gated by the acceptance criterion
                         5. the staged validation (val_stage_size): the child on the first validation ids, gated against
                            the parent's scores there; then the rest of the validation split
@@ -66,6 +67,7 @@ import shlex
 import shutil
 import stat
 import sys
+import urllib.request
 
 from hermit.agent.base.interface import LoginFailed
 from hermit.agent.evolver.agent import AgentEvolver
@@ -444,6 +446,18 @@ class RHOEvolver(AgentEvolver):
             for key in ("engine", "rows"):
                 if not self._path(ctx, p["reaas"][key]).is_file():
                     raise ValueError(f"evolver.params.reaas.{key}: no file at {self._path(ctx, p['reaas'][key])}")
+            # the service, before the bootstrap's validation runs: without it no mutation would have its simulator
+            url = os.environ.get("ASPIRE_SIM_URL")
+            if not url:
+                raise ValueError("evolver.params.reaas needs ASPIRE_SIM_URL, the simulator service (launch.sh)")
+            try:
+                with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=30) as reply:
+                    ok = json.loads(reply.read()).get("ok")
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"evolver.params.reaas: the simulator service at {url} does not answer: "
+                                 f"{type(exc).__name__}: {exc}") from None
+            if not ok:
+                raise ValueError(f"evolver.params.reaas: {url}/health does not answer as the simulator service")
 
     # --- the Trainer's calls ---------------------------------------------------------------------------------------
     def bootstrap(self, ctx: StepContext) -> StepResult:
@@ -552,6 +566,7 @@ class RHOEvolver(AgentEvolver):
         if perfect is not None and all(s >= float(perfect) for s in before.values()):
             record["outcome"] = "skipped: the parent is perfect on its minibatch"
             return None
+        program = _program(ctx.workspace.adapter)           # the parent's, as the harness runs it
         session = self._mutate(ctx, p, parent, records, start)
         usage.extend(session.usage)
         record["mutation"] = {"status": session.status, "summary": session.summary}
@@ -561,7 +576,7 @@ class RHOEvolver(AgentEvolver):
             record["outcome"] = f"mutation failed: {session.summary}"
             return None
         try:
-            record["outcome"] = self._propose(ctx, p, state, frontier, parent, record, before)
+            record["outcome"] = self._propose(ctx, p, state, frontier, parent, record, before, program)
         except LoginFailed:
             raise
         except BudgetExceeded as exc:
@@ -574,8 +589,9 @@ class RHOEvolver(AgentEvolver):
             record["outcome"] = f"rejected: the child's evaluation failed: {why}"[:300]
         return None
 
-    def _propose(self, ctx, p, state, frontier, parent, record, before) -> str:
-        """Steps 3-6 of HELIX's proposal on the child the session left in the adapter; the outcome."""
+    def _propose(self, ctx, p, state, frontier, parent, record, before, program: str) -> str:
+        """Steps 3-6 of HELIX's proposal on the child the session left in the adapter (`program`: the parent's
+        bundled program); the outcome."""
         from helix.eval_policy import ImprovementOrEqualAcceptance, StrictImprovementAcceptance
         from helix.proposals import judge_acceptance
         criterion = {"strict_improvement": StrictImprovementAcceptance(),
@@ -593,6 +609,8 @@ class RHOEvolver(AgentEvolver):
         if not check["passed"]:
             return "rejected by the template's check: " + "; ".join(
                 f"{i['path']}: {i['problem']}" if i.get("path") else i["problem"] for i in check["issues"][:3])
+        if _program(child_dir) == program:
+            return "rejected: the mutator changed only notes, not the program"     # the parent's, scored already
         minibatch = record["minibatch"]
         after = self._scores(ctx, minibatch, child_dir)
         record["child_minibatch"] = after
@@ -626,7 +644,11 @@ class RHOEvolver(AgentEvolver):
         Training State (`start`, its text) is out of the session's view while it runs, and written back after it."""
         from helix.mutator import build_mutation_prompt
         from helix.population import EvalResult
-        reaas, prune = self._reaas(ctx, p)
+        try:
+            reaas, prune = self._reaas(ctx, p)
+        except Exception as exc:    # noqa: BLE001 — the service gone, a workspace it refused: HELIX's failed mutation
+            return StepResult("failed", f"the simulator workspaces could not be made: {type(exc).__name__}: "
+                                        f"{exc}"[:300])
         try:
             scores = {r["id"]: _score(r) for r in records}
             evaluated = EvalResult(candidate_id=parent["id"], scores={"success": _mean(scores)}, asi={},
@@ -872,6 +894,12 @@ class RHOEvolver(AgentEvolver):
         _remove(tmp)                                 # whatever is there (a session's leftover: even a folder)
         tmp.write_text(text)
         os.replace(tmp, path)
+
+
+def _program(adapter: Path) -> str:
+    """The adapter's repository as the one program the harness runs (the template's bundler, as the policy's)."""
+    from hermit.agent.evolver.methods.rho.policy import bundler
+    return bundler().bundle_text(Path(adapter))
 
 
 def _engine(path: str):

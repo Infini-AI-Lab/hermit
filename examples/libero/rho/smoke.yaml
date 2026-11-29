@@ -8,7 +8,7 @@ data:
   val: splits/val.txt               # 2 tasks x seeds 54-55 = 4 instances
   test: splits/test.txt             # 2 LIBERO-Pro tasks x seeds 1-3
   step_size: 2
-  shuffle: false
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
 task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
 agent:
   name: hermit.agent.evolver.methods.rho.policy:run

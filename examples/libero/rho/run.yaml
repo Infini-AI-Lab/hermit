@@ -7,7 +7,10 @@
 #   val    splits/val.txt     30 tasks x seeds 94-100  =   210 instances (the Evolver's gates and frontier)
 #   test   splits/test.txt    LIBERO-Pro swap/task x the 3 suites = 60 tasks x seeds 1-50 = 3,000 episodes
 #                             (launch.sh eval --adapter final; launch.sh eval data.test=splits/test_base.txt
-#                             --adapter final: the 30 training tasks on seeds 1-50, in distribution)
+#                             --adapter rho-libero/final: the 30 training tasks on seeds 1-50, in distribution, by
+#                             the final adapter's tag, so that eval/final/ and the card stay the test split's).
+#                             Evaluate this lane after run_warm.yaml's run has finished: that run starts from this
+#                             lane's adapter, card included, and an evaluation writes its test mean on the card.
 data:
   tasks: tasks                      # RHO's rows (tasks.sh): instances, test rows, the mutator's simulator rows
   view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written as
@@ -15,7 +18,7 @@ data:
   val: splits/val.txt
   test: splits/test.txt
   step_size: 2                      # HELIX's minibatch: the Evolver names each step's two instances (next_tasks)
-  shuffle: false
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
 task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
 agent:                              # the deployed policy (S4): the repository bundled into one program, no model
   name: hermit.agent.evolver.methods.rho.policy:run

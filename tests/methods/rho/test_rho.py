@@ -11,7 +11,9 @@ import importlib.util
 import json
 from pathlib import Path
 import random
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -109,6 +111,7 @@ def test_the_bundler_refuses_what_the_harness_or_the_bundle_would(tmp_path):
         "def normalize(text):\n    return text\n": "which solver/common.py defines too",   # another module's name
         "def f(\n": "does not parse",
         "if True:\n    def mentions(i, w):\n        return False\n": "defines `mentions`",   # nested at top level
+        "for normalize in ('x',):\n    pass\n": "loops over `normalize`, which solver/common.py defines",
     }
     for source, expected in cases.items():
         adapter = seed(tmp_path, "case")
@@ -116,6 +119,14 @@ def test_the_bundler_refuses_what_the_harness_or_the_bundle_would(tmp_path):
         found = " | ".join(problems(adapter))
         assert expected in found, (source, found)
         shutil.rmtree(adapter)
+    adapter = seed(tmp_path, "shared")                     # what changes or rebinds a name defines nothing
+    (adapter / "solver" / "tasks" / "registry.py").write_text("REGISTRY = {}\nCOUNT = 0\nfor name in ('a',):\n"
+                                                             "    pass\n")
+    (adapter / "solver" / "tasks" / "zz_drawer.py").write_text("def drawer(task):\n    return {}\n\n\n"
+                                                              "REGISTRY['drawer'] = drawer\nCOUNT += 1\n"
+                                                              "for name in ('b',):\n    pass\n")
+    assert problems(adapter) == [], problems(adapter)
+    shutil.rmtree(adapter)
     adapter = seed(tmp_path, "entry")
     main = adapter / "solver" / "main.py"
     main.write_text(main.read_text().replace("def run(task):", "def run(task, other):"))
@@ -144,6 +155,8 @@ def test_the_template_check_runs_the_bundlers_problems_and_warnings_do_not_refus
     assert spec(adapter)["passed"]                              # runs, then fails: the harness's to say (HELIX's)
     found = [w for _, w in B.warnings(adapter)]
     assert any("isinstance" in w and "NameError" in w for w in found) and any("`result`" in w for w in found)
+    (adapter / "solver" / "tasks" / "extra.py").write_text("for result in (1,):\n    pass\n")   # a loop's, too
+    assert any("`result`" in w for _, w in B.warnings(adapter))
     (adapter / "solver" / "tasks" / "extra.py").write_text("import os\n")
     got = spec(adapter)
     assert not got["passed"] and any("only `import math`" in i["problem"] for i in got["issues"]), got
@@ -678,6 +691,26 @@ def test_a_perfect_parent_is_not_mutated_and_a_broken_child_is_not_scored(tmp_pa
 
 
 @needs_helix
+def test_a_child_whose_program_is_its_parents_is_not_scored(tmp_path, monkeypatch, mutator):
+    """A session that changes only notes leaves its parent's program: with ties admitted it would pass every gate on
+    its parent's own scores and join the frontier as a second copy of it, so it is rejected unscored, as an unchanged
+    child is."""
+    world = World(tmp_path, acceptance_criterion="improvement_or_equal")
+    evolver = E.RHOEvolver()
+    planned = world.bootstrap(evolver).next_tasks
+
+    def notes(self, ctx):
+        (ctx.workspace.adapter / "solver" / "notes.md").write_text("try a side grasp next\n")
+        return StepResult("done", "wrote notes")
+    monkeypatch.setattr(AgentEvolver, "step", notes)
+    calls = len(world.calls)
+    world.step_with(evolver, planned)
+    state = world.state()
+    assert state["steps"][-1]["outcome"] == "rejected: the mutator changed only notes, not the program"
+    assert len(world.calls) == calls and [c["id"] for c in state["pool"]] == ["g0-s0"]
+
+
+@needs_helix
 def test_what_the_session_writes_beside_the_repository_is_undone(tmp_path, monkeypatch, mutator):
     """The session may write the adapter, scratch/ and state/: a fixed file it changes rejects the child (the template's
     check), a Training State it plants is replaced by the Evolver's, and the parent comes back whole (its copy is
@@ -826,6 +859,44 @@ def test_the_mutators_simulator_runs_each_training_task_on_its_training_seeds_on
         svc.close()
 
 
+@needs_helix
+def test_the_simulator_service_must_answer_and_one_gone_fails_the_mutation(tmp_path, monkeypatch, mutator):
+    """No mutation would have its simulator without the service: `setup` refuses to start without ASPIRE_SIM_URL, or
+    with a service that does not answer, before the bootstrap's validation runs. Workspaces the service cannot make in
+    a later step (the service gone) fail that mutation, HELIX's failed mutation: the generation is spent and no
+    session runs, where the step raised before."""
+    reaas = {"id": "reaas-robosuite-cube_lifting", "suite": "cube_lifting", "task_id": 0, "group": "cube_lifting",
+             "debug_seeds": "101-103", "unseen_seeds": "", "split": "reaas", "role": "reaas"}
+    root = F.fake_aspire(tmp_path)
+    svc = F._Service(tmp_path, root, rows=(reaas,))
+    world = World(tmp_path / "w")
+    (tmp_path / "w" / "reaas.jsonl").write_text(json.dumps(reaas) + "\n")
+    world.params["reaas"] = {"engine": str(ENGINE / "agent" / "task.py"), "rows": "reaas.jsonl",
+                             "root": str(svc.sessions), "aspire_root": str(root)}
+    evolver = E.RHOEvolver()
+    try:
+        monkeypatch.delenv("ASPIRE_SIM_URL", raising=False)
+        with pytest.raises(ValueError, match="needs ASPIRE_SIM_URL"):
+            evolver.setup(world.ctx(0))
+        with socket.socket() as free:                                       # a port nothing serves
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        monkeypatch.setenv("ASPIRE_SIM_URL", f"http://127.0.0.1:{port}")
+        with pytest.raises(ValueError, match="does not answer"):
+            evolver.setup(world.ctx(0))
+        monkeypatch.setenv("ASPIRE_SIM_URL", svc.url)
+        evolver.setup(world.ctx(0))
+        planned = world.bootstrap(evolver).next_tasks
+    finally:
+        svc.close()
+        svc.server.server_close()                                            # the service gone: its port refuses
+    result = world.step_with(evolver, planned)
+    state = world.state()
+    assert result.status == "done" and not mutator.seen and state["generation"] == 1
+    assert state["steps"][-1]["outcome"].startswith(
+        "mutation failed: the simulator workspaces could not be made: URLError"), state["steps"][-1]["outcome"]
+
+
 # --- the Trainer runs it ----------------------------------------------------------------------------------------------
 
 JUDGE = ("def score(task, output):\n"
@@ -925,6 +996,7 @@ def test_the_rho_configs_read_its_rows_and_name_the_policy_the_judge_and_the_eng
             assert config.path(d["data"][key]).parent == (path.parent / "splits").resolve(), (path, key)
         ev = {**params, **d["evolver"]["params"]}
         assert d["data"]["step_size"] >= ev["minibatch_size"] and d["trainer"]["allow_early_stop"], path
+        assert d["data"]["shuffle"] is True, path        # after a failed step: two instances at random, not one task's
         E.RHOEvolver()._params(SimpleNamespace(params=ev))                    # the parameters it takes
         assert config.path(ev["reaas"]["engine"]) == (ENGINE / "agent" / "task.py").resolve(), path
         assert ev["reaas"]["rows"] == "splits/reaas.jsonl" and ev["reaas"]["root"] == "$ASPIRE_OUT/actor-logs", path
@@ -941,12 +1013,17 @@ def test_the_rho_configs_read_its_rows_and_name_the_policy_the_judge_and_the_eng
     assert loaded["run_warm.yaml"]["start_from"] == "$ASPIRE_OUT/rho-libero/checkout"
     assert loaded["run_warm.yaml"]["trainer"]["run_name"] != loaded["run.yaml"]["trainer"]["run_name"]
     folder = LIBERO / "rho"
-    # each evaluation the README runs keeps its own eval/<adapter>/ records, and only the test split's is the card's
+    # each evaluation the README runs keeps its own eval/<adapter>/ records, and only the test split's is the card's;
+    # no command the README or a config's header gives evaluates another split as `final`
     block = (folder / "README.md").read_text().split("```bash\n", 1)[1].split("```", 1)[0].replace("\\\n", " ")
     evals = [line for line in block.splitlines() if "./launch.sh eval" in line]
     labels = [line.split("--adapter ", 1)[1].split()[0].replace("/", "_") for line in evals]
     assert len(labels) == len(set(labels)) == 3, labels
     assert [("data.test=" in line) for line in evals if "--adapter final" in line] == [False], evals
+    for f in [folder / "README.md", *configs]:
+        text = " ".join(line.lstrip("#").strip() for line in f.read_text().splitlines())
+        for adapter in re.findall(r"eval data\.test=\S+ (?:\\ )?--adapter (\S+)", text):
+            assert adapter.rstrip(":;,)`") != "final", f
     shown = [folder / "task-info" / "README.md", folder / "objective.md", folder / "background.md",
              *(f for f in METHOD.rglob("*") if f.is_file() and f.suffix in (".py", ".yaml", ".md"))]
     for f in shown:

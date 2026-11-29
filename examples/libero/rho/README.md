@@ -25,12 +25,14 @@ An override goes before `--adapter`. Each evaluation writes `eval/<adapter>/` in
 and `--adapter final` alone also writes the card's Evaluation row: the in-distribution split goes by the final
 adapter's tag (`rho-libero-warm/final`, the same adapter), so that it neither replaces the test split's records in
 `eval/final/` nor puts its score on the card as the final adapter's. Evaluate the first lane
-(`ASPIRE_CONFIG=run.yaml ... eval`) only after the second has started: the second lane starts from the first lane's
-checkout, card included, which its mutator can read; the card names the first lane's best and seed validation means,
-and an evaluation of the first lane adds its test mean. `launch.sh` (`../utils/launch.sh`, then the engine's) writes the benchmark's tasks,
-runs `tasks.sh` (RHO's rows and splits, below), starts the simulator service and runs hermit; `ASPIRE_OUT` holds the
-runs (`$ASPIRE_OUT/rho-libero/`, the second lane's `rho-libero-warm/`), which `run_warm.yaml` reads
-(`start_from: $ASPIRE_OUT/rho-libero/checkout`).
+(`ASPIRE_CONFIG=run.yaml ... eval`) only after the second has finished: the second lane starts from the first lane's
+checkout, card included, which its mutator can read (the card names the first lane's best and seed validation means,
+and an evaluation of the first lane adds its test mean), and one launch runs at a time per checkout and `ASPIRE_OUT`
+([the benchmark's README](../README.md)): a second launch writes `tasks/` and `splits/` again under the running one.
+
+`launch.sh` (`../utils/launch.sh`, then the engine's) writes the benchmark's tasks, runs `tasks.sh` (RHO's rows and
+splits, below), starts the simulator service and runs hermit; `ASPIRE_OUT` holds the runs (`$ASPIRE_OUT/rho-libero/`,
+the second lane's `rho-libero-warm/`), which `run_warm.yaml` reads (`start_from: $ASPIRE_OUT/rho-libero/checkout`).
 
 ## The data splits
 
