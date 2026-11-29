@@ -397,7 +397,7 @@ FAKE_RATS = {
             ap.add_argument("--iterations", type=int, default=10)
             ap.add_argument("--libero-task", type=int)
             ap.add_argument("--max-retries", type=int, default=5)
-            for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory",
+            for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory", "--catalog",
                          "--proposer-include-eval-task-context"):
                 ap.add_argument(flag, action="store_true")
             return ap
@@ -820,6 +820,7 @@ def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_pa
     test = ["exec", "--config", A.EXEC_CONFIG, "--skills", str(library), "--suite", "libero_goal_task", "--task", "3"]
     for i, (args, extra, refused) in enumerate((
             (play, ["--proposer-include-eval"], "--proposer-include-eval-task-context to True"),
+            (play, ["--cat"], "--catalog to True"),
             (play, ["--output-d=/elsewhere"], "--output-dir to '/elsewhere'"),
             (play, ["--libero-sui=libero_object_swap"], "--libero-suite to 'libero_object_swap'"),
             (test, ["--iterations=9"], "--iterations to 9"),

@@ -71,8 +71,8 @@ RATs at four seams only:
    so its Verifier there counts any of the three votes.
 
 Before RATs runs, its own parser (`run_rats.py build_parser`) reads the arguments the runner gives it, and a row whose
-`rats_args` change what the row is (its scene, task, output, library, iterations or frozen flags; in play the test
-tasks' descriptions), in any spelling the parser takes, is refused.
+`rats_args` change what the row is (its scene, task, output, library, iterations or frozen flags; in play its
+novel-task mode and the test tasks' descriptions), in any spelling the parser takes, is refused.
 
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
 directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs
@@ -145,13 +145,14 @@ instruction and scene with the original task; a `_task` task changes the instruc
 Python task map names every suite's tasks, so play's process could import those names; RATs' proposer reads them
 only with the refused flag.
 
-What play and validation share: validation is the original LIBERO, the setting the paper's play is grounded in. In
-its default mode (novel tasks, RATs' `--catalog` off) play works in scenes it generates, from its catalog of LIBERO's
-objects and fixtures, and never rebinds to a LIBERO task, but it starts in its bootstrap task, `libero_spatial` task 0,
-and falls back to it when an iteration's scene cannot be created before any was (later, to the scene the last
-iteration left: seam 3), in the init state of the iteration's seed; so validation leaves that task out. The other
-validation tasks' objects and fixtures are the ones play's scenes are built from, and their init states 43-49 are
-distinct from the test's 0-9. Validation measures the library on the original tasks (retention and
+What play and validation share: validation is the original LIBERO, the setting the paper's play is grounded in.
+Play runs in RATs' default mode, novel tasks: a play row whose arguments turn on RATs' `--catalog` is refused, since in
+that mode play rebinds to the bootstrap suite's own tasks, `libero_spatial`'s, which are validation rows. It works in
+scenes it generates, from its catalog of LIBERO's objects and fixtures, and never rebinds to a LIBERO task, but it
+starts in its bootstrap task, `libero_spatial` task 0, and falls back to it when an iteration's scene cannot be
+created before any was (later, to the scene the last iteration left: seam 3), in the init state of the iteration's
+seed; so validation leaves that task out. Play's scenes use LIBERO's objects and fixtures, as the validation tasks
+do, and the validation init states 43-49 are distinct from the test's 0-9. Validation measures the library on the original tasks (retention and
 in-distribution skill), for the choice of a snapshot or a setting; it is not a held-out estimate of the test.
 
 ## Evaluation

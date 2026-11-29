@@ -75,10 +75,11 @@ ROLE_MODELS = ("RATS_LLM_MODEL", "RATS_CURATOR_MODEL", "RATS_DIAGNOSER_MODEL", "
 SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
 # run_rats.py flags no play row takes: the first puts the 60 LIBERO-PRO test tasks' descriptions into the task
 # proposer's prompt (RATs' optional task-aware play, off by default; the test suites' task names are in LIBERO-PRO's
-# Python task map, which play imports, so hiding their files does not hide them); the others name the scene or the
-# output, which the row's mode sets
-PLAY_REFUSED = ("--proposer-include-eval-task-context", "--libero-suite", "--libero-task", "--output-dir", "--resume",
-                "--skill-library")
+# Python task map, which play imports, so hiding their files does not hide them); --catalog plays the bootstrap
+# suite's own tasks (the validation rows) instead of novel ones; the others name the scene or the output, which the
+# row's mode sets. The runner checks every spelling with RATs' own parser.
+PLAY_REFUSED = ("--proposer-include-eval-task-context", "--catalog", "--libero-suite", "--libero-task", "--output-dir",
+                "--resume", "--skill-library")
 HANDED_BACK_MAX = 64 << 20             # bytes of state a play iteration may hand back
 RECORD_MAX = 32 << 20                  # bytes of one RATs record copied into the log
 PLAY_TIMEOUT_S = 6 * 3600            # one play iteration: six attempts at most (run_rats.py --max-retries 5)
@@ -379,8 +380,8 @@ class RatsActor(Agent):
         rats_args = [str(a) for a in (p.get("rats_args") or [])]
         refused = [a for a in rats_args if a.split("=", 1)[0] in PLAY_REFUSED]
         if mode == "play" and refused:
-            raise ValueError(f"agent.params.rats_args: {refused[0]} is not for a play row (the test tasks stay out of "
-                             "play; the row sets its scene and its output)")
+            raise ValueError(f"agent.params.rats_args: {refused[0]} is not for a play row (the test tasks and the "
+                             "validation rows stay out of play; the row sets its scene and its output)")
         extra = [f"--rats-arg={a}" for a in rats_args]
         if mode == "play":
             if adapter is not None:
