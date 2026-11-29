@@ -397,6 +397,7 @@ FAKE_RATS = {
             ap.add_argument("--iterations", type=int, default=10)
             ap.add_argument("--libero-task", type=int)
             ap.add_argument("--max-retries", type=int, default=5)
+            ap.add_argument("--timeout", type=int)
             for flag in ("--explore", "--fixed-task", "--no-skill-reuse", "--no-failure-memory", "--catalog",
                          "--proposer-include-eval-task-context"):
                 ap.add_argument(flag, action="store_true")
@@ -414,6 +415,7 @@ FAKE_RATS = {
                                                 "  - {port: 8114}\n",
     "env_configs/libero/rats_libero_pro_nonpriv.yaml": "env: {}\napi_servers:\n  - {port: 8116}\n  - {port: 5556}\n"
                                                        "  - {port: 8114}\n",
+    "rats/config/default.yaml": "execution_timeout_seconds: 180\n",   # RATs' policy execution timeout
     ".env": "OPENAI_API_KEY=sk-in-rats-checkout\n",                 # provider keys RATs loads when present
     ".openrouterkey": "sk-or-in-rats-checkout\n",
     "rats/third_party/LIBERO-PRO/libero_ood/ood_task.yaml": "libero_goal_task: open the bottom drawer\n",
@@ -821,6 +823,7 @@ def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_pa
     for i, (args, extra, refused) in enumerate((
             (play, ["--proposer-include-eval"], "--proposer-include-eval-task-context to True"),
             (play, ["--cat"], "--catalog to True"),
+            ([*test, "--timeout-scale", "11"], ["--timeout=600"], "--timeout to 600"),
             (play, ["--output-d=/elsewhere"], "--output-dir to '/elsewhere'"),
             (play, ["--libero-sui=libero_object_swap"], "--libero-suite to 'libero_object_swap'"),
             (test, ["--iterations=9"], "--iterations to 9"),
@@ -836,6 +839,13 @@ def test_the_runner_refuses_rats_args_that_change_the_row_in_any_spelling(tmp_pa
     out = tmp_path / "fine"
     run = runner(root, out, [*test, "--rats-arg=--max-retries=3"], chat.url)     # a flag that leaves the row alone
     assert run.returncode == 0, run.stdout + run.stderr
+    assert "--timeout" not in json.loads((out / "fake_argv.json").read_text())   # RATs' own execution timeout
+    # a scaled execution timeout (the actor's render: cpu): RATs' configured one times the scale
+    out = tmp_path / "scaled"
+    run = runner(root, out, [*test, "--timeout-scale", "11"], chat.url)
+    assert run.returncode == 0, run.stdout + run.stderr
+    argv = json.loads((out / "fake_argv.json").read_text())
+    assert argv[argv.index("--timeout") + 1] == "1980"
 
 
 # ---------- the actor's rows, read on the host ----------
@@ -1253,6 +1263,12 @@ def test_a_cpu_rendered_row_binds_no_gpu_and_renders_on_mesas_software_device(tm
     out = A.RatsActor(params, tmp_path).run(row, None)
     assert out.output["ran"] == 1 and not out.output["error"] and out.extra["rats"]["gpu"] is None
     assert all(g == [] for g in bound)
+    # Mesa renders a step about 11x slower: RATs' execution timeout scaled by that, the row's guard doubled
+    rats = out.extra["rats"]
+    assert (rats["render"], rats["execution_timeout_scale"], rats["timeout_s"]) == ("cpu", 11, 2 * A.TRIAL_TIMEOUT_S)
+    [argv] = (tmp_path / "scratch").glob("test-*/rats/fake_argv.json")
+    argv = json.loads(argv.read_text())
+    assert argv[argv.index("--timeout") + 1] == str(180 * A.CPU_TIMEOUT_SCALE)
     [probe] = (tmp_path / "scratch").glob("test-*/rats/probe-1.json")
     env = json.loads(probe.read_text())["env"]
     assert env["MUJOCO_EGL_DEVICE_ID"].isdigit() and env["CUDA_VISIBLE_DEVICES"] == ""

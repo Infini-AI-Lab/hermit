@@ -214,11 +214,17 @@ with the row's, and a row is refused whose flags change what it is or, in play, 
 (more variables for RATs' process; a
 secret-looking name is refused), `render` (`gpu`, the default: NVIDIA's EGL on the row's GPU, as RATs runs; `cpu`:
 Mesa's llvmpipe through EGL and no GPU, for a host whose GPUs run other processes' CUDA work, which on Hopper GPUs
-silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, default 2), `mesa_egl_vendor`
-(Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches; default those of the
+silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, default 2),
+`execution_timeout_scale` (RATs' policy execution timeout, 180 s in `rats/config/default.yaml`, times this factor,
+passed as `run_rats.py --timeout`: RATs' policy self-check, its execution and its sub-agent workers run under it;
+default 1 with `render: gpu` and 11 with `render: cpu`, as Mesa renders a LIBERO step about 11 times slower on the
+examples' host; a row whose `rats_args` set another `--timeout` is then refused), `mesa_egl_vendor` (Mesa's glvnd
+vendor file), `service_ports` (the vision services' ports the sandbox reaches; default those of the
 row's RATs config's `api_servers`), `robot_descriptions` (the cache of the robot descriptions RATs' IK loads: the
 sandbox has no network to fetch them), `scratch` (RATs' output directories: videos, generated BDDL, attempt
-artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s` (the provider's call behind each request, default 200 s:
+artifacts), `timeout_s` (a row's whole limit; a play row's default is 6 h), `trial_timeout_s` (an exec row's limit per
+trial, default 2 h; both defaults double with `render: cpu`), `call_timeout_s` (the provider's call behind each
+request, default 200 s:
 RATs gives a request up after 200 s, and the endpoint gives the call up with it; a call given up leaves no usage in
 the row's meter, though the provider may bill it), `max_retries`.
 
@@ -241,7 +247,8 @@ the row's meter, though the provider may bill it), `max_retries`.
 | Success at test | `docs/evaluation.md`: `RATS_VERIFIER_STRICT_BENCHMARK=1`, only the native `task_completed`; at the pinned commit no code reads it, and the Verifier counts the native, the structured custom and the VLM votes alike | the native vote alone (seam 4): a trial the VLM alone judges solved goes on to its next attempt | RATs' documented protocol; LIBERO's own success |
 | Evaluation | RATs Exec (batch driver) and plug-in into CaP-Agent0 | RATs Exec, one row per batch-driver job | the plug-in mode runs a second code base (`capx-baseline/`); not ported |
 | Test trials | 10 per task in the paper (600); 5 in `docs/evaluation.md` | 10 (`test.yaml`); 5 with `--test-states 0-4`; all 50 in `test_full.yaml` | the paper's Table 1 |
-| Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe) | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run |
+| Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe), and RATs' execution timeout is scaled by 11 (`execution_timeout_scale`): Mesa takes 0.18 s per LIBERO step of RATs' play env against NVIDIA's 0.016 s on the H200 host, so a program has the simulation steps it has on a GPU | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run |
+| Budgets | six attempts per iteration or trial; a policy execution timeout of 180 s (`rats/config/default.yaml`); no wall-clock cap on a job | the same attempts and execution timeout (scaled with `render: cpu`); a guard of 6 h per play row and 2 h per exec trial, doubled with `render: cpu` | a hung row ends; acceptable |
 | Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; GraspGen's object-array requests refused | concurrent rows share them; the services run outside the sandbox; acceptable |
 | Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started, and no row reaches its port; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
 | The library at test | one file shared by the batch driver's concurrent jobs; RATs writes usage counts into it | a read-only copy per row; RATs' write fails as a non-fatal save | every row reads the trained library; a decision |
