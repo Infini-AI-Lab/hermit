@@ -10,11 +10,13 @@ both sides of a training step, as it does in RAX between sessions:
   evidence checks, the same replies, and later commits of the same session see what it merged;
 - after it (`collect`): `export` writes what the session merged (a git bundle of the repository's main past its first
   commit) into the run's log, without running git in a repository the agent could write, and none of it when it holds
-  the value of a key the session was given (`holds_key`: Hermit's redaction cannot reach a compressed object);
+  the value of a key the session was given (`holds_key`: Hermit's redaction cannot reach a compressed object); a
+  session repository whose objects hold one loses its .git (`scrub`), since the run's directory is kept;
 - the Evolver (`merge.py`, in the evolver sandbox): `build` makes the same repository of the step's adapter, and RAX's
-  `merge` takes in each session's bundle on a branch of its own, checking every changed skill again, and a merge whose
-  tree is no library this port can keep as an adapter (`library_files`) is undone; the merged tree is the next adapter
-  (`write_tree`).
+  `merge` takes in each session's bundle on a branch of its own, checking every changed skill again; a merge whose
+  tree the template's check refuses (`problems`: RAX's checks over every skill, which a merge runs only over the
+  skills a branch changed, as git names them: a renamed skill's old path is not among them) is undone; the merged tree
+  is the next adapter (`write_tree`).
 
 Every repository starts from one commit of the adapter's library files with a fixed author, date and file mode, so a
 session and the Evolver that start from the same adapter start from the same commit: RAX's merge base. Only the
@@ -205,19 +207,24 @@ def export(repository: Path, base: str, out: Path) -> dict:
     return record
 
 
-def holds_key(repository: Path, base: str, head: str) -> str | None:
+def holds_key(repository: Path, base: str | None = None, head: str | None = None) -> str | None:
     """The name of a key-like variable of this process (hermit.redact.key_values: the keys the session was given)
     whose value is in one of the objects from `base` to `head` (their commits, trees and files, read one by one), or
-    None. Hermit scrubs key values out of the files a run keeps; a git object is compressed, out of its reach."""
+    in any object of the repository when no range is given, or None. Hermit scrubs key values out of the files a run
+    keeps; a git object is compressed, out of its reach."""
     from hermit.redact import key_values
     values = key_values()
     if not values:
         return None
-    ids = git("rev-list", "--objects", "--no-object-names", head, f"^{base}", cwd=repository)
+    if head is None:
+        command, ids = ["git", "cat-file", "--batch-all-objects", "--batch"], ""
+    else:
+        command = ["git", "cat-file", "--batch"]
+        ids = git("rev-list", "--objects", "--no-object-names", head, f"^{base}", cwd=repository)
     with tempfile.TemporaryFile() as given:
         given.write(ids.encode())
         given.seek(0)
-        reader = subprocess.Popen(["git", "cat-file", "--batch"], cwd=repository, stdin=given,
+        reader = subprocess.Popen(command, cwd=repository, stdin=given,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   env={**os.environ, **rax.GIT_ENV})
         read_all = False
@@ -242,6 +249,31 @@ def holds_key(repository: Path, base: str, head: str) -> str | None:
     return None
 
 
+def scrub(repository: Path) -> str | None:
+    """A session's git repository (its library repository, its clone), kept with the run's directory: when one of its
+    objects holds the value of a key the session was given (`holds_key`), or they cannot be read to tell, its .git is
+    removed, since Hermit's redaction scrubs the files a run keeps, not git's compressed objects. The objects are read
+    from a copy without links (RAX's _copy_objects), as `export` reads them: no git runs in the agent's repository.
+    Returns what was found (the variable's name, or why the objects could not be read), or None."""
+    git_dir = Path(repository) / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="rax-scan-") as scratch:
+            bare = Path(scratch) / "objects.git"
+            bare.mkdir()
+            rax._copy_objects(git_dir / "objects", bare / "objects")
+            (bare / "refs").mkdir()
+            (bare / "HEAD").write_text("ref: refs/heads/main\n")
+            (bare / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = true\n")
+            held = holds_key(bare)
+    except (rax.LibraryError, OSError, subprocess.SubprocessError) as exc:
+        held = f"unreadable ({type(exc).__name__})"
+    if held:
+        shutil.rmtree(git_dir, ignore_errors=True)
+    return held
+
+
 def take_in(repository: Path, bundle: Path, record: dict, name: str, message: str) -> dict:
     """The Evolver's side: a session's bundle, fetched as data into a fresh clone of the Evolver's repository on branch
     session/<name>, merged by RAX's merge (every changed skill checked again). Returns RAX's reply."""
@@ -257,19 +289,36 @@ def take_in(repository: Path, bundle: Path, record: dict, name: str, message: st
             return {"merged": False, "reason": f"the bundle's main is {fetched}, not the recorded {record.get('head')}"}
         reply = merge(repository, name, workspace, message)
         if reply.get("merged"):
-            # RAX's merge checks the skills a branch changed; the adapter is the whole tree (library_files): a merge
-            # that leaves no library (INDEX.md gone, a link) is undone, and the step goes on without it
+            # RAX's merge checks the skills a branch changed, as git names them (a renamed skill's old path is not
+            # among them); the adapter must pass the template's check over every skill: a merge it refuses (INDEX.md
+            # gone, a link, a skill another uses renamed) is undone, and the step goes on without it
             try:
-                main_tree(repository, Path(scratch) / "merged")
+                tree = Path(scratch) / "merged"
+                main_tree(repository, tree)
+                found = problems(tree)
             except (rax.LibraryError, subprocess.SubprocessError, OSError) as exc:
+                found = [f"{type(exc).__name__}: {exc}"]
+            if found:
                 git("reset", "-q", "--hard", str(reply["previous_main"]), cwd=repository)
-                return {"merged": False, "head": reply.get("head"),
-                        "reason": f"RAX's merge took it in, but the merged library is no adapter: {exc}"[:500]}
+                return {"merged": False, "head": reply.get("head"), "problems": found[:20],
+                        "reason": f"RAX's merge took it in, but the merged library fails the template's check: "
+                                  f"{found[0]}"[:500]}
         return reply
 
 
+def problems(tree: Path) -> list[str]:
+    """The library's problems as the template's check finds them (.hermit/check.py): its files (`library_files`: the
+    root files, no link) and RAX's `validate_tree` over every skill (RAX's merge checks a branch's changed ones)."""
+    try:
+        files = library_files(tree)
+    except rax.LibraryError as exc:
+        return [str(exc)]
+    found, _ = rax.validate_tree(Path(tree), [f for f in files if f != "README.md"])
+    return found
+
+
 def main_tree(repository: Path, into: Path) -> list[str]:
-    """The repository's main written out into `into` (a new directory); returns its library files (library_files,
+    """The repository's main written out into `into` (a new directory); returns its library files (`library_files`,
     which refuses a tree that is no library)."""
     into = Path(into)
     into.mkdir()

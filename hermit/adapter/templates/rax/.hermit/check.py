@@ -8,23 +8,12 @@ from pathlib import Path
 
 def check(adapter_path: str) -> list[dict]:
     from hermit.agent.evolver.methods.rax import library
-    from hermit.agent.evolver.methods.rax.upstream import skill_library as rax
 
     adapter = Path(adapter_path).resolve()
     if not (adapter / "INDEX.md").is_file() or not (adapter / "README.md").is_file():
         # Never pass an adapter this check cannot see (under bubblewrap, /tmp is an empty tmpfs). skills/ may be
         # absent: an empty library (the template has none; the library's first commit adds RAX's skills/.gitkeep).
-        return [{"path": "INDEX.md", "problem": f"no rax adapter at {adapter} (INDEX.md or README.md missing or not "
-                                                f"visible)"}]
-    try:
-        files = library.library_files(adapter)
-    except rax.LibraryError as exc:
-        return [{"path": "skills", "problem": str(exc)}]
-    problems, _ = rax.validate_tree(adapter, [f for f in files if f != "README.md"])
-    return [{"path": _path(p), "problem": p} for p in problems]
-
-
-def _path(problem: str) -> str:
-    """The library path a RAX problem names (`skills/<slug>: ...` or INDEX.md), for the Trainer's repair."""
-    head = problem.split(":", 1)[0]
-    return head if head.startswith("skills/") else "INDEX.md" if "INDEX.md" in problem else "skills"
+        return [{"path": "", "problem": f"no rax adapter at {adapter} (INDEX.md or README.md missing or not visible)"}]
+    # A problem is a skill's or the library's, not one file's: the path is "", and the Trainer's repair goes back to
+    # the parent's library (hermit/spec.py `repair`, which restores named files only)
+    return [{"path": "", "problem": p} for p in library.problems(adapter)]

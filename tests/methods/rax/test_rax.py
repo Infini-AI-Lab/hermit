@@ -179,22 +179,29 @@ def test_the_template_root_passes_its_own_check_and_is_raxs_empty_library(tmp_pa
 
 def test_the_check_runs_raxs_checks_on_every_skill_and_refuses_links(tmp_path):
     """A valid skill passes; a verified skill short of its runs, a skill without its index row and a link are
-    refused, each naming the path the Trainer repairs."""
+    refused. A problem is a skill's or the library's, not one file's (path ""), so the Trainer's repair, which
+    restores named files only, goes back to the parent's library, and never trips over a skill's directory."""
+    from hermit.spec import repair
     adapter = seed(tmp_path)
     add_skill(adapter, "grasp-bowl")
     add_skill(adapter, "place-plate", status="verified", runs=2)
     assert spec(adapter) == {"passed": True, "issues": []}
+    parent = tmp_path / "parent"
+    shutil.copytree(adapter, parent)
     add_skill(adapter, "open-drawer", status="verified", runs=1)
     add_skill(adapter, "close-drawer", index=False)
     issues = spec(adapter)["issues"]
-    assert any(i["path"] == "skills/open-drawer" and "verified needs at least 2" in i["problem"] for i in issues)
-    assert any(i["path"] == "INDEX.md" and "skills/close-drawer/SKILL.md" in i["problem"] for i in issues)
-    shutil.rmtree(adapter / "skills" / "open-drawer")
-    shutil.rmtree(adapter / "skills" / "close-drawer")
+    assert {i["path"] for i in issues} == {""}
+    assert any("skills/open-drawer" in i["problem"] and "verified needs at least 2" in i["problem"] for i in issues)
+    assert any("INDEX.md needs a row linking skills/close-drawer/SKILL.md" in i["problem"] for i in issues)
+    final, repaired = repair(adapter, TEMPLATE, parent)
+    assert final.passed and repaired and L.library_files(adapter) == L.library_files(parent)
     (adapter / "skills" / "grasp-bowl" / "code" / "alias.py").symlink_to("run.py")
     assert not spec(adapter)["passed"]
     with pytest.raises(rax.LibraryError, match="links are not allowed"):
         L.library_files(adapter)
+    final, _ = repair(adapter, TEMPLATE, parent)
+    assert final.passed and not (adapter / "skills" / "grasp-bowl" / "code" / "alias.py").is_symlink()
 
 
 # ---------- the library on both sides of a step ----------
@@ -864,9 +871,38 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
     facts = A.collect({"id": TASK}, work, log, {})
     assert facts["library"]["bundle"] is None and "cannot be exported" in facts["library"]["error"]
     assert json.loads((log / L.RECORD).read_text())["error"] == facts["library"]["error"]   # the Evolver's reason
-    (work.parent / "rax" / "session.json").write_text("{not json")
+    for broken_record in ("{not json", "[]", '"a string"'):
+        (work.parent / "rax" / "session.json").write_text(broken_record)
+        facts = A.collect({"id": TASK}, work, log, {})
+        assert "record cannot be read" in facts["library"]["error"] and facts["notes"]["files"] == 1
+
+
+def test_collect_removes_the_git_of_a_session_repository_that_holds_a_key(tmp_path, monkeypatch):
+    """The run's directory is kept, and Hermit's redaction scrubs its files, not git's compressed objects: a key's value
+    the session committed (here into its clone, then deleted) costs the clone its .git, wherever the record points; a
+    repository that holds no key keeps its own."""
+    secret = "sk-test-" + "7" * 24
+    monkeypatch.setenv("RAX_TEST_API_KEY", secret)
+    adapter = seed(tmp_path)
+    repository, work, base = session(tmp_path, adapter, "s1")
+    _session_record(work, {"name": "s1", "repository": str(tmp_path / "elsewhere"), "base": base})
+    clone = work / rax.LIBRARY_DIR
+    (clone / "notes.txt").write_text(secret)
+    commit(clone, "a key")
+    (clone / "notes.txt").unlink()
+    commit(clone, "the key removed")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        monkeypatch.setenv("RAX_SERVICE_URL", f"http://127.0.0.1:{s.getsockname()[1]}")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
+    log = tmp_path / "log"
+    log.mkdir()
     facts = A.collect({"id": TASK}, work, log, {})
-    assert "record cannot be read" in facts["library"]["error"] and facts["notes"]["files"] == 1
+    assert facts["library"]["removed_git"] == {"clone": "RAX_TEST_API_KEY"} and secret not in json.dumps(facts)
+    assert not (clone / ".git").exists() and (clone / "INDEX.md").is_file()       # the files stay (Hermit scrubs them)
+    assert (repository / ".git").is_dir()                                          # it holds no key
+    assert L.scrub(repository) is None and (repository / ".git").is_dir()
 
 
 # ---------- the Evolver ----------
@@ -989,6 +1025,41 @@ def test_the_evolver_undoes_a_merge_that_leaves_no_library_and_goes_on_with_the_
     first = L.build(seed(tmp_path, "original"), built)
     reply = M.take_in(step, built, first, ids[2], {"trajectory": f"trajectories/{_safe(ids[2])}"})
     assert reply["merged"] is False and reply["reason"].startswith("TimeoutExpired")
+
+
+def test_the_evolver_undoes_a_merge_the_template_check_refuses_though_raxs_merge_saw_no_problem(tmp_path):
+    """RAX's merge checks the skills a branch changed, as `git diff --name-only` names them: a renamed skill's old path
+    is not among them. A session that renames a skill another one uses, or moves a skill's only image into another,
+    is merged in its own repository and accepted by RAX's merge again in the Evolver; the merged library fails the
+    template's check (RAX's checks over every skill), so the Evolver undoes the merge and says why."""
+    adapter = seed(tmp_path)
+    add_skill(adapter, "base-skill")
+    add_skill(adapter, "user-skill")
+    used = adapter / "skills" / "user-skill" / "SKILL.md"
+    used.write_text(used.read_text().replace("entry: code/run.py\n", "entry: code/run.py\nuses: [base-skill]\n"))
+    assert spec(adapter)["passed"]
+    for n, change in enumerate(("rename", "image")):
+        repository, work, base = session(tmp_path, adapter, f"s{n}", run=f"run{n}")
+        clone = work / rax.LIBRARY_DIR
+        if change == "rename":
+            L.git("mv", "skills/base-skill", "skills/better-skill", cwd=clone)
+            for name in ("INDEX.md", "skills/better-skill/SKILL.md"):
+                (clone / name).write_text((clone / name).read_text().replace("base-skill", "better-skill"))
+        else:
+            L.git("mv", "skills/base-skill/evidence/images/start.png",
+                  "skills/user-skill/evidence/images/from-base.png", cwd=clone)
+        commit(clone, change)
+        merged = L.merge(repository, f"s{n}", work, change)
+        assert merged["merged"], merged                                         # RAX's merge, in the session
+        record = L.export(repository, base, tmp_path / f"log{n}")
+        evolver = tmp_path / f"evolver{n}" / L.ROBOT
+        assert L.build(adapter, evolver) == base
+        taken = L.take_in(evolver, tmp_path / f"log{n}" / L.BUNDLE, record, f"s{n}", "m")
+        assert taken["merged"] is False and "fails the template's check" in taken["reason"], taken
+        assert any(("uses 'base-skill'" if change == "rename" else "needs at least one image") in p
+                   for p in taken["problems"]), taken["problems"]
+        assert L.git("rev-parse", "main", cwd=evolver).strip() == base            # undone
+    assert spec(adapter)["passed"]
 
 
 def test_the_evolver_reads_no_log_outside_the_step(tmp_path, monkeypatch):
