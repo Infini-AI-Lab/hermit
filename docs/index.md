@@ -77,6 +77,7 @@ methods/continual_harness
 methods/reharness
 methods/aspire
 methods/rats
+methods/rax
 methods/meta_harness_adapter
 methods/ace
 methods/ahe_adapter

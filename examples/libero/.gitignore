@@ -5,3 +5,6 @@ aspire/splits/
 # RATs' tasks and splits when rats/rows.py writes them here by hand (rats/launch.sh writes them under runs/rows/)
 rats/tasks/
 rats/splits/
+# RAX's tasks and splits, written by rax/launch.sh (rax/rows.py)
+rax/tasks/
+rax/splits/

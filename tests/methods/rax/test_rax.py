@@ -1,0 +1,1099 @@
+"""RAX: the rax template (RAX's skill library and its check), RAX's library code on both sides of a step (library.py:
+the session's repository, its export, the Evolver's take-in), the merge tool a session is given (library_server.py),
+RAX's relaunch policy as a Stop hook (stop_hook.py), RAX's session as task functions (actor.py) run by the
+framework's Claude Code agent, the Evolver and its merge program (evolver.py, merge.py), and the LIBERO example: its
+rows and splits, its host service, its judge and its configs.
+
+Stand-ins: a scripted `claude` on PATH that acts as the agent (it commits a skill in its clone and calls
+skill_library_merge through the server the session's MCP configuration names), a RAX checkout of the files the task
+functions read (its START_PROMPT.md, verbatim), the example's service with RAX's parts replaced (no operator script,
+no workspace maker, no frontend, no simulator), a robot socket that answers `status`. No model, no network, no GPU."""
+import base64
+import dataclasses
+import hashlib
+from http.server import ThreadingHTTPServer
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import py_compile
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from hermit.agent.evolver.methods.rax import actor as A
+from hermit.agent.evolver.methods.rax import library as L
+from hermit.agent.evolver.methods.rax import library_server as S
+from hermit.agent.evolver.methods.rax import merge as M
+from hermit.agent.evolver.methods.rax import stop_hook as H
+from hermit.agent.evolver.methods.rax.upstream import skill_library as rax
+from hermit.isolate import _safe
+from hermit.spec import check_spec
+
+ROOT = Path(__file__).resolve().parents[3]
+TEMPLATE = ROOT / "hermit" / "adapter" / "templates" / "rax"
+METHOD = ROOT / "hermit" / "agent" / "evolver" / "methods" / "rax"
+EXAMPLE = ROOT / "examples" / "libero" / "rax"
+# RAX's auto_research_agent/START_PROMPT.md at libero-pro/native 1767412, and the prompt its launcher gives in code mode
+START_PROMPT = ("Read AGENTS.md, then MCP_SESSION.md and TASK.md, and call `status`. Follow the AGENTS.md\n"
+                "workflow{% if agent_formal %}: solve the task by hand, automate it, and practise with your\n"
+                "controller in every episode; when no episode remains, follow `status.next_step` and end\n"
+                "your turn{% endif %}.\n")
+CODE_MODE = "Read AGENTS.md, then MCP_SESSION.md and TASK.md, and call `status`. Follow the AGENTS.md\nworkflow."
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)            # an image as RAX's check reads one: its suffix and its size
+TASK = "train-libero_spatial_0"
+
+
+@pytest.fixture
+def tmp_path():
+    """A directory outside /tmp: the template check runs under bubblewrap with an empty tmpfs at /tmp, and a Unix
+    socket's path must be short."""
+    base = Path.home() / ".cache" / "hermit-tests"
+    base.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(dir=base, prefix="rax-")).resolve()
+    yield path
+    if not os.environ.get("KEEP_TEST_DIRS"):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _load(name: str, path: Path):
+    spec_ = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    return module
+
+
+def seed(tmp: Path, name: str = "adapter") -> Path:
+    adapter = tmp / name
+    shutil.copytree(TEMPLATE, adapter, ignore=shutil.ignore_patterns("__pycache__"))
+    return adapter
+
+
+def spec(path) -> dict:
+    r = check_spec(Path(path), TEMPLATE, deploy=False)
+    return {"passed": r.passed, "issues": [{"path": i.path, "problem": i.problem} for i in r.issues]}
+
+
+def skill_files(slug: str, *, status: str = "draft", runs: int = 0, drop: str | None = None) -> dict[str, bytes]:
+    """A skill in RAX's format (services/skill_library.py validate_skill), relative to the library: its SKILL.md
+    (without the section `drop`), entry, image and runs."""
+    sections = [s for s in rax.SECTIONS if s != drop]
+    body = "\n\n".join(f"## {s}\n\n" + ("### Perception checkpoints\n\nNone" if s == "Checks" else f"{s} of {slug}.")
+                       for s in sections)
+    text = (f"---\nname: {slug}\ndescription: Picks up a bowl by its rim.\nstatus: {status}\nrobot: {L.ROBOT}\n"
+            f"entry: code/run.py\n---\n\n# {slug}\n\n{body}\n")
+    run = {"session": "s1", "date": "2026-11-28", "commit": "0" * 40, "outcome": "success", "unattended": True,
+           "conditions": "official layout", "checks": [], "images": ["evidence/images/start.png"]}
+    return {f"skills/{slug}/SKILL.md": text.encode(),
+            f"skills/{slug}/code/run.py": b"def main(ctx, bowl='akita black bowl'):\n"
+                                          b"    return {'ok': True, 'measured': {}, 'why': ''}\n",
+            f"skills/{slug}/evidence/images/start.png": PNG,
+            f"skills/{slug}/evidence/runs.jsonl": "".join(json.dumps(run) + "\n" for _ in range(runs)).encode()}
+
+
+def add_skill(tree: Path, slug: str, *, index: bool = True, **kw) -> None:
+    for name, data in skill_files(slug, **kw).items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_bytes(data)
+    if index:
+        with open(tree / "INDEX.md", "a") as f:
+            f.write(f"| [{slug}](skills/{slug}/SKILL.md) | {kw.get('status', 'draft')} | Picks up a bowl. | "
+                    f"A bowl on the table. |\n")
+
+
+def commit(clone: Path, message: str) -> None:
+    L.git("add", "-A", cwd=clone)
+    L.git("commit", "-q", "-m", message, cwd=clone)
+
+
+def session(tmp: Path, adapter: Path, name: str, *, run: str = "run") -> tuple[Path, Path, str]:
+    """A session's library as `prepare` makes it: (its repository, its workspace with the clone, the base commit)."""
+    repository = tmp / run / "rax" / "library" / L.ROBOT
+    base = L.build(adapter, repository)
+    work = tmp / run / "work"
+    work.mkdir(parents=True)
+    L.checkout(repository, name, work)
+    return repository, work, base
+
+
+# ---------- the vendored code and the template ----------
+
+def test_the_vendored_files_are_raxs_own_at_the_pinned_commits():
+    """RAX's library module and its continual-learning skill are RAX's (real/rainbow 36c926c) byte for byte, with
+    RAX's license and notice; the method page and the launcher name the commits."""
+    vendored = {"skill_library.py": "4a91f721cdcc32e1a0b1631733b3e0606d1d0e72796d5eb80da2a80f29ec7475",
+                "continual-learning.SKILL.md": "86151e017553648912b806ad95be62cf1a58532a7160a025f4b94ced3dc0588d"}
+    for name, digest in vendored.items():
+        assert hashlib.sha256((METHOD / "upstream" / name).read_bytes()).hexdigest() == digest, name
+    assert "Apache License" in (METHOD / "upstream" / "LICENSE").read_text()
+    assert "RAX contributors" in (METHOD / "upstream" / "NOTICE").read_text()
+    page = (ROOT / "docs" / "methods" / "rax.md").read_text()
+    assert "36c926c" in page and "1767412" in page and "evolver.yaml" in page
+    assert "PINNED=1767412c5300b9358059ae6a39740c3c28d2b8b9" in (EXAMPLE / "launch.sh").read_text()
+
+
+def test_the_template_root_passes_its_own_check_and_is_raxs_empty_library(tmp_path):
+    """The template is the library RAX's ensure_library starts a robot with: the library's first commit holds RAX's
+    files for this robot byte for byte (README.md, INDEX.md and an empty skills/.gitkeep, which `build` adds: a
+    package keeps no dotfile, so the template has no skills/)."""
+    assert check_spec(TEMPLATE, TEMPLATE).passed
+    assert (TEMPLATE / "README.md").read_text() == L.readme()
+    assert not (TEMPLATE / "skills").exists()
+    ours = tmp_path / "ours" / L.ROBOT
+    L.build(TEMPLATE, ours)
+    theirs = rax.ensure_library(tmp_path / "theirs" / L.ROBOT, L.ROBOT)
+    assert L.git("ls-tree", "-r", "main", cwd=ours) == L.git("ls-tree", "-r", "main", cwd=theirs)
+
+
+def test_the_check_runs_raxs_checks_on_every_skill_and_refuses_links(tmp_path):
+    """A valid skill passes; a verified skill short of its runs, a skill without its index row and a link are
+    refused, each naming the path the Trainer repairs."""
+    adapter = seed(tmp_path)
+    add_skill(adapter, "grasp-bowl")
+    add_skill(adapter, "place-plate", status="verified", runs=2)
+    assert spec(adapter) == {"passed": True, "issues": []}
+    add_skill(adapter, "open-drawer", status="verified", runs=1)
+    add_skill(adapter, "close-drawer", index=False)
+    issues = spec(adapter)["issues"]
+    assert any(i["path"] == "skills/open-drawer" and "verified needs at least 2" in i["problem"] for i in issues)
+    assert any(i["path"] == "INDEX.md" and "skills/close-drawer/SKILL.md" in i["problem"] for i in issues)
+    shutil.rmtree(adapter / "skills" / "open-drawer")
+    shutil.rmtree(adapter / "skills" / "close-drawer")
+    (adapter / "skills" / "grasp-bowl" / "code" / "alias.py").symlink_to("run.py")
+    assert not spec(adapter)["passed"]
+    with pytest.raises(rax.LibraryError, match="links are not allowed"):
+        L.library_files(adapter)
+
+
+# ---------- the library on both sides of a step ----------
+
+def test_a_library_built_from_the_same_files_is_the_same_commit(tmp_path):
+    """Every session and the Evolver that start from one adapter start from one commit (RAX's merge base): a fixed
+    identity and date, every file 100644 whatever its mode in the adapter."""
+    adapter = seed(tmp_path)
+    add_skill(adapter, "grasp-bowl")
+    (adapter / "skills" / "grasp-bowl" / "code" / "run.py").chmod(0o755)
+    first = L.build(adapter, tmp_path / "a" / L.ROBOT)
+    assert L.build(adapter, tmp_path / "b" / L.ROBOT) == first
+    tree = L.git("ls-tree", "-r", "main", cwd=tmp_path / "a" / L.ROBOT).splitlines()
+    assert tree and all(line.startswith("100644 ") for line in tree)
+    assert {line.split("\t")[1] for line in tree} == {*L.library_files(adapter), L.KEEP}
+    (adapter / L.KEEP).write_text("")                     # an adapter a step wrote back holds main's .gitkeep
+    assert L.build(adapter, tmp_path / "k" / L.ROBOT) == first
+    with open(adapter / "INDEX.md", "a") as f:
+        f.write("\n")
+    assert L.build(adapter, tmp_path / "c" / L.ROBOT) != first
+    with pytest.raises(rax.LibraryError, match="made fresh"):
+        L.build(adapter, tmp_path / "a" / L.ROBOT)
+    with pytest.raises(ValueError, match="named after its robot"):
+        L.checkout(tmp_path / "x" / "other", "s", tmp_path)
+
+
+def test_a_sessions_merges_reach_the_next_adapter_through_its_bundle_and_raxs_merge(tmp_path):
+    """The session merges into its own repository with RAX's merge; `export` bundles its main past the base; the
+    Evolver's repository of the same adapter has the same base, takes the bundle in with RAX's merge, and writes the
+    merged tree back as the adapter, which passes the template's check."""
+    adapter = seed(tmp_path)
+    name = "train-libero_spatial_0-1a2b3c4d"
+    repository, work, base = session(tmp_path, adapter, name)
+    clone = work / rax.LIBRARY_DIR
+    assert L.git("rev-parse", "--abbrev-ref", "HEAD", cwd=clone).strip() == f"session/{name}"
+    add_skill(clone, "grasp-bowl")
+    commit(clone, "grasp-bowl, draft")
+    reply = L.merge(repository, name, work, "grasp-bowl: draft")
+    assert reply["merged"] and reply["skills"] == ["grasp-bowl"] and reply["previous_main"] == base
+    log = tmp_path / "log"
+    record = L.export(repository, base, log)
+    assert record == {"base": base, "head": reply["library_main"], "bundle": L.BUNDLE}
+    evolver = tmp_path / "evolver" / L.ROBOT
+    assert L.build(adapter, evolver) == base
+    taken = L.take_in(evolver, log / L.BUNDLE, record, name, "the merges of task t's session")
+    assert taken["merged"] and taken["skills"] == ["grasp-bowl"]
+    assert "skills/grasp-bowl/SKILL.md" in L.write_tree(evolver, adapter)
+    assert (adapter / "skills" / "grasp-bowl" / "evidence" / "images" / "start.png").read_bytes() == PNG
+    assert "(skills/grasp-bowl/SKILL.md)" in (adapter / "INDEX.md").read_text()
+    assert (adapter / "README.md").read_text() == L.readme()
+    assert spec(adapter)["passed"]
+    forged = {**record, "head": "f" * 40}                   # a record that does not name the bundle's main
+    again = tmp_path / "again" / L.ROBOT
+    assert L.build(seed(tmp_path, "original"), again) == base
+    assert "not the recorded" in L.take_in(again, log / L.BUNDLE, forged, name, "m")["reason"]
+
+
+def test_the_export_says_when_nothing_was_merged_and_refuses_a_main_off_the_base(tmp_path):
+    """Nothing merged: no bundle. A main that does not descend from the session's base, or no main at all, is an
+    error the Evolver reads, not a bundle."""
+    adapter = seed(tmp_path)
+    repository, _, base = session(tmp_path, adapter, "s1")
+    assert L.export(repository, base, tmp_path / "log") == {"base": base, "head": base, "bundle": None}
+    other = L.build(adapter, tmp_path / "other" / L.ROBOT)
+    (repository / "README.md").write_text("another library\n")
+    L.git("add", "-A", cwd=repository)
+    L.git("commit", "-q", "--amend", "-m", "rewritten", cwd=repository)     # main is no longer past the base
+    record = L.export(repository, base, tmp_path / "log2")
+    assert record["bundle"] is None and "does not descend" in record["error"] and other == base
+    shutil.rmtree(repository / ".git" / "refs" / "heads")
+    (repository / ".git" / "refs" / "heads").mkdir()
+    (repository / ".git" / "packed-refs").unlink(missing_ok=True)
+    assert "no main branch" in L.export(repository, base, tmp_path / "log3")["error"]
+
+
+def test_raxs_merge_answers_a_broken_skill_and_a_change_outside_the_library_with_its_problems(tmp_path):
+    """RAX's merge refuses what its format forbids and says what to do; nothing reaches main."""
+    adapter = seed(tmp_path)
+    repository, work, base = session(tmp_path, adapter, "s1")
+    clone = work / rax.LIBRARY_DIR
+    add_skill(clone, "grasp-bowl", drop="Procedure")
+    (clone / "README.md").write_text("mine\n")
+    commit(clone, "broken")
+    reply = L.merge(repository, "s1", work, "broken")
+    assert reply["merged"] is False and "skill_library_merge again" in reply["do"]
+    assert any('needs a "## Procedure" section' in p for p in reply["problems"])
+    assert any("may only change INDEX.md and skills/" in p for p in reply["problems"])
+    assert L.git("rev-parse", "main", cwd=repository).strip() == base
+
+
+# ---------- the session's merge tool ----------
+
+def _session_record(work: Path, record: dict) -> None:
+    (work.parent / "rax").mkdir(parents=True, exist_ok=True)
+    (work.parent / "rax" / "session.json").write_text(json.dumps(record))
+
+
+def test_the_merge_tool_is_raxs_skill_library_merge(tmp_path):
+    """The tool's name, schema and one-line refusal are RAX's frontend's; its call is RAX's merge into the session's
+    repository; an error is the agent's to read (isError), as RAX's frontend returns one."""
+    adapter = seed(tmp_path)
+    name = "train-libero_spatial_0-1a2b3c4d"
+    repository, work, base = session(tmp_path, adapter, name)
+    _session_record(work, {"name": name, "repository": str(repository), "base": base})
+    rpc = lambda method, params=None, ident=1: S.handle(work, {"jsonrpc": "2.0", "id": ident, "method": method,
+                                                               **({"params": params} if params is not None else {})})
+    assert rpc("initialize", {})["result"]["protocolVersion"] == "2025-06-18"
+    assert rpc("notifications/initialized") is None
+    tool = rpc("tools/list")["result"]["tools"][0]
+    assert tool["name"] == "skill_library_merge" and tool["inputSchema"]["required"] == ["message"]
+    assert tool["inputSchema"]["properties"]["message"]["maxLength"] == 500
+    assert tool["inputSchema"]["additionalProperties"] is False
+    for arguments in ({}, {"message": "  "}, {"message": "x", "force": True}):
+        result = rpc("tools/call", {"name": "skill_library_merge", "arguments": arguments})["result"]
+        assert result["isError"] and json.loads(result["content"][0]["text"])["error"]["message"] == \
+            "skill_library_merge takes message (one line)"
+    add_skill(work / rax.LIBRARY_DIR, "grasp-bowl")
+    commit(work / rax.LIBRARY_DIR, "grasp-bowl")
+    result = rpc("tools/call", {"name": "skill_library_merge", "arguments": {"message": "grasp-bowl: draft"}})["result"]
+    value = json.loads(result["content"][0]["text"])
+    assert "isError" not in result and value["merged"] and value["skills"] == ["grasp-bowl"]
+    assert L.git("rev-parse", "main", cwd=repository).strip() == value["library_main"]
+    assert rpc("tools/call", {"name": "libero_step", "arguments": {}})["error"]["code"] == -32000
+    assert rpc("resources/list")["error"]["code"] == -32000
+    _session_record(work, {"name": name})                  # a session without the adapter has no library
+    result = rpc("tools/call", {"name": "skill_library_merge", "arguments": {"message": "m"}})["result"]
+    assert result["isError"] and "no skill library" in result["content"][0]["text"]
+
+
+def test_the_merge_tool_serves_on_stdio_as_the_sessions_mcp_configuration_starts_it(tmp_path):
+    """The server entry `prepare` writes (the framework's Python, the module, the workspace, PYTHONPATH of this
+    package) starts and answers line by line, a parse error included."""
+    work = tmp_path / "run" / "work"
+    work.mkdir(parents=True)
+    _session_record(work, {"name": "s1"})
+    entry = A.servers(tmp_path / "rax", work, True)[A.LIBRARY_SERVER]
+    lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    stdin = "".join(json.dumps(x) + "\n" for x in lines) + "not json\n"
+    done = subprocess.run([entry["command"], *entry["args"]], input=stdin, capture_output=True, text=True, timeout=60,
+                          cwd=tmp_path, env={"PATH": os.environ["PATH"], **entry["env"]})
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    assert done.returncode == 0, done.stderr
+    assert [r.get("id") for r in replies] == [1, 2, None] and replies[2]["error"]["code"] == -32700
+    assert replies[1]["result"]["tools"][0]["name"] == "skill_library_merge"
+
+
+# ---------- the Stop hook ----------
+
+class Robot:
+    """The session's robot socket as RAX's frontend serves `status` on it (newline-delimited JSON-RPC)."""
+
+    def __init__(self, path: Path, status: dict):
+        self.status, self.path = status, path
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(path))
+        self.server.listen()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("r") as reader, conn.makefile("w") as writer:
+                for line in reader:
+                    request = json.loads(line)
+                    result = ({"content": [{"type": "text", "text": json.dumps(self.status)}]}
+                              if request["method"] == "tools/call" else {"protocolVersion": "2025-06-18"})
+                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n")
+                    writer.flush()
+
+    def close(self):
+        self.server.close()
+
+
+def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_path):
+    """While RAX's status names no next step, the turn's end is blocked with RAX's continue prompt, at most three
+    times (RAX's MAX_RELAUNCHES); once exploration is closed, or with no robot to ask, the turn ends."""
+    work = tmp_path / "run" / "work"
+    work.mkdir(parents=True)
+    (tmp_path / "run" / "rax").mkdir()
+    path = tmp_path / "r.sock"
+    robot = Robot(path, {"exploration_remaining": 4})
+
+    def hook():
+        done = subprocess.run([sys.executable, "-I", str(METHOD / "stop_hook.py")], input='{"hook_event_name":"Stop"}',
+                              capture_output=True, text=True, cwd=work, timeout=60,
+                              env={**os.environ, "RAX_MCP_SOCKET": str(path)})
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    try:
+        for n in (1, 2, 3):
+            assert hook() == {"decision": "block", "reason": H.CONTINUE_PROMPT}
+            assert (tmp_path / "run" / "rax" / "relaunches").read_text().strip() == str(n)
+        assert hook() is None
+        (tmp_path / "run" / "rax" / "relaunches").write_text("0\n")
+        robot.status = {"next_step": "Exploration is closed: end your turn."}
+        assert hook() is None
+    finally:
+        robot.close()
+    path.unlink()
+    assert hook() is None                                   # no robot: the turn ends
+    assert "Your previous turn ended while exploration is still open" in H.CONTINUE_PROMPT
+
+
+# ---------- the session's task functions ----------
+
+def test_the_prompt_is_raxs_start_prompt_in_code_mode(tmp_path, rax_root):
+    """Agent formal off: its block is left out, as RAX's renderer drops a false block; any other template construct is
+    refused rather than passed on."""
+    assert A.prompt({"id": TASK}, {"rax_root": str(rax_root)}) == CODE_MODE
+    path = tmp_path / "START_PROMPT.md"
+    path.write_text(START_PROMPT + "Your task is {{ task }}.\n")
+    with pytest.raises(ValueError, match="does not render"):
+        A.start_prompt(path)
+    with pytest.raises(ValueError, match="rax_root"):
+        A.rax_root({})
+
+
+def _tar(files: dict[str, bytes], *, link: str | None = None, mode: int = 0o644) -> str:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), (0o755 if name.endswith(".sh") else mode)
+            archive.addfile(info, io.BytesIO(data))
+        if link:
+            info = tarfile.TarInfo(link)
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            archive.addfile(info)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_the_subagent_tools_are_denied_only_when_the_sessions_cap_is_zero(tmp_path):
+    """RAX's agent_command: a cap of 0 (one environment, no subagents) removes Agent and Task; two environments keep
+    them (one subagent each). The rest of RAX's deny list holds either way."""
+    two, none = A.permissions(tmp_path, 2)["deny"], A.permissions(tmp_path, 0)["deny"]
+    assert "Agent" not in two and {"Agent", "Task"} <= set(none) and set(two) < set(none)
+    assert {"WebFetch", "WebSearch", f"Edit(/{tmp_path}/.mcp.json)", f"Edit(/{tmp_path}/.claude)"} <= set(two)
+
+
+def test_raxs_workspace_is_written_inside_the_workspace_only(tmp_path):
+    """Regular files and directories inside the workspace, modes kept; RAX's AGENTS.md before one the deployment
+    wrote; a link or a path out of the workspace is refused."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "AGENTS.md").write_text("the deployment's\n")
+    names = A._extract(_tar({"AGENTS.md": b"RAX's\n", "bin/run.sh": b"#!/bin/sh\n", "TASK.md": b"t"}), work)
+    assert sorted(names) == ["AGENTS.md", "TASK.md", "bin/run.sh"]
+    assert (work / "AGENTS.md").read_text() == "RAX's\n\nthe deployment's\n"
+    assert os.stat(work / "bin" / "run.sh").st_mode & stat.S_IXUSR and not os.stat(work / "TASK.md").st_mode & 0o111
+    with pytest.raises(ValueError, match="not a file or directory inside"):
+        A._extract(_tar({"../escape.md": b"x"}), work)
+    with pytest.raises(ValueError, match="not a file or directory inside"):
+        A._extract(_tar({}, link="passwd"), work)
+    assert not (tmp_path / "escape.md").exists() and not (work / "passwd").exists()
+
+
+@pytest.fixture
+def rax_root(tmp_path):
+    """The files of RAX's checkout the task functions read: its start prompt, its bridge, its agent Python."""
+    root = tmp_path / "rax"
+    (root / "auto_research_agent").mkdir(parents=True)
+    (root / "auto_research_agent" / "START_PROMPT.md").write_text(START_PROMPT)
+    (root / "harness").mkdir()
+    (root / "harness" / "mcp_bridge.py").write_text("# RAX's bridge to the robot socket (not run here)\n")
+    (root / "runtime" / "envs" / "host" / "bin").mkdir(parents=True)
+    (root / "runtime" / "envs" / "host" / "bin" / "python").symlink_to(sys.executable)
+    return root
+
+
+@pytest.fixture
+def socket_dir(tmp_path, monkeypatch):
+    """The session's socket directory, here instead of the task sandbox's own /tmp."""
+    path = tmp_path / "sandbox-tmp" / "rax"
+    monkeypatch.setattr(A, "SOCKET_DIR", path)
+    monkeypatch.setattr(A, "SOCKET", path / "robot.sock")
+    return path
+
+
+class Frontend:
+    """RAX's frontend as the service holds one: it writes the session's state when it starts, and is stopped once."""
+
+    def __init__(self, root: Path, state: dict):
+        (root / "state.json").write_text(json.dumps(state))
+        self.stops = 0
+
+    def stop(self):
+        self.stops += 1
+
+
+@pytest.fixture
+def service(tmp_path, rax_root, monkeypatch):
+    """The example's host service over HTTP with RAX's parts replaced: the operator script, the workspace maker (a
+    workspace of RAX's files: AGENTS.md, MCP_SESSION.md, TASK.md, the rendered START_PROMPT.md, a skill) and the
+    frontend (the session's state as it ends: two episodes, one rehearsal, a submitted bundle, $1.50 of Gemini)."""
+    S_ = _load("rax_service", EXAMPLE / "service.py")
+    monkeypatch.setattr(sys, "path", [*sys.path])            # the service puts RAX's checkout first
+    contract = ModuleType("services.mcp_contract")
+    contract.Contract = SimpleNamespace(from_config=lambda config: SimpleNamespace(subagent_cap=0))
+    monkeypatch.setitem(sys.modules, "services", ModuleType("services"))
+    monkeypatch.setitem(sys.modules, "services.mcp_contract", contract)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
+    args = SimpleNamespace(rax_root=rax_root, workspaces=[tmp_path / "logs"], state=tmp_path / "state",
+                           socket_links=tmp_path / "s", sim_gpu="0", key_file=None, agent_effort="xhigh",
+                           exploration_envs=2, subagents=0, formal_workers=4, frontend_timeout=5.0, nonce="n")
+    args.state.mkdir()
+    rows = {row["id"]: row for group in _load("rax_rows", EXAMPLE / "rows.py").rows().values() for row in group}
+    svc = S_.Service(args, rows)
+    svc.made, svc.frontends_started, svc.configured = [], [], []
+    svc.state = {"exploration_started": 2, "results": [{"mode": "rehearsal"}, {"mode": "interactive"}],
+                 "submission": {"bundle": "bundle-1", "sha256": "ab"}, "gemini_spend": {"reported": 1_500_000_000}}
+
+    def configure(row):
+        svc.configured.append(row["id"])
+        return tmp_path / "operator-input.json"
+
+    def workspace(_):
+        root = rax_root / "runtime" / "auto-research" / f"session-{len(svc.made)}"
+        root.mkdir(parents=True)
+        (root / "configuration.json").write_text(json.dumps({"exploration_seeds": list(range(100, 120))}))
+        svc.made.append(root)
+        files = {"AGENTS.md": b"# RAX's AGENTS.md\n", "MCP_SESSION.md": b"the tools\n", "TASK.md": b"# Task\n",
+                 "START_PROMPT.md": (CODE_MODE + "\n").encode(), ".agents/skills/robot-tools/SKILL.md": b"tools\n"}
+        return SimpleNamespace(root=root, training=SimpleNamespace(cpus=2)), _tar(files)
+
+    def start(config, workspace_, mine):
+        frontend = Frontend(config.root, svc.state)
+        frontend.pid, frontend.workspace, frontend.mine = None, workspace_, mine
+        svc.frontends_started.append(frontend)
+        return frontend
+
+    svc._configure, svc._workspace, svc._start_frontend = configure, workspace, start
+    server = ThreadingHTTPServer(("127.0.0.1", 0), S_.handler(svc))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    svc.url = f"http://127.0.0.1:{server.server_address[1]}"
+    svc.module = S_
+    monkeypatch.setenv("RAX_SERVICE_URL", svc.url)
+    yield svc
+    server.shutdown()
+    server.server_close()
+    svc.stop()
+    svc.held.close()
+
+
+# The agent: it reads what the session was given, commits a skill in its clone and merges it with skill_library_merge
+# through the server its MCP configuration names, as Claude Code starts it, writes its notes and code, and ends.
+FAKE_CLAUDE = f'''#!{sys.executable}
+import base64, json, os, subprocess, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+saw = {{"args": args, "prompt": prompt, "claude_md": Path("CLAUDE.md").read_text(),
+       "settings": json.loads(Path(".claude/settings.json").read_text()),
+       "skills_link": os.readlink(".claude/skills"), "skills": sorted(p.name for p in Path(".agents/skills").iterdir()),
+       "run_tree": os.readlink("runtime/autonomous_controller"),
+       "socket_dir": os.readlink(os.path.dirname(
+           json.loads(Path(".claude/settings.json").read_text())["env"]["RAX_MCP_SOCKET"]))}}
+servers = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text())["mcpServers"]
+saw["servers"] = servers
+if "skill_library" in servers:
+    for name, data in json.loads((here / "skill.json").read_text()).items():
+        target = Path("skill-library") / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(data))
+    with open("skill-library/INDEX.md", "a") as f:
+        f.write("| [grasp-bowl](skills/grasp-bowl/SKILL.md) | draft | Picks up a bowl. | A bowl. |\\n")
+    subprocess.run(["git", "add", "-A"], cwd="skill-library", check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "grasp-bowl"], cwd="skill-library", check=True)
+    server = servers["skill_library"]
+    calls = [{{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{}}}},
+             {{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+              "params": {{"name": "skill_library_merge", "arguments": {{"message": "grasp-bowl: draft"}}}}}}]
+    done = subprocess.run([server["command"], *server["args"]], capture_output=True, text=True,
+                          input="".join(json.dumps(c) + "\\n" for c in calls), env={{**os.environ, **server["env"]}})
+    saw["merge"] = [json.loads(line) for line in done.stdout.splitlines()]
+    saw["merge_stderr"] = done.stderr[-2000:]
+Path("memory").mkdir(exist_ok=True)
+Path("memory/PROGRESS.md").write_text("Explored two layouts; submitted.\\n")
+Path("code/grasp").mkdir(parents=True, exist_ok=True)
+Path("code/grasp/controller.py").write_text("def main(ctx):\\n    return None\\n")
+os.symlink("/etc/passwd", "memory/elsewhere")
+Path("../saw.json").write_text(json.dumps(saw))
+print(json.dumps({{"type": "system", "session_id": "s1"}}))
+print(json.dumps({{"type": "result", "result": "Submitted bundle-1.", "num_turns": 3, "total_cost_usd": 0.5,
+                  "usage": {{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0}}}}))
+'''
+
+
+@pytest.fixture
+def claude(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "claude"
+    exe.write_text(FAKE_CLAUDE)
+    exe.chmod(0o755)
+    (bin_dir / "skill.json").write_text(json.dumps({k: base64.b64encode(v).decode()
+                                                    for k, v in skill_files("grasp-bowl").items()}))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return exe
+
+
+def _params(tmp_path, rax_root, rollout: str) -> dict:
+    """The CLI agent's params as run.yaml gives them, the rollout's workspaces where the framework makes them
+    (<agent.params.logs>/<role>/<task id>-<hex>/workspaces)."""
+    actor = "hermit.agent.evolver.methods.rax.actor"
+    return {"backend": "claude", "web_search": False, "model": "claude-opus-5-5", "rax_root": str(rax_root),
+            "workspaces": str(tmp_path / "logs" / "acting" / rollout / "workspaces"),
+            "args": ["--mcp-config", A.CLAUDE_MCP, "--strict-mcp-config"],
+            **{name: f"{actor}:{name}" for name in ("prompt", "prepare", "answer", "collect")}}
+
+
+def _row(task_id: str) -> dict:
+    rows = _load("rax_rows", EXAMPLE / "rows.py").rows()
+    return next(r for group in rows.values() for r in group if r["id"] == task_id)
+
+
+def test_a_rax_session_runs_on_the_frameworks_claude_code_agent_and_its_merges_reach_the_adapter(
+        tmp_path, rax_root, socket_dir, service, claude, monkeypatch):
+    """One step, end to end: the framework's Claude Code agent deploys the library, RAX's task functions register the
+    session at the service and write RAX's workspace and Claude Code's wiring, the agent merges a skill with
+    skill_library_merge, `collect` ends the session and keeps its merges, notes and code; the rax Evolver takes the
+    merges into the next adapter with RAX's merge, and the judge scores RAX's formal batch of the ledger's session."""
+    from hermit.agent.evolver import loader
+    from hermit.agent.evolver.base import Access, StepContext, Workspace
+    from hermit.task import load_pipeline
+
+    adapter = seed(tmp_path)
+    run = load_pipeline("hermit.agent.acting.workspace:run", EXAMPLE, _params(tmp_path, rax_root, f"{TASK}-0123abcd"))
+    out = run(_row(TASK), adapter)
+    work = Path(out.extra["workspace"])
+    saw = json.loads((work.parent / "saw.json").read_text())
+
+    # the session as RAX's Claude Code launcher starts it, with the library
+    assert saw["prompt"] == CODE_MODE and out.output == {"answer": "Submitted bundle-1.", "fail_reason": ""}
+    assert saw["args"][saw["args"].index("--mcp-config") + 1] == A.CLAUDE_MCP
+    assert "WebSearch" in saw["args"][saw["args"].index("--disallowedTools") + 1]
+    assert saw["claude_md"].startswith("@AGENTS.md\n") and "# The skill library" in saw["claude_md"]
+    assert (work / "AGENTS.md").read_text() == "# RAX's AGENTS.md\n"
+    assert saw["skills_link"] == "../.agents/skills" and saw["skills"] == ["continual-learning", "robot-tools"]
+    assert "LIBERO Franka Panda" in (work / ".agents" / "skills" / "continual-learning" / "SKILL.md").read_text()
+    env = saw["settings"]["env"]
+    assert env["RAX_MCP_SOCKET"] == str(socket_dir / "robot.sock") and env["OMP_NUM_THREADS"] == "2"
+    assert env["PATH"].split(":")[0] == str(A.agent_python(rax_root).parent) and env["PYTHONPATH"] == str(work)
+    deny = saw["settings"]["permissions"]["deny"]          # RAX's: its tools, no subagent at a cap of 0, its settings
+    assert deny[:4] == ["WebFetch", "WebSearch", "Agent", "Task"] and "--strict-mcp-config" in saw["args"]
+    assert f"Edit(/{work}/.claude/**)" in deny and f"Edit(/{work}/{A.CLAUDE_MCP})" in deny
+    hook = saw["settings"]["hooks"]["Stop"][-1]["hooks"][0]
+    assert hook["command"].endswith("stop_hook.py") and " -I " in hook["command"]
+    bridge = saw["servers"][A.MCP_SERVER]
+    assert bridge["command"] == str(A.agent_python(rax_root))
+    assert bridge["args"] == ["-I", str(rax_root / "harness" / "mcp_bridge.py"), str(socket_dir / "robot.sock")]
+    assert sorted(saw["servers"]) == [A.MCP_SERVER, A.LIBRARY_SERVER], saw.get("merge_stderr")
+    merged = json.loads(saw["merge"][1]["result"]["content"][0]["text"])
+    assert merged["merged"] and merged["skills"] == ["grasp-bowl"], saw["merge"]
+    assert saw["run_tree"] == str(work.parent / "rax" / "published")      # links out of the workspace, removed after
+    assert saw["socket_dir"] == str(work.parent / "rax" / "sock") == os.readlink(socket_dir)
+    assert not (work / "runtime" / "autonomous_controller").is_symlink()     # links out: removed after the run
+
+    # collect: the service's facts, the library's merges and the notes in the log
+    facts = out.extra["task"]
+    assert {k: facts[k] for k in ("workspace", "session", "submitted_bundle", "rehearsals", "exploration_used",
+                                  "exploration_budget", "gemini_usd")} == {
+        "workspace": str(work), "session": "session-0", "submitted_bundle": "bundle-1", "rehearsals": 1,
+        "exploration_used": 2, "exploration_budget": 20, "gemini_usd": 1.5}
+    assert facts["library"]["bundle"] == L.BUNDLE and facts["library"]["head"] == merged["library_main"]
+    assert facts["notes"] == {"files": 2, "bytes": facts["notes"]["bytes"]}
+    assert (out.log / "session" / "memory" / "PROGRESS.md").is_file()
+    assert not (out.log / "session" / "memory" / "elsewhere").exists()
+    assert json.loads((out.log / L.RECORD).read_text())["name"] == work.parent.name
+    assert service.configured == [TASK] and service.frontends_started[0].stops == 1
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text())
+    assert ledger[str(work)]["finished"] and ledger[str(work)]["rollout"] == str(tmp_path / "logs" / "acting" /
+                                                                                 f"{TASK}-0123abcd")
+
+    # the Evolver: the step's learning material as the Trainer writes it, the merge program run by the Evolver
+    material = tmp_path / "material"
+    step = material / "step_0001"
+    (step / "tasks").mkdir(parents=True)
+    shutil.copytree(out.log, step / "trajectories" / _safe(TASK), symlinks=True)
+    (step / "tasks" / f"{_safe(TASK)}.json").write_text(json.dumps({"id": TASK,
+                                                                     "trajectory": f"trajectories/{_safe(TASK)}"}))
+    (step / "summary.json").write_text(json.dumps({"tasks": [TASK]}))
+    (material / "current").symlink_to("step_0001")
+    nxt = seed(tmp_path, "next")
+    places = {k: tmp_path / "ws" / k for k in ("task_info", "history", "state", "scratch", "output")}
+    for place in places.values():
+        place.mkdir(parents=True)
+    evolver, params = loader.instantiate(loader.find("rax"), {"env": {"PYTHONPATH": str(ROOT)}})
+    ctx = StepContext(workspace=Workspace(adapter=nxt, learning_material=material, **places), access=Access(),
+                      tools={}, params=params)
+    result = evolver.step(ctx)
+    assert result.status == "done" and "took in 1 of 1" in result.summary, result
+    assert result.extra["sessions"][0]["merged"] and result.extra["sessions"][0]["skills"] == ["grasp-bowl"]
+    assert (nxt / "skills" / "grasp-bowl" / "SKILL.md").read_bytes() == skill_files("grasp-bowl")[
+        "skills/grasp-bowl/SKILL.md"]
+    assert spec(nxt)["passed"]
+
+    # the judge: RAX's formal batch of the session the ledger names for the run's workspace
+    J = _load("rax_judge", EXAMPLE / "judge.py")
+    monkeypatch.setenv("RAX_STATE", str(tmp_path / "state"))
+    played = []
+    monkeypatch.setattr(J, "_formal", lambda root: played.append(root) or {"status": "completed", "success_count": 40,
+                                                                           "episode_count": 43})
+    scored = J.score(_row(TASK), out)
+    assert scored["score"] == pytest.approx(40 / 43)
+    assert scored["feedback"] == "40/43 on official LIBERO init states 0-42"
+    assert played == [str(service.made[0])] and scored["gemini_usd"] == 1.5
+
+
+def test_a_session_without_the_adapter_is_raxs_as_published(tmp_path, rax_root, socket_dir, service, claude):
+    """`--adapter none`: no library, no clone, no continual-learning skill, no merge tool; the robot's server alone."""
+    from hermit.task import load_pipeline
+
+    run = load_pipeline("hermit.agent.acting.workspace:run", EXAMPLE, _params(tmp_path, rax_root, f"{TASK}-4567cdef"))
+    out = run(_row(TASK), None)
+    work = Path(out.extra["workspace"])
+    saw = json.loads((work.parent / "saw.json").read_text())
+    assert sorted(saw["servers"]) == [A.MCP_SERVER] and saw["skills"] == ["robot-tools"]
+    assert saw["claude_md"] == "@AGENTS.md\n" and not (work / rax.LIBRARY_DIR).exists()
+    assert "library" not in out.extra["task"] and out.extra["task"]["submitted_bundle"] == "bundle-1"
+    assert not (out.log / L.RECORD).exists()
+
+
+def test_prepare_refuses_another_agent_a_foreign_socket_directory_and_ends_a_session_it_cannot_wire(
+        tmp_path, rax_root, socket_dir, service):
+    """Claude Code only. A /tmp/rax that is not a link of this sandbox is never removed: the call is refused before it
+    registers. A session registered and then not wired (RAX's workspace renders another prompt) is ended at once."""
+    rollout = tmp_path / "logs" / "acting" / f"{TASK}-89abcdef" / "workspaces" / f"{TASK}-01234567"
+    work = rollout / "work"
+    work.mkdir(parents=True)
+    params = {"backend": "claude", "rax_root": str(rax_root)}
+    with pytest.raises(ValueError, match="Claude Code"):
+        A.prepare({"id": TASK}, work, {**params, "backend": "codex"})
+    socket_dir.mkdir(parents=True)
+    (socket_dir / "keep").write_text("someone's")
+    with pytest.raises(RuntimeError, match="not this session's link"):
+        A.prepare({"id": TASK}, work, params)
+    assert (socket_dir / "keep").read_text() == "someone's" and service.configured == []
+    shutil.rmtree(socket_dir)
+    (rax_root / "auto_research_agent" / "START_PROMPT.md").write_text("Another prompt.\n")
+    with pytest.raises(RuntimeError, match="re-pin RAX"):
+        A.prepare({"id": TASK}, work, params)
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text())
+    assert ledger[str(work.resolve())]["finished"] and service.frontends_started[0].stops == 1
+
+
+def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monkeypatch):
+    """The service gone: the facts say so, and the library's merges and the notes are still kept."""
+    adapter = seed(tmp_path)
+    repository, work, base = session(tmp_path, adapter, "s1")
+    _session_record(work, {"name": "s1", "repository": str(repository), "base": base})
+    (work / "memory").mkdir()
+    (work / "memory" / "PROGRESS.md").write_text("notes\n")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]                          # a port nothing listens on
+    monkeypatch.setenv("RAX_SERVICE_URL", f"http://127.0.0.1:{port}")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
+    log = tmp_path / "log"
+    log.mkdir()
+    facts = A.collect({"id": TASK}, work, log, {})
+    assert "finish_error" in facts and facts["session"] is None and facts["notes"]["files"] == 1
+    assert facts["library"] == {"base": base, "head": base, "bundle": None, "error": None}
+
+
+# ---------- the Evolver ----------
+
+def test_the_evolver_takes_in_the_steps_sessions_in_order_and_says_why_it_left_one_out(tmp_path, monkeypatch):
+    """Two sessions of one step from the same library: the first is merged, the second's index row conflicts with it
+    (RAX's merge aborts and names INDEX.md); a session that started from another library, one that merged nothing and
+    one without the library are left out, each with its reason; the adapter is the merged main."""
+    adapter = seed(tmp_path)
+    material = tmp_path / "material"
+    step = material / "step_0003"
+    (step / "tasks").mkdir(parents=True)
+    ids = ["train-libero_spatial_0", "train-libero_spatial_1", "train-libero_spatial_2", "train-libero_spatial_3",
+           "train-libero_spatial_4"]
+
+    def logged(task_id: str, record: dict | None, bundle: Path | None = None) -> None:
+        log = step / "trajectories" / _safe(task_id)
+        log.mkdir(parents=True)
+        if record is not None:
+            (log / L.RECORD).write_text(json.dumps(record))
+        if bundle is not None:
+            shutil.copyfile(bundle, log / L.BUNDLE)
+        trajectory = f"trajectories/{_safe(task_id)}"
+        (step / "tasks" / f"{_safe(task_id)}.json").write_text(json.dumps({"id": task_id, "trajectory": trajectory}))
+
+    for n, slug in ((0, "grasp-bowl"), (1, "place-plate")):
+        repository, work, base = session(tmp_path, adapter, f"s{n}", run=f"run{n}")
+        add_skill(work / rax.LIBRARY_DIR, slug)
+        commit(work / rax.LIBRARY_DIR, slug)
+        assert L.merge(repository, f"s{n}", work, slug)["merged"]
+        record = {**L.export(repository, base, tmp_path / f"out{n}"), "name": f"s{n}"}
+        logged(ids[n], record, tmp_path / f"out{n}" / L.BUNDLE)
+    logged(ids[2], {"base": "e" * 40, "head": "f" * 40, "bundle": L.BUNDLE, "name": "s2"})
+    logged(ids[3], {"base": base, "head": base, "bundle": None, "name": "s3"})
+    logged(ids[4], None)
+    (step / "summary.json").write_text(json.dumps({"tasks": ids}))
+    (material / "current").symlink_to("step_0003")
+    places = {k: tmp_path / "ws" / k for k in ("scratch", "output")}
+    context = tmp_path / "context.json"
+    context.write_text(json.dumps({"workspace": {"adapter": str(adapter), "learning_material": str(material),
+                                                 **{k: str(v) for k, v in places.items()}}}))
+    monkeypatch.setenv("HA_CONTEXT", str(context))
+    assert M.main() == 0
+    result = json.loads((places["output"] / "step_result.json").read_text())
+    sessions = result["extra"]["sessions"]
+    assert [s["task"] for s in sessions] == ids and result["status"] == "done"
+    assert sessions[0]["merged"] and sessions[0]["skills"] == ["grasp-bowl"]
+    assert sessions[1]["merged"] is False and sessions[1]["conflicts"] == ["INDEX.md"]
+    assert "started from library" in sessions[2]["reason"] and "merged nothing" in sessions[3]["reason"]
+    assert "no library record" in sessions[4]["reason"]
+    assert result["summary"] == "took in 1 of 5 sessions' merges: grasp-bowl"
+    assert (adapter / "skills" / "grasp-bowl").is_dir() and not (adapter / "skills" / "place-plate").exists()
+    assert spec(adapter)["passed"]
+    assert M.main() == 0                                    # a step run again rebuilds its library: the same result
+    assert json.loads((places["output"] / "step_result.json").read_text())["summary"].startswith("no change")
+
+
+def test_the_evolver_reads_no_log_outside_the_step(tmp_path, monkeypatch):
+    """A record whose trajectory leaves the step, or has none, is not read."""
+    step = tmp_path / "current"
+    (step / "tasks").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    assert M.take_in(step, tmp_path / "r", "b", "t", {"trajectory": "../outside"})["reason"] == "no log of the run"
+    assert M.take_in(step, tmp_path / "r", "b", "t", {"trajectory": None})["reason"] == "no log of the run"
+    (step / "summary.json").write_text("not json")
+    (step / "tasks" / "x.json").write_text(json.dumps({"id": "x"}))
+    assert [t for t, _ in M.tasks(step)] == ["x"]
+
+
+# ---------- the LIBERO example ----------
+
+def test_the_splits_explore_disjoint_layouts_and_score_on_states_no_session_plays():
+    """Train, validation and test explore disjoint fresh layouts of collection 0; train and validation are scored on
+    disjoint official init states; test on LIBERO-Pro's swap states (another collection); every formal collection
+    differs from the exploration's, as RAX requires of a held-out formal layout."""
+    R = _load("rax_rows", EXAMPLE / "rows.py")
+    rows = R.rows()
+    assert len(R.TASKS) == 40 and len(set(R.TASKS)) == 40
+    layouts = {}
+    for split, group in rows.items():
+        assert [r["id"] for r in group] == ([f"{split}-{t}" for t in R.TASKS] if not split.startswith("smoke")
+                                            else [f"{split}-libero_spatial_0"])
+        assert {r["exploration_collection"] for r in group} == {0}
+        assert all(r["formal_collection"] != r["exploration_collection"] for r in group)
+        row = group[0]
+        layouts[split] = set(range(row["exploration_start"], row["exploration_start"] + row["episodes"]))
+        assert all(r["episodes"] == (2 if split.startswith("smoke") else 20) for r in group)
+    explored = ("train", "val", "test", "smoke", "smoke_test")
+    assert set(rows) == {*explored, "official"}
+    for a in explored:
+        for b in explored:
+            assert a == b or not layouts[a] & layouts[b], (a, b)
+    assert layouts["official"] == layouts["test"]          # RAX's own layouts, for its own protocol
+    states = {s: (g[0]["formal_collection"], set(range(g[0]["formal_first"], g[0]["formal_first"] +
+                                                       g[0]["formal_episodes"]))) for s, g in rows.items()}
+    assert states["train"] == (1, set(range(0, 43))) and states["val"] == (1, set(range(43, 50)))
+    assert states["test"] == (2, set(range(50))) and states["official"] == (1, set(range(50)))
+    assert "swap" in rows["test"][0]["score_label"] and "43-49" in rows["val"][0]["score_label"]
+
+
+def test_the_rows_are_written_as_task_directories_and_read_back_whole(tmp_path, monkeypatch):
+    """rows.py writes Harbor-format task directories with no network and no agent clock of their own, and the
+    configs' view gives each back as its row."""
+    from hermit.task.directory import tasks_of
+    R = _load("rax_rows", EXAMPLE / "rows.py")
+    monkeypatch.setattr(sys, "argv", ["rows.py", "--out", str(tmp_path)])
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    R.main()
+    assert sorted(p.name for p in (tmp_path / "splits").iterdir()) == [
+        "official.txt", "smoke.txt", "smoke_test.txt", "test.txt", "train.txt", "val.txt"]
+    tasks = tasks_of(tmp_path / "tasks", view=R.task_row)
+    assert len(tasks) == 4 * 40 + 2
+    row = tasks["val-libero_10_9"].public
+    assert row == {"id": "val-libero_10_9", **{k: v for k, v in _row("val-libero_10_9").items() if k != "id"}}
+    assert tasks["val-libero_10_9"].private["needs"]["network"] == {"agent": "no-network", "verifier": "no-network"}
+    assert tasks["val-libero_10_9"].private["needs"]["agent_timeout_sec"] is None
+    instruction = (tmp_path / "tasks" / "test-libero_goal_3" / "instruction.md").read_text()
+    assert "layouts 0-19" in instruction and "LIBERO-Pro swap" in instruction
+
+
+def _registration(tmp_path, rollout: str, inner: str, *, made: bool = True) -> Path:
+    """A rollout's workspace where the framework makes it, with the run directory `prepare` makes beside it."""
+    work = tmp_path / "logs" / "acting" / rollout / "workspaces" / inner / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    for part in ("published/runs", "published/episode_reviews", "sock") if made else ():
+        (work.parent / "rax" / part).mkdir(parents=True, exist_ok=True)
+    return work
+
+
+def test_the_service_registers_only_a_rollouts_own_workspace_and_one_session_a_rollout(tmp_path, service):
+    """The workspace must be the one the framework makes for a rollout of that task, with no link on its path and the
+    run directory `prepare` makes; a rollout has one session; a registration again (the framework's retry of a session
+    the model never served) starts afresh only while its session has spent nothing."""
+    service.state = {}                                      # a session that has spent nothing yet
+    work = _registration(tmp_path, f"{TASK}-0a0a0a0a", f"{TASK}-1b1b1b1b")
+    first = service.register({"workspace": str(work), "task": TASK})
+    assert first["ok"] and (first["session"], first["cpus"], first["subagents"]) == ("session-0", 2, 0)
+    again = service.register({"workspace": str(work), "task": TASK})
+    assert again["session"] == "session-1" and service.frontends_started[0].stops == 1
+    entry = json.loads((tmp_path / "state" / "ledger.json").read_text())[str(work)]
+    assert entry["superseded"] == [str(service.made[0])] and entry["session"] == "session-1"
+    (service.made[1] / "state.json").write_text(json.dumps({"exploration_started": 1}))
+    with pytest.raises(ValueError, match="never started again"):
+        service.register({"workspace": str(work), "task": TASK})
+    (service.made[1] / "state.json").write_text("{}")
+    (service.made[1] / "exploration").mkdir()
+    (service.made[1] / "exploration" / "state.json").write_text(json.dumps({"episodes": {"0": {}}}))
+    with pytest.raises(ValueError, match="never started again"):         # an episode charged in the parallel pool
+        service.register({"workspace": str(work), "task": TASK})
+    sibling = _registration(tmp_path, f"{TASK}-0a0a0a0a", f"{TASK}-2c2c2c2c")
+    with pytest.raises(ValueError, match="has a RAX session already"):
+        service.register({"workspace": str(sibling), "task": TASK})
+    with pytest.raises(ValueError, match="is not the workspace of a rollout"):
+        service.register({"workspace": str(work), "task": "train-libero_spatial_1"})
+    with pytest.raises(ValueError, match="no task"):
+        service.register({"workspace": str(work), "task": "train-nothing"})
+    shallow = tmp_path / "logs" / "acting" / f"{TASK}-3d3d3d3d" / "work"
+    shallow.mkdir(parents=True)
+    with pytest.raises(ValueError, match="is not the workspace of a rollout"):
+        service.register({"workspace": str(shallow), "task": TASK})
+    real = _registration(tmp_path, f"{TASK}-4e4e4e4e", f"{TASK}-5f5f5f5f")
+    (tmp_path / "logs" / "acting" / f"{TASK}-6a6a6a6a").symlink_to(real.parents[2], target_is_directory=True)
+    linked = tmp_path / "logs" / "acting" / f"{TASK}-6a6a6a6a" / "workspaces" / f"{TASK}-5f5f5f5f" / "work"
+    with pytest.raises(ValueError, match="no link on its path"):
+        service.register({"workspace": str(linked), "task": TASK})
+    bare = _registration(tmp_path, f"{TASK}-7b7b7b7b", f"{TASK}-8c8c8c8c", made=False)
+    with pytest.raises(ValueError, match="must be a directory the task's prepare made"):
+        service.register({"workspace": str(bare), "task": TASK})
+    assert service.finish({"workspace": str(tmp_path / "nowhere")}) == {"ok": False, "error":
+                                                                        "no session registered for this workspace"}
+    service.made[1].joinpath("state.json").write_text(json.dumps({"gemini_spend": {"reported": 2_000_000},
+                                                                  "submission": {"bundle": "b2", "sha256": "c"}}))
+    facts = service.finish({"workspace": str(work)})
+    assert facts["ok"] and facts["submitted_bundle"] == "b2" and facts["gemini_usd"] == 0.002
+    assert service.frontends_started[1].stops == 1
+    service.finish({"workspace": str(work)})                # ended once: its frontend is not stopped again
+    assert service.frontends_started[1].stops == 1
+
+
+def test_a_service_started_again_ends_what_the_last_one_left_open_and_two_never_share_a_state(tmp_path, service):
+    """The ledger's unfinished sessions of a service that was killed: a frontend still running (its command line names
+    the session's configuration) is stopped, a process that is not one is left alone, and each is ended with its facts;
+    a finished one is not touched. A second service on the same state directory is refused."""
+    root = tmp_path / "left"
+    root.mkdir()
+    (root / "configuration.json").write_text(json.dumps({"exploration_seeds": [1, 2]}))
+    (root / "state.json").write_text(json.dumps({"exploration_started": 1, "submission": {"bundle": "b9"}}))
+    sleep = [sys.executable, "-c", "import time; time.sleep(120)"]
+    left = subprocess.Popen([*sleep, "services.controller.frontend", "--config", str(root / "configuration.json")])
+    other = subprocess.Popen([*sleep, "--config", str(root / "configuration.json")])
+    try:
+        ledger = {"/w/left": {"task": TASK, "root": str(root), "session": "left", "finished": None,
+                              "frontend_pid": left.pid},
+                  "/w/other": {"task": TASK, "root": str(root), "session": "other", "finished": None,
+                               "frontend_pid": other.pid},
+                  "/w/done": {"task": TASK, "root": str(root), "session": "done", "finished": 5.0,
+                              "frontend_pid": other.pid}}
+        state = tmp_path / "state2"
+        state.mkdir()
+        (state / "ledger.json").write_text(json.dumps(ledger))
+        args = SimpleNamespace(**{**vars(service.args), "state": state})
+        again = service.module.Service(args, service.rows)
+        assert left.wait(30) == -15 and other.poll() is None
+        data = json.loads((state / "ledger.json").read_text())
+        assert data["/w/left"]["abandoned"] and data["/w/left"]["finished"]
+        assert (data["/w/left"]["submitted_bundle"], data["/w/left"]["exploration_budget"]) == ("b9", 2)
+        assert data["/w/other"]["abandoned"] and data["/w/done"] == ledger["/w/done"]
+        with pytest.raises(RuntimeError, match="another RAX service uses"):
+            service.module.Service(args, service.rows)
+        again.held.close()
+    finally:
+        left.kill()
+        other.kill()
+        left.wait()
+        other.wait()
+
+
+def test_the_services_routes_refuse_with_their_reason_and_its_health_names_its_launch(service):
+    """A refusal is a reply (ok false, the error), not the service's end; /health carries the launch's nonce."""
+    import urllib.request
+    request = urllib.request.Request(service.url + "/register", data=json.dumps({"task": "x"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        reply = json.loads(response.read())
+    assert reply == {"ok": False, "error": "ValueError: no task 'x' in this service's tasks"}
+    with urllib.request.urlopen(service.url + "/health", timeout=30) as response:
+        assert json.loads(response.read()) == {"ok": True, "nonce": "n"}
+
+
+
+def test_a_session_has_spent_something_once_any_of_raxs_records_says_so(tmp_path):
+    """An episode started, one charged in the parallel pool, a bundle, a result or a submission: no second session."""
+    S_ = _load("rax_service", EXAMPLE / "service.py")
+    root = tmp_path / "session"
+    (root / "exploration").mkdir(parents=True)
+    assert S_.spent(root) is False and S_.spent(tmp_path / "nowhere") is False
+    (root / "state.json").write_text(json.dumps({"exploration_started": 0, "bundles": {}, "results": []}))
+    assert S_.spent(root) is False
+    for state in ({"exploration_started": 1}, {"bundles": {"b": {}}}, {"results": [{}]}, {"submission": {"b": 1}}):
+        (root / "state.json").write_text(json.dumps(state))
+        assert S_.spent(root) is True, state
+    (root / "state.json").write_text("{}")
+    (root / "exploration" / "state.json").write_text(json.dumps({"episodes": {"0": {"layout": 100}}}))
+    assert S_.spent(root) is True
+    assert S_.gemini_usd({"gemini_spend": {"reported": 1_234_567_891}}) == 1.234568 and S_.gemini_usd({}) == 0.0
+
+
+def test_the_judge_scores_raxs_formal_batch_and_nothing_without_the_ledgers_session_or_a_bundle(tmp_path,
+                                                                                               monkeypatch):
+    """The score is the formal batch's successes over the row's formal episodes (a single-episode outcome as RAX gives
+    one); a workspace the ledger does not name for this task, or a session with no bundle, scores 0; a session
+    `collect` did not end is ended first."""
+    J = _load("rax_judge", EXAMPLE / "judge.py")
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("RAX_STATE", str(state))
+    row = _row("test-libero_goal_3")
+    output = lambda workspace: SimpleNamespace(extra={"task": {"workspace": workspace}})
+    assert J.score(row, output("/w")) == {"score": 0.0, "episodes": 50, "feedback":
+                                          "0/50 on LIBERO-Pro swap init states 0-49: no RAX session of this task for "
+                                          "the run"}
+    root = tmp_path / "session"
+    root.mkdir()
+    (root / "state.json").write_text(json.dumps({"gemini_spend": {"reported": 250_000_000}}))
+    ledger = {"/w": {"task": row["id"], "root": str(root), "finished": 1.0, "submitted_bundle": "b"},
+              "/v": {"task": "val-libero_goal_3", "root": str(root), "finished": 1.0, "submitted_bundle": "b"},
+              "/n": {"task": row["id"], "root": str(root), "finished": 1.0, "submitted_bundle": None},
+              "/u": {"task": row["id"], "root": str(root), "finished": None}}
+    (state / "ledger.json").write_text(json.dumps(ledger))
+    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "interrupted", "success_count": 12})
+    scored = J.score(row, output("/w"))
+    assert scored["score"] == 12 / 50 and scored["gemini_usd"] == 0.25
+    assert scored["feedback"] == "12/50 on LIBERO-Pro swap init states 0-49; the batch is interrupted"
+    assert J.score(row, output("/v"))["score"] == 0.0                     # another task's session
+    assert "submitted no bundle" in J.score(row, output("/n"))["feedback"]
+    ended = []
+
+    def finish(workspace):
+        ended.append(workspace)
+        ledger["/u"].update(finished=2.0, submitted_bundle=None)
+        (state / "ledger.json").write_text(json.dumps(ledger))
+    monkeypatch.setattr(J, "_finish", finish)
+    assert "submitted no bundle" in J.score(row, output("/u"))["feedback"] and ended == ["/u"]
+    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "completed", "task_complete": True})
+    assert J.score({**row, "formal_episodes": 1}, output("/w"))["score"] == 1.0
+
+
+def test_the_judge_runs_the_formal_batch_on_raxs_python_without_raxs_session_variables(tmp_path, rax_root,
+                                                                                      monkeypatch):
+    """formal.py on RAX's host Python from RAX's checkout (PYTHONPATH the checkout), as RAX's launcher starts its
+    services: no RAX_* variable passes; the key file is passed when there is one; the batch's last line is read."""
+    J = _load("rax_judge", EXAMPLE / "judge.py")
+    python = rax_root / "runtime" / "envs" / "host" / "bin" / "python"
+    python.unlink()
+    python.write_text('#!/bin/sh\nprintf \'{"status": "completed", "args": "%s", "rax": "%s", "path": "%s", '
+                      '"cwd": "%s"}\\n\' "$*" "$(env | grep -c \'^RAX_\')" "$PYTHONPATH" "$(pwd)"\n')
+    python.chmod(0o755)
+    monkeypatch.setenv("RAX_ROOT", str(rax_root))
+    monkeypatch.setenv("RAX_KEY_FILE", str(tmp_path / "key"))
+    monkeypatch.setenv("RAX_STATE", str(tmp_path))
+    outcome = J._formal(str(tmp_path / "session"))
+    assert outcome["args"] == f"{EXAMPLE / 'formal.py'} --root {tmp_path / 'session'} --key-file {tmp_path / 'key'}"
+    assert outcome["rax"] == "0" and outcome["path"] == str(rax_root) and outcome["cwd"] == str(rax_root)
+    py_compile.compile(str(EXAMPLE / "formal.py"), cfile=str(tmp_path / "formal.pyc"), doraise=True)
+
+
+def test_the_configs_run_raxs_session_on_claude_code_in_the_task_sandbox_with_their_splits(tmp_path, rax_root,
+                                                                                         monkeypatch):
+    """Every config: RAX's task functions on the Claude Code agent, one session at a time, RAX's session variables,
+    no web tools, the task sandbox required and shown only RAX's agent Python, bridge and start prompt, the judge on
+    the host, the rax template and Evolver; training on the train split, and each evaluation on its own split."""
+    from hermit.agent.acting import workspace as cli
+    from hermit.config import Config
+    monkeypatch.setenv("RAX_ROOT", str(rax_root))
+    monkeypatch.setenv("RAX_SERVICE_URL", "http://127.0.0.1:8130")
+    configs = {p.name: Config.load(p, []) for p in sorted(EXAMPLE.glob("*.yaml"))}
+    assert sorted(configs) == ["eval_official.yaml", "eval_val.yaml", "run.yaml", "smoke.yaml"]
+    splits = {"run.yaml": ("train", "test"), "eval_val.yaml": ("train", "val"),
+              "eval_official.yaml": ("train", "official"), "smoke.yaml": ("smoke", "smoke_test")}
+    run_env = configs["run.yaml"].data["agent"]["params"]["env"]
+    assert run_env["MCP_TOOL_TIMEOUT"] == "1728300000" and run_env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "250000"
+    for name, config in configs.items():
+        d = config.data
+        data, agent = d["data"], d["agent"]
+        params = agent["params"]
+        assert config.path(data["tasks"]) == (EXAMPLE / "tasks").resolve() and data["view"] == "rows.py:task_row"
+        assert (Path(data["train"]).stem, Path(data["test"]).stem) == splits[name], name
+        assert data.get("val") is None and data["step_size"] == 1 and data["shuffle"] is False
+        assert agent["name"] == "claude-code" and agent["concurrency"] == 1 and params["login"] == "claude"
+        for fn in ("prompt", "prepare", "answer", "collect"):
+            assert cli._task_function(params[fn], config.base) is getattr(A, fn), (name, fn)
+        assert params["web_search"] is False and params["args"] == ["--mcp-config", A.CLAUDE_MCP, "--strict-mcp-config"]
+        assert params["env"] == run_env and params["rax_root"] == "$RAX_ROOT", name
+        assert d["environment"]["read"] == ["$RAX_ROOT/runtime/envs/host", "$RAX_ROOT/harness/mcp_bridge.py",
+                                             "$RAX_ROOT/auto_research_agent/START_PROMPT.md"], name
+        assert d["environment"]["env"] == ["RAX_SERVICE_URL"]
+        assert d["sandbox"]["enabled"] is True and d["sandbox"]["enforce"] == "required"
+        assert config.path(d["judge"]["path"]) == (EXAMPLE / "judge.py").resolve() and d["judge"]["mode"] == "host"
+        assert d["template"] == "rax" and d["evolver"]["name"] == "rax"
+    run_params = configs["run.yaml"].data["agent"]["params"]
+    assert (run_params["model"], run_params["effort"], run_params["timeout_s"]) == ("claude-opus-5-5", "xhigh", 172800)
+    assert configs["run.yaml"].data["trainer"]["save_freq"]["steps"] == 10
+    from hermit.agent.evolver import loader
+    found = loader.find("rax")
+    assert found.needs == [] and found.class_path == "evolver.py:RaxEvolver"
+
+
+def test_the_launcher_serves_the_rollouts_it_runs_and_keeps_the_runs_out_of_raxs_checkout():
+    """The service serves the workspaces hermit makes (agent.params.logs), the task functions get RAX's checkout
+    expanded, and the launcher parses."""
+    text = (EXAMPLE / "launch.sh").read_text()
+    assert '--workspaces "$OUT/actor-logs"' in text and '"agent.params.logs=$OUT/actor-logs"' in text
+    assert '"agent.params.rax_root=$RAX_ROOT"' in text and "lies inside RAX_ROOT" in text
+    assert subprocess.run(["bash", "-n", str(EXAMPLE / "launch.sh")]).returncode == 0
