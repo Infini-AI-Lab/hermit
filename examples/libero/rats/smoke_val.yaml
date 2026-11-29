@@ -14,7 +14,7 @@ agent:
   params:
     rats_root: $RATS_ROOT           # RATs' checkout with its venv (README.md), at the commit launch.sh pins
     model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
-    effort: medium                  # each request's reasoning_effort (RATs' own default)
+    effort: medium                  # each request's reasoning_effort: the first-evaluation row's (RATs' own is low)
     gpus: $RATS_GPUS                # the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)
     per_gpu: 2
 judge:

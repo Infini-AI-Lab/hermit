@@ -27,7 +27,7 @@ agent:
   params:
     rats_root: $RATS_ROOT                      # RATs' checkout with its .venv, at the pinned commit
     model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
-    effort: medium                             # each request's reasoning_effort (RATs' own default)
+    effort: medium                             # each request's reasoning_effort: the first-evaluation row's
     gpus: $RATS_GPUS                           # where RATs renders LIBERO; per_gpu rollouts on each
 environment: {runner: host}                    # the actor confines RATs itself
 evolver: {name: rats}
@@ -38,38 +38,62 @@ so it is a checkout beside Hermit, as ASPIRE's is, not a dependency group: the e
 (`1fd2ef5`) and names a different one, and [`examples/libero/rats/README.md`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/rats)
 sets it up. Hermit calls RATs' own entry point (`scripts/run_rats.py main()`) through
 `hermit/agent/evolver/methods/rats/runner.py`, which runs under RATs' Python, imports nothing of Hermit, and changes
-RATs at three seams only:
+RATs at four seams only:
 
 1. **The model.** Every model call goes to an endpoint of the actor's process (`hermit.agent.base.endpoint`, over one
    Direct call each), which sends it to the run's model with the provider's key and counts its tokens and cost: RATs'
-   `_get_api_config` names that endpoint, and Bedrock, Vertex and the Gemini proxy are off. RATs' per-role model
-   variables (`RATS_LLM_MODEL`, `RATS_POLICY_WRITER_MODEL`, ...) all name the run's model. RATs' generic request
-   form (temperature, max_tokens) carries no reasoning effort; the endpoint's model adds `agent.params.effort`
-   (default medium, RATs' own `llm_reasoning_effort`, which RATs sends only in its OpenAI form). RATs' verifiers and
-   diagnoser attach the attempt's videos, which Gemini takes; for a model that takes none (`agent.params.video:
-   false`, the default) the runner drops them from every call with RATs' own `_strip_videos_from_messages`, as RATs
-   does when it falls back to a model without video, and the images and text stay.
+   `_get_api_config` names that endpoint, and Bedrock, Vertex and the Gemini proxy are off. RATs' parallel sub-agent
+   workers, which it starts as processes of their own (`scripts/run_subagent_worker.py`), start through the runner
+   (`runner.py worker`) and route alike. RATs' per-role model variables (`RATS_LLM_MODEL`, `RATS_POLICY_WRITER_MODEL`,
+   ...) all name the run's model. RATs' generic request form (temperature, max_tokens) carries no reasoning effort;
+   the endpoint's model adds `agent.params.effort` (default medium, the first-evaluation row's; RATs' own
+   `llm_reasoning_effort` in `rats/config/default.yaml` is low, and RATs sends it only in its OpenAI form). RATs'
+   verifiers, feedback generator and diagnoser attach the attempt's videos, which Gemini takes; for a model that takes
+   none (`agent.params.video: false`, the default) the runner builds each of those calls from images, as RATs builds
+   it where it has no video: the visual verifier's eight sampled frames, the feedback generator's first and last
+   frames, the per-step verifier's images and the diagnoser's filmstrip (RATs' `RATS_DIAGNOSER_VISUAL_INPUT=frames`);
+   RATs' own `_strip_videos_from_messages` drops any video left.
 2. **The init states.** An exec row's trial j runs in the task's init state `first_state + j`: RATs resets each
    iteration's environment with seed = the iteration's number, and its LIBERO environment takes init state
    `(seed - 1) % 50`, so the loop starts after iteration `first_state`.
 3. **The loop's memory.** A play iteration is one process. What a continuous RATs run keeps in memory between
-   iterations (the curation and skill-proposal counters, the curator's rolling history, the failure memory's
-   distillation counter) is restored from `state/loop.json` before the iteration and saved after it; everything else
-   RATs carries already lives in its output directory, which its own `--resume` reads.
+   iterations is restored before the iteration and saved after it: the curation and skill-proposal counters, the
+   curator's rolling history, the bootstrap task's name and the failure memory's distillation counter
+   (`state/loop.json`), and the scene the last iteration left (`state/scene/`: the BDDL RATs generated for it and its
+   custom verifier), which RATs' next iteration falls back to when its own scene cannot be created; the runner rebuilds
+   it with RATs' `EnvironmentCreator`. Everything else RATs carries lives in its output directory, which its own
+   `--resume` reads.
+4. **The verdict at test.** An exec trial succeeds on LIBERO's own check: RATs' Verifier counts its native vote alone
+   (`task_completed`, or reward >= 0.99, behind RATs' gate that the program ran), and keeps the structured custom
+   verifier's and the visual verifier's results in its evidence without counting them, so a trial that the VLM judges
+   solved and LIBERO does not goes on to its next attempt. RATs' docs set `RATS_VERIFIER_STRICT_BENCHMARK=1` for this
+   ("counts only the native `task_completed` as success", `docs/evaluation.md`); no code at the pinned commit reads it,
+   so its Verifier there counts any of the three votes.
+
+Before RATs runs, its own parser (`run_rats.py build_parser`) reads the arguments the runner gives it, and a row whose
+`rats_args` change what the row is (its scene, task, output, library, iterations or frozen flags; in play the test
+tasks' descriptions), in any spelling the parser takes, is refused.
 
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
-directory, reaches no network but the model endpoint and RATs' vision services on their loopback ports (SAM3 8114,
-Contact-GraspNet 8115, PyRoki 8116, GraspGen 5556, Molmo 8122), and sees one GPU (none with `render: cpu`). It
-hides what no row reads: the
-checkout's git history, its `outputs/` and logs, the skill libraries the authors learned (`skill_library/*.json`
-holding any learned skill, `capx-baseline/skill_libraries/`), and in play every LIBERO-PRO suite's BDDL files and
-init states but the original LIBERO suites'.
+directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs
+config names in its `api_servers` (play: SAM3 8114, Contact-GraspNet 8115, PyRoki 8116; test: SAM3, PyRoki and
+GraspGen 5556), and sees one GPU (none with `render: cpu`). It hides what no row reads: the checkout's git history,
+its `outputs/` and logs, provider key files (`.env`, `.openrouterkey`, which RATs loads when present), the skill
+libraries the authors learned (`skill_library/*.json` holding any learned skill, `capx-baseline/skill_libraries/`),
+and in play every LIBERO-PRO suite's BDDL files and init states but the original LIBERO suites', and LIBERO-PRO's
+perturbation specs (`libero_ood/`, which repeat the test `_task` suites' instructions).
+
+The vision services run outside the sandbox, as the user who starts `serve.sh`, with a clean environment (no key or
+token of that shell's). A program in the sandbox reaches them through their request protocols: images and point
+clouds in JSON and base64 for RATs' own three (NumPy arrays read without pickle), msgpack for GraspGen, whose NumPy
+decoder unpickles an array of dtype object; the example's `graspgen_guard.py` refuses that request (RATs' client
+sends arrays of floats), so no request runs code in a service.
 
 ## The step
 
 ```mermaid
 flowchart TD
-    A["adapter: skills.json (L) + state/ (M, retry bank,<br/>proposer counts, curator history, loop.json, iteration digests)"]
+    A["adapter: skills.json (L) + state/ (M, retry bank,<br/>proposer counts, curator history, loop.json, scene, iteration digests)"]
     P["play row: the actor lays the adapter out as RATs' output directory<br/>and runs run_rats.py --explore --resume for one iteration"]
     I["RATs, in the sandbox: PROPOSE_TASK, create + verify the env,<br/>RUN_TASK (up to 6 attempts), UPDATE_MEMORY<br/>(skills, tiers, failures, lessons; every 5: curators, skill proposer)"]
     H["handed back: skills.json + state/ (digests of the iterations)"]
@@ -103,25 +127,32 @@ test suites stay out of training.
 | Split | Rows | Mode | What it is | Trials |
 |---|---|---|---|---|
 | `train` | `play-001` ... `play-050` | play | RATs' 50 play iterations (§4.1), each one step; no benchmark task: RATs proposes its own in LIBERO's scenes, starting from `libero_spatial` task 0 as RATs' play config does | 50 iterations |
-| `val` | `val-<suite>-t<NN>`, 40 | exec | the original LIBERO Spatial, Object, Goal and Long suites, 10 tasks each, init states 43-49 | 280 |
+| `val` | `val-<suite>-t<NN>`, 39 | exec | the original LIBERO Spatial, Object, Goal and Long suites' 40 tasks less play's bootstrap task (`libero_spatial` task 0), init states 43-49 | 273 |
 | `test` | `test-<suite>-t<NN>`, 60 | exec | LIBERO-PRO's six suites of Table 1 (Object, Goal, Spatial under the position swap and the task perturbation), 10 tasks each, init states 0-9 | 600 |
 | `test_full` | `full-<suite>-t<NN>`, 80 | exec | all eight LIBERO-PRO swap and task suites (with LIBERO-Long's), all 50 init states | 4,000 |
-| `smoke_*` | one each | play / exec | one play iteration, one validation trial, one test trial | 1 each |
+| `smoke_*` | one each | play / exec | one play iteration, the first validation row's first trial, one test trial | 1 each |
 
-What play and the test share: play never reads a test suite's BDDL files or init states (the sandbox hides them),
-and the actor refuses RATs' `--proposer-include-eval-task-context` (its optional task-aware play, which writes the
-60 test tasks' descriptions into the proposer's prompt) in a play row. The test suites are perturbations of the
+A play row whose iteration hands nothing back (RATs crashed, or its state failed the template's check) leaves the
+adapter as it was, and the next row runs that iteration again: a run with such rows ends short of 50 iterations, and
+the Evolver's step records say which.
+
+What play and the test share: play never reads a test suite's BDDL files or init states, nor LIBERO-PRO's
+perturbation specs (the sandbox hides them), and a play row is refused whose arguments turn on RATs'
+`--proposer-include-eval-task-context` (its optional task-aware play, which writes the 60 test tasks' descriptions
+into the proposer's prompt). The test suites are perturbations of the
 original suites: a `_swap` task is an original task with its objects' positions exchanged, so it shares its
 instruction and scene with the original task; a `_task` task changes the instruction and goal. LIBERO-PRO's
 Python task map names every suite's tasks, so play's process could import those names; RATs' proposer reads them
 only with the refused flag.
 
-What play and validation share: validation is the original LIBERO, the setting the paper's play is grounded in.
-RATs' play may rebind to the tasks of its scene's suite (`libero_spatial`'s ten:
-`LifelongLoop._init_libero_validated_tasks`) and resets with the iteration's seed, so the `libero_spatial`
-validation rows are not unseen by play; their init states 43-49 are distinct from the
-test's 0-9. Validation measures the library on the original tasks (retention and in-distribution skill), for the
-choice of a snapshot or a setting; it is not a held-out estimate of the test.
+What play and validation share: validation is the original LIBERO, the setting the paper's play is grounded in. In
+its default mode (novel tasks, RATs' `--catalog` off) play works in scenes it generates, from its catalog of LIBERO's
+objects and fixtures, and never rebinds to a LIBERO task, but it starts in its bootstrap task, `libero_spatial` task 0,
+and falls back to it when an iteration's scene cannot be created before any was (later, to the scene the last
+iteration left: seam 3), in the init state of the iteration's seed; so validation leaves that task out. The other
+validation tasks' objects and fixtures are the ones play's scenes are built from, and their init states 43-49 are
+distinct from the test's 0-9. Validation measures the library on the original tasks (retention and
+in-distribution skill), for the choice of a snapshot or a setting; it is not a held-out estimate of the test.
 
 ## Evaluation
 
@@ -129,7 +160,9 @@ The protocol is train / test: the Evolver learns from the play iterations, and t
 on the test split (`test.yaml`, the paper's Table 1: 60 tasks under 10 initializations, 600 trials). An exec row
 is one RATs LIBERO-PRO batch-driver job (`scripts/run_rats_libero_pro_batch.py`): one task, all of its trials in one
 RATs process (RATs keeps a task's successful program across its trials), with `--fixed-task --no-skill-reuse
---no-failure-memory` and `RATS_VERIFIER_STRICT_BENCHMARK=1`, so that only LIBERO's native `task_completed` counts.
+--no-failure-memory`, and with RATs' Verifier counting LIBERO's native check alone (seam 4); a trial counts when RATs'
+verdict and its last verification's native check both say success, and the row's record keeps both, with each
+trial's native `task_completed` and reward.
 At the pinned commit `--no-skill-reuse` stops storing extracted skills and the skill proposer, and keeps the
 planner's retrieval from the frozen library (`rats/loop/lifelong_loop.py`; the flag's help text in `run_rats.py`
 says otherwise, the batch driver's comment agrees with the code). The row's score is the share of its trials that
@@ -154,8 +187,14 @@ servers RATs' `docs/evaluation.md` lists for this evaluation), for a machine wit
 The success flag comes from RATs' own process, which also runs the generated programs: the trust of RATs' own
 evaluation. RATs' program checker refuses `env.` and `low_level_env.` in a program, and the sandbox keeps the
 process to its row's directory, but a program could still reach the simulator's state through Python
-introspection inside that process; the strict-benchmark flag and RATs' verifiers are what keep a reported success
-to LIBERO's own goal check.
+introspection inside that process, or overwrite the runner's result file; LIBERO's own check (seam 4) is what a
+reported success rests on, read in that process. (ASPIRE's judge instead re-runs a program on the host; RATs Exec's
+trials keep state across attempts within one process, which a re-run would not reproduce.)
+
+Each row gets its own read-only copy of the library. RATs' batch driver passes one library file to all of its
+concurrent jobs, and RATs writes the skills' usage counts into it as they run (`--no-skill-reuse` stops storing new
+skills, not that write), so a job there can see counts another job left; here RATs' write fails, and RATs carries on
+(it treats a failed save as non-fatal), so every row reads the library the training run produced.
 
 ## Parameters
 
@@ -165,18 +204,22 @@ to LIBERO's own goal check.
 
 The actor's settings (`agent.params`): `rats_root` (RATs' checkout), `python` (default its `.venv/bin/python`),
 `model` (a `<backend>/<model>` reference, or a mapping with `base_url`), `effort` (each request's
-`reasoning_effort`, default medium; `false` sends none), `video` (default `false`: the videos RATs attaches to its
-vision calls are dropped; `true` for a model that takes video), `price` (overrides the backend's),
+`reasoning_effort`, default medium; `false` sends none), `video` (default `false`: RATs' vision calls are built from
+images, as seam 1 says; `true` for a model that takes video), `price` (overrides the backend's),
 `rats_model` and `dialect` (what RATs is told its model is, and its request form: `openai` for an OpenAI model,
 which RATs names `openai/<id>`, else `chat`), `gpus` and `per_gpu` (default 2), `play_config` and `exec_config` (an
-env config of RATs' checkout or of the run's folder), `rats_args` (more `run_rats.py` flags; a play row refuses
-those that name its scene or output, or put the test tasks into play), `env` (more variables for RATs' process; a
+env config of RATs' checkout or of the run's folder), `rats_args` (more `run_rats.py` flags; RATs' parser reads them
+with the row's, and a row is refused whose flags change what it is or, in play, put the test tasks into play), `env`
+(more variables for RATs' process; a
 secret-looking name is refused), `render` (`gpu`, the default: NVIDIA's EGL on the row's GPU, as RATs runs; `cpu`:
 Mesa's llvmpipe through EGL and no GPU, for a host whose GPUs run other processes' CUDA work, which on Hopper GPUs
 silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, default 2), `mesa_egl_vendor`
-(Mesa's glvnd vendor file), `service_ports`, `robot_descriptions` (the cache of the robot descriptions RATs'
-IK loads: the sandbox has no network to fetch them), `scratch` (RATs' output directories: videos, generated BDDL,
-attempt artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s`, `max_retries`.
+(Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches; default those of the
+row's RATs config's `api_servers`), `robot_descriptions` (the cache of the robot descriptions RATs' IK loads: the
+sandbox has no network to fetch them), `scratch` (RATs' output directories: videos, generated BDDL, attempt
+artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s` (the provider's call behind each request, default 200 s:
+RATs gives a request up after 200 s, and the endpoint gives the call up with it; a call given up leaves no usage in
+the row's meter, though the provider may bill it), `max_retries`.
 
 ## The authors' implementation against this one
 
@@ -185,28 +228,31 @@ attempt artifacts), `timeout_s`, `trial_timeout_s`, `call_timeout_s`, `max_retri
 | Play loop | `run_rats.py --explore`, 50 iterations in one process | the same entry point, one iteration per process and per training step, resumed with RATs' `--resume` | the Trainer's step; acceptable |
 | What one iteration does | PROPOSE_TASK, environment creation and verification, RUN_TASK (up to six attempts), UPDATE_MEMORY | RATs' own code, unchanged | — |
 | When the memory updates | inside the iteration, interleaved with the attempts (a lesson after one attempt reaches the next) | the same, in the rollout's RATs process; the Evolver checks and applies what it hands back | the update cannot leave the iteration without changing RATs; acceptable |
-| In-memory loop state | kept in the process: curation and skill-proposal counters, the curator's rolling history, the distillation counter | saved to and restored from `state/loop.json` around each iteration | one process per iteration; acceptable |
+| In-memory loop state | kept in the process: curation and skill-proposal counters, the curator's rolling history, the bootstrap task's name, the distillation counter, the current scene and its custom verifier | saved to and restored from `state/loop.json` and `state/scene/` around each iteration; the scene rebuilt from its BDDL with RATs' `EnvironmentCreator` | one process per iteration; acceptable |
 | Curation, skill proposal | every five iterations, by the iteration number | the same: the iteration numbers continue across steps | — |
 | The update's check | `add_skill`'s validation and semantic dedup, RATs' program checker | the same, plus the template check on what an iteration hands back | a decision: what reaches the adapter is screened |
 | Selection | none: the library after the last iteration | the same | — |
 | Models | gemini-3.1-pro-preview in play; per-role variables | one model in every role (GLM 5.3 Flash in the examples, which takes images) | the first-evaluation row; a decision |
 | Model access | provider keys in RATs' environment, OpenRouter / Vertex / Bedrock routes | the actor's metered endpoint; no key in RATs' process | the framework's metering and isolation |
-| Reasoning effort | medium (`llm_reasoning_effort`), sent in RATs' OpenAI form only | medium on every request (`effort`); a request of RATs' own that sets one keeps it | the first-evaluation row; RATs' own default |
-| Videos in vision calls | the verifiers and the diagnoser attach the attempt's videos (Gemini takes them) | dropped with RATs' `_strip_videos_from_messages`, images and text kept (`video: true` keeps them) | GLM 5.3 Flash refuses video input (HTTP 400); RATs does the same for its fallback models; a deviation |
+| Reasoning effort | low (`llm_reasoning_effort` in `rats/config/default.yaml`), sent in RATs' OpenAI form only; some calls set their own | medium on every request (`effort`); a request of RATs' own that sets one keeps it | the first-evaluation row (GLM 5.3 Flash, medium); a deviation |
+| Videos in vision calls | the verifiers, the feedback generator and the diagnoser attach the attempt's videos (Gemini takes them) | each built from images, as RATs builds it without a video (sampled frames, first and last frames, the filmstrip; `video: true` keeps the videos) | GLM 5.3 Flash refuses video input (HTTP 400); a deviation |
+| Parallel sub-agents | worker processes, one per approach the diagnoser proposes, the first success kills the rest | the same processes, started through the runner so that their calls reach the endpoint | — |
+| Success at test | `docs/evaluation.md`: `RATS_VERIFIER_STRICT_BENCHMARK=1`, only the native `task_completed`; at the pinned commit no code reads it, and the Verifier counts the native, the structured custom and the VLM votes alike | the native vote alone (seam 4): a trial the VLM alone judges solved goes on to its next attempt | RATs' documented protocol; LIBERO's own success |
 | Evaluation | RATs Exec (batch driver) and plug-in into CaP-Agent0 | RATs Exec, one row per batch-driver job | the plug-in mode runs a second code base (`capx-baseline/`); not ported |
 | Test trials | 10 per task in the paper (600); 5 in `docs/evaluation.md` | 10 (`test.yaml`); 5 with `--test-states 0-4`; all 50 in `test_full.yaml` | the paper's Table 1 |
 | Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe) | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run |
-| Vision services | auto-launched from the env config | started once by `serve.sh` from RATs' own server modules, shared by the rows | concurrent rows share them; acceptable |
-| Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
+| Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; GraspGen's object-array requests refused | concurrent rows share them; the services run outside the sandbox; acceptable |
+| Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started, and no row reaches its port; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
+| The library at test | one file shared by the batch driver's concurrent jobs; RATs writes usage counts into it | a read-only copy per row; RATs' write fails as a non-fatal save | every row reads the trained library; a decision |
 | Grasp service at test | GraspGen (NVlabs/GraspGen, which RATs does not install) | GraspGen, set up beside RATs (README); Contact-GraspNet as a recorded deviation | RATs ships no GraspGen setup |
-| Isolation | none: RATs runs in its checkout with the network | the actor's sandbox: read-only checkout, no network but the loopback services, one GPU, the authors' libraries and the test suites hidden in play | the framework's rules for a run's code |
+| Isolation | none: RATs runs in its checkout with the network | the actor's sandbox: read-only checkout, no network but the endpoint and the row's services, one GPU, no key, the authors' libraries and key files hidden, the test suites and LIBERO-PRO's perturbation specs hidden in play | the framework's rules for a run's code |
 | Not ported | MolmoSpaces, the real robot, the plug-in mode | — | scope |
 
 ## What it is not
 
 The final library is what RATs' play produced; nothing selects it on held-out data. Validation and test scores are
-RATs' own success flags. Play and validation share LIBERO's original scenes (see Data splits), so a validation score
-is not a held-out estimate. One model plays every role here, so results are not the paper's numbers; the first
+LIBERO's own check as RATs' process reports it. Play and validation share LIBERO's objects and fixtures (see Data
+splits), so a validation score is not a held-out estimate. One model plays every role here, so results are not the paper's numbers; the first
 evaluation is on the framework's row (GLM 5.3 Flash). That model sees images but no video, and it thinks before it
 answers: RATs caps some replies at 1,600 tokens (the per-step verifier's `max_tokens`), which its thinking can use
 up, and RATs then reads an empty reply (its log: `empty content with finish_reason='length'`).

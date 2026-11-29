@@ -1,8 +1,10 @@
 """The judge, on the host: what the RATs actor returned (hermit/agent/evolver/methods/rats/actor.py).
 
-- An exec row (validation, test) scores the share of its trials whose native LIBERO success check passed in RATs'
-  process (RATS_VERIFIER_STRICT_BENCHMARK=1: only `task_completed` counts, as RATs' LIBERO-PRO evaluation counts it);
-  a trial that never ran (RATs crashed, the row timed out) counts as failed.
+- An exec row (validation, test) scores the share of its trials that LIBERO's own check passed in RATs' process:
+  RATs' Verifier counts its native vote alone there (task_completed, or reward >= 0.99, behind RATs' gate that the
+  program ran; the runner's seam 4, what RATs' docs set RATS_VERIFIER_STRICT_BENCHMARK=1 for), and a trial counts when
+  RATs' verdict and its last verification's native check both say success; a trial that never ran (RATs crashed, the
+  row timed out) counts as failed.
 - A play row scores 1 when RATs judged its self-proposed task solved, else 0: RATs' play success rate, a record of
   play (the Evolver applies every iteration's update, as RATs does), not an objective.
 

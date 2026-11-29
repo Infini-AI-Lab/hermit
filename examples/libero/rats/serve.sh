@@ -4,14 +4,22 @@
 # for play (and RATS_GRASP=graspnet evaluations), GraspGen (5556) for evaluation. A port already listening is left as
 # it is (another RATs run's services serve this one too).
 #
+# They run outside the RATs actor's sandbox, and RATs' programs inside it reach them (README.md, "Trust"): each starts
+# with a clean environment (the few variables below, never a key, a token or a secret of this shell's), and GraspGen
+# with graspgen_guard.py, which refuses the one request of its protocol that would run code (an object array, which
+# msgpack_numpy unpickles).
+#
 #   RATS_ROOT=/path/to/RATs RATS_SERVER_GPU=1 ./serve.sh             # all four
 #   RATS_SERVICES="sam3 graspnet pyroki" ./serve.sh                  # some of them
 #   ./serve.sh stop                                                  # the ones this script started
 #
 # Variables: RATS_SERVER_GPU (the GPU their models load on; default 0), RATS_OUT (logs and pids under services/;
 # default runs/ here), HF_HOME (where SAM3's checkpoint is: facebook/sam3 on Hugging Face, gated; accept its terms,
-# then download it once with your token), GRASPGEN_ROOT, GRASPGEN_MODELS_DIR (NVlabs/GraspGen with its .venv, and its
-# GraspGenModels: by default beside RATS_ROOT; README.md).
+# then download it once with your token: the services get no token), GRASPGEN_ROOT, GRASPGEN_MODELS_DIR
+# (NVlabs/GraspGen with its .venv, and its GraspGenModels: by default beside RATS_ROOT; README.md). Besides these and
+# the ones each service is started with, a service sees PATH, HOME, USER, LANG, LC_ALL, TMPDIR, XDG_CACHE_HOME,
+# HF_HUB_OFFLINE, TORCH_HOME, ROBOT_DESCRIPTIONS_CACHE, CUDA_HOME, LD_LIBRARY_PATH and GRASPGEN_GRIPPER_CONFIG when
+# set, and nothing else of this shell's.
 set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${RATS_OUT:-$HERE/runs}"
@@ -33,13 +41,20 @@ fi
 RATS_ROOT="$(cd "$RATS_ROOT" && pwd)"
 GPU="${RATS_SERVER_GPU:-0}"
 GRASPGEN_ROOT="${GRASPGEN_ROOT:-$(dirname "$RATS_ROOT")/GraspGen}"
+GRASPGEN_PYTHON="${GRASPGEN_PYTHON:-$GRASPGEN_ROOT/.venv/bin/python}"
 declare -A PORT=([sam3]=8114 [graspnet]=8115 [pyroki]=8116 [graspgen]=5556)
 declare -A CODE=(
   [sam3]="from rats.serving.launch_sam3_server import main; main(device='cuda', port=8114, host='127.0.0.1')"
   [graspnet]="from rats.serving.launch_contact_graspnet_server import main; main(device='cuda', port=8115, host='127.0.0.1')"
   [pyroki]="from rats.serving.launch_pyroki_server import main; main(robot='panda_description', target_link='panda_hand', port=8116, host='127.0.0.1')"
-  [graspgen]="from rats.serving.launch_graspgen_server import main; main(port=5556, host='127.0.0.1', graspgen_root='$GRASPGEN_ROOT')"
+  [graspgen]="from rats.serving.launch_graspgen_server import main; main(port=5556, host='127.0.0.1', graspgen_root='$GRASPGEN_ROOT', python='$HERE/graspgen-python')"
 )
+# The services' environment: these of this shell's when set, nothing else (no key, no token)
+CLEAN=(env -i)
+for name in PATH HOME USER LANG LC_ALL TMPDIR XDG_CACHE_HOME HF_HOME HF_HUB_OFFLINE TORCH_HOME ROBOT_DESCRIPTIONS_CACHE \
+            CUDA_HOME LD_LIBRARY_PATH GRASPGEN_MODELS_DIR GRASPGEN_GRIPPER_CONFIG; do
+  [[ -z "${!name+x}" ]] || CLEAN+=("$name=${!name}")
+done
 started=()
 for name in ${RATS_SERVICES:-sam3 graspnet pyroki graspgen}; do
   [[ -n "${PORT[$name]:-}" ]] || { echo "unknown service $name (sam3 graspnet pyroki graspgen)" >&2; exit 2; }
@@ -47,9 +62,9 @@ for name in ${RATS_SERVICES:-sam3 graspnet pyroki graspgen}; do
   if up "$port"; then echo "[$name] already listening on $port"; continue; fi
   echo "[$name] starting on 127.0.0.1:$port (GPU $GPU), log $LOGS/$name.log"
   # the subshell becomes the server (exec): its pid is the server's, and it holds none of this script's descriptors
-  (cd "$RATS_ROOT" && CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH="$RATS_ROOT" MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 exec nohup .venv/bin/python -c "${CODE[$name]}" \
-     < /dev/null > "$LOGS/$name.log" 2>&1) &
+  (cd "$RATS_ROOT" && exec "${CLEAN[@]}" CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH="$RATS_ROOT" MUJOCO_GL=egl \
+     PYOPENGL_PLATFORM=egl TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 HERMIT_GRASPGEN_PYTHON="$GRASPGEN_PYTHON" \
+     "$(command -v nohup)" "$RATS_ROOT/.venv/bin/python" -c "${CODE[$name]}" < /dev/null > "$LOGS/$name.log" 2>&1) &
   echo $! > "$LOGS/$name.pid"
   started+=("$name")
 done

@@ -75,10 +75,10 @@ case "$(cd "$OUT" && pwd -P)/" in                 # the sandbox shows RATs' chec
   "$(cd "$RATS_ROOT" && pwd -P)"/*) echo "RATS_OUT ($OUT) lies inside RATS_ROOT: keep the runs elsewhere" >&2; exit 2 ;;
 esac
 
-# The rows and splits the configs read (rows.py here), one folder per RATS_ROWS_ARGS
-# (e.g. "--play 20 --test-states 0-4"), written once and then only read: runs started side by side (training, a
-# baseline's evaluation) share it, and none rewrites another's
-KEY="$(printf '%s' "${RATS_ROWS_ARGS:-}" | sha1sum | cut -c1-12)"
+# The rows and splits the configs read (rows.py here), one folder per RATS_ROWS_ARGS (e.g. "--play 20
+# --test-states 0-4") and version of rows.py, written once and then only read: runs started side by side (training,
+# a baseline's evaluation) share it, and none rewrites another's
+KEY="$( (cat "$HERE/rows.py"; printf '%s' "${RATS_ROWS_ARGS:-}") | sha1sum | cut -c1-12)"
 ROWS="$OUT/rows/$KEY"
 if [[ ! -f "$ROWS/done" ]]; then
   TMP="$OUT/rows/.tmp-$$"

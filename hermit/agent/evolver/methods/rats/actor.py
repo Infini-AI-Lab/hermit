@@ -12,15 +12,19 @@ A row is one of two modes (examples/libero/rats/rows.py writes them):
   and the Evolver makes it the adapter.
 - `exec`: RATs Exec on one LIBERO task with the library frozen (the LIBERO-PRO batch driver's job:
   --fixed-task --no-skill-reuse --no-failure-memory), its `trials` trials in one process, trial j in the task's init
-  state `first_state` + j. The output is the number of trials whose native success check passed
-  (RATS_VERIFIER_STRICT_BENCHMARK=1).
+  state `first_state` + j. The output is the number of trials that LIBERO's own check passed: RATs' Verifier counts
+  its native vote alone (the runner's seam 4, what RATs' docs set RATS_VERIFIER_STRICT_BENCHMARK=1 for), and a trial
+  counts when RATs' verdict and its last verification's native check both say success.
 
 The sandbox shows RATs' checkout and venv read-only, less what no row may read (its git history, its runs, the skill
-libraries the authors learned, and in play every LIBERO-PRO suite besides the original LIBERO ones), writes only the
-row's RATs output directory, reaches no network but the model endpoint and RATs' vision services on their loopback
-ports, and sees one GPU (none with `render: cpu`, which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes to an endpoint of this process (hermit.agent.base.endpoint, over
-one Direct call each, Layer 1) that sends it to the run's model with the provider's key, which the sandbox never holds,
-and counts its tokens and cost.
+libraries the authors learned, provider key files, and in play every LIBERO-PRO suite besides the original LIBERO
+ones and LIBERO-PRO's perturbation specs), writes only the row's RATs output directory, reaches no network but the
+model endpoint and the loopback ports of the vision services the row's RATs config names (its api_servers), and sees
+one GPU (none with `render: cpu`, which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes to an
+endpoint of this process (hermit.agent.base.endpoint, over one Direct call each, Layer 1) that sends it to the run's
+model with the provider's key, which the sandbox never holds, and counts its tokens and cost. The vision services run
+outside the sandbox (examples/libero/rats/serve.sh starts them, with no key in their environment); what RATs' process
+sends them is their request protocol (examples/libero/rats/README.md, "Trust").
 
 Log: result.json (what each iteration returned), RATs' records of the iteration(s) it ran (iteration_<n>.json,
 final_summary.json, report.md), runner.log, the handed-back adapter/ (play) and sandbox/ (the sandbox's records);
@@ -47,16 +51,20 @@ RUNNER = HERE / "runner.py"
 # RATs Exec on LIBERO-PRO with the reduced API and GraspGen (the batch driver's default)
 PLAY_CONFIG = "env_configs/libero/rats_libero_play.yaml"
 EXEC_CONFIG = "env_configs/libero/rats_libero_pro_nonpriv.yaml"
-# RATs' vision services on their fixed loopback ports: SAM3, Contact-GraspNet, PyRoki, GraspGen, Molmo
-SERVICE_PORTS = (8114, 8115, 8116, 5556, 8122)
 # Mesa's EGL vendor file (glvnd): as the only EGL vendor, RATs' MuJoCo renders with Mesa's llvmpipe on the CPU
 MESA_EGL_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 # What of RATs' checkout no row reads: its git history (and the submodules' under it), its runs and their logs, the
 # libraries its authors learned (capx-baseline's preserved ones; skill_library's learned files are found by content),
 # LIBERO's demonstrations when downloaded
 HIDDEN = (".git", "outputs", "logs", "rats-cache", "capx-baseline/skill_libraries", "capx-baseline/outputs",
-          "rats/third_party/LIBERO-PRO/libero/datasets")
+          "rats/third_party/LIBERO-PRO/libero/datasets",
+          # provider keys RATs loads when present (scripts/run_rats.py reads .env, rats/agents/base_agent.py
+          # .openrouterkey): its calls go to the actor's endpoint, which holds the run's key
+          ".env", ".openrouterkey")
 LIBERO_FILES = "rats/third_party/LIBERO-PRO/libero/libero"
+# LIBERO-PRO's perturbation specs (perturbation.py's input; RATs reads none): ood_task.yaml repeats the test `_task`
+# suites' instructions and goals, hidden in play with the test suites' BDDL files
+LIBERO_PRO_SPECS = "rats/third_party/LIBERO-PRO/libero_ood"
 # The original LIBERO suites: play's bootstrap scene and the validation rows; play sees no other suite's BDDL or
 # init states (LIBERO-PRO's perturbations, the test rows)
 ORIGINAL_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90")
@@ -308,16 +316,18 @@ class RatsActor(Agent):
         out, home = scratch / "rats", scratch / "home"
         for d in (log, out, home / "tmp"):
             d.mkdir(parents=True, exist_ok=True)
-        args, shown = self._prepare(task, mode, adapter, root, out, scratch)
+        args, shown, services = self._prepare(task, mode, adapter, root, out, scratch)
         spec = self._model()
         rats_model, dialect = self._rats_model(spec)
         render = self._render()
         from hermit.agent.base.endpoint import ChatEndpoint
         from hermit.agent.model.direct import Direct
         from hermit.agent.model.llm import ChatClient
+        # RATs gives a call up after 200 s (its requests' timeout, rats/agents/base_agent.py), and the endpoint
+        # gives the provider's call up with it: the provider's call is bounded alike
         meter = _Meter(ChatClient.from_spec(spec, max_retries=int(p.get("max_retries", 4)),
                                             retry_wait=float(p.get("retry_wait", 4.0)), retry_wait_max=60.0,
-                                            timeout=float(p.get("call_timeout_s", 900))))
+                                            timeout=float(p.get("call_timeout_s", 200))))
         gpus = self.gpus() if render == "gpu" else None        # cpu: no GPU, no GPU slot
         gpu = gpus.take() if gpus is not None else None
         endpoint = held = None
@@ -327,7 +337,7 @@ class RatsActor(Agent):
             command = [str(python), str(RUNNER), mode, "--rats-root", str(root), "--out", str(out), *args]
             held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
-                                               port=endpoint.port, log=log)
+                                               ports=[endpoint.port, *services], log=log)
             timeout = float(task.get("timeout_s") or p.get("timeout_s") or
                             (PLAY_TIMEOUT_S if mode == "play" else
                              int(task.get("trials", 1)) * float(p.get("trial_timeout_s", TRIAL_TIMEOUT_S))))
@@ -361,10 +371,10 @@ class RatsActor(Agent):
                          wall_s=time.time() - started, extra=extra)
 
     def _prepare(self, task: dict, mode: str, adapter: Path | None, root: Path, out: Path,
-                 scratch: Path) -> tuple[list[str], list[Path]]:
-        """(The runner's arguments, what the sandbox shows read-only besides RATs' checkout): play lays the adapter's
-        library and state out in `out` as RATs' output directory (RATs resumes in place), exec copies the library
-        beside it, shown read-only (frozen)."""
+                 scratch: Path) -> tuple[list[str], list[Path], list[int]]:
+        """(The runner's arguments, what the sandbox shows read-only besides RATs' checkout, the vision services'
+        ports it reaches): play lays the adapter's library and state out in `out` as RATs' output directory (RATs
+        resumes in place), exec copies the library beside it, shown read-only (frozen)."""
         p = self.params
         rats_args = [str(a) for a in (p.get("rats_args") or [])]
         refused = [a for a in rats_args if a.split("=", 1)[0] in PLAY_REFUSED]
@@ -380,7 +390,7 @@ class RatsActor(Agent):
             else:                                       # no adapter: RATs' own LIBERO primitive library L0
                 shutil.copy2(root / "skill_library" / "libero_skills.json", out / "skills.json")
             config, shown = self._rats_config(p.get("play_config"), PLAY_CONFIG, root)
-            return ["--config", config, *extra], shown
+            return ["--config", config, *extra], shown, self._services(config, root)
         for key in ("suite", "task_id"):
             if task.get(key) is None:
                 raise ValueError(f"{task.get('id')}: an exec row names its `suite` and `task_id`")
@@ -397,7 +407,21 @@ class RatsActor(Agent):
         config, shown = self._rats_config(p.get("exec_config"), EXEC_CONFIG, root)
         return ["--config", config, "--skills", str(library), "--suite", str(task["suite"]), "--task",
                 str(int(task["task_id"])), "--first-state", str(first), "--trials", str(trials), *extra], \
-            [*shown, *([library.parent] if adapter is not None else [])]
+            [*shown, *([library.parent] if adapter is not None else [])], self._services(config, root)
+
+    def _services(self, config: str, root: Path) -> list[int]:
+        """The loopback ports of RATs' vision services that the row's RATs env config names (its api_servers, which
+        RATs' docs start with it), or agent.params.service_ports."""
+        if self.params.get("service_ports") is not None:
+            return [int(x) for x in self.params["service_ports"]]
+        import yaml
+        path = Path(config) if Path(config).is_absolute() else root / config
+        data = yaml.safe_load(path.read_text()) or {}
+        ports = [s.get("port") for s in (data.get("api_servers") or []) if isinstance(s, dict)]
+        if not ports or not all(isinstance(x, int) and 0 < x < 65536 for x in ports):
+            raise ValueError(f"{path}: its api_servers name no port for each vision service (agent.params."
+                             "service_ports names them instead)")
+        return sorted(set(ports))
 
     def _rats_config(self, value, default: str, root: Path) -> tuple[str, list[Path]]:
         """An env config of RATs' (its name as run_rats.py takes it; what the sandbox must show of it besides the
@@ -426,8 +450,9 @@ class RatsActor(Agent):
                "LANG": os.environ.get("LANG", "C.UTF-8"), "PYTHONPATH": str(root), "PYTHONUNBUFFERED": "1",
                "CAPX_ENV_STACK": "libero", "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
                "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1", "HERMIT_RATS_URL": url, "HERMIT_RATS_DIALECT": dialect,
-               # RATs attaches videos to its vision calls (Gemini takes them); a model that takes none gets the
-               # images and text (agent.params.video: true keeps them)
+               # RATs attaches videos to its vision calls (Gemini takes them); for a model that takes none, each is
+               # built from images, as RATs builds it without a video (the runner's seam 1; agent.params.video: true
+               # keeps the videos)
                "HERMIT_RATS_VIDEO": "1" if self.params.get("video") else "0"}
         # The robot descriptions RATs' IK loads (robot_descriptions clones them on first use; the sandbox has no
         # network): a cache fetched once on the host (README.md), read-only here
@@ -447,7 +472,9 @@ class RatsActor(Agent):
             if not vendor.is_relative_to("/usr"):          # the sandbox shows /usr
                 shown.append(vendor)
         if mode == "exec":
-            env["RATS_VERIFIER_STRICT_BENCHMARK"] = "1"   # only the native task_completed counts (docs/evaluation.md)
+            # RATs' docs' setting for its LIBERO-PRO evaluation ("counts only the native task_completed as success",
+            # docs/evaluation.md), which its code at the pinned commit never reads: the runner's seam 4 does that
+            env["RATS_VERIFIER_STRICT_BENCHMARK"] = "1"
         for name in ROLE_MODELS:
             env[name] = rats_model
         for key, value in (self.params.get("env") or {}).items():
@@ -458,17 +485,17 @@ class RatsActor(Agent):
         return env, shown
 
     def _confine(self, command: list[str], *, mode: str, root: Path, python: Path, env: dict, writable: list[Path],
-                 readable: list[Path], home: Path, gpu: int | None, port: int, log: Path):
-        """The runner in a bubblewrap sandbox of its own: (what to close after; its command; its environment)."""
+                 readable: list[Path], home: Path, gpu: int | None, ports: list[int], log: Path):
+        """The runner in a bubblewrap sandbox of its own, reaching `ports` on the loopback (the endpoint's and the
+        services'): (what to close after; its command; its environment)."""
         from hermit.sandbox import Sandbox
         venv = python.parent.parent
         hide = [root / h for h in HIDDEN] + learned_libraries(root)
         if mode == "play":
-            hide += held_out_suites(root)
-        ports = sorted({port, *(int(x) for x in (self.params.get("service_ports") or SERVICE_PORTS))})
+            hide += [*held_out_suites(root), root / LIBERO_PRO_SPECS]
         box = Sandbox(enabled=True, enforce="required", network="no-network", readable=[root, venv],
                       writable=list(writable), framework=False, gpu=[gpu] if gpu is not None else [],
-                      forward=ports, record_dir=log / "sandbox", role="rats")
+                      forward=sorted(set(ports)), record_dir=log / "sandbox", role="rats")
         box.hide = [*box.hide, *(h for h in hide if os.path.lexists(h))]
         # A venv's interpreter, by its own name; the shell runs it by that name (hermit.sandbox, #95)
         args, env = box.wrap(["/bin/sh", "-c", 'exec "$0" "$@"', *command], env=env, chdir=root, env_ports=False,
@@ -529,10 +556,14 @@ class RatsActor(Agent):
         by_iteration = {int(r["iteration"]): r for r in iterations if isinstance(r.get("iteration"), int)}
         trials = []
         for j in range(n):
-            r = by_iteration.get(first + j + 1)          # trial j: iteration first + j + 1, init state first + j
-            trials.append({"init_state": first + j, "iteration": first + j + 1, "ran": r is not None,
-                           "success": bool(r and r.get("success")), "attempts": (r or {}).get("total_attempts"),
-                           "error": (r or {}).get("error")})
+            r = by_iteration.get(first + j + 1) or {}    # trial j: iteration first + j + 1, init state first + j
+            native = r.get("native") if isinstance(r.get("native"), dict) else {}
+            # LIBERO's own check: RATs' verdict (its native vote alone, seam 4) and the last verification's native
+            # check of the scene the trial ended in
+            trials.append({"init_state": first + j, "iteration": first + j + 1, "ran": bool(r),
+                           "success": bool(r.get("success")) and bool(native.get("success")),
+                           "rats_success": bool(r.get("success")), "native": native or None,
+                           "attempts": r.get("total_attempts"), "error": r.get("error")})
         record["trials"] = trials
         record["output"] = {"mode": "exec", "suite": task.get("suite"), "task_id": task.get("task_id"),
                             "successes": sum(t["success"] for t in trials), "trials": n,
