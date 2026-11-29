@@ -17,28 +17,35 @@ only (`reaas`; HELIX's own check-service pattern, examples/maniskill_pick_place/
 
     bootstrap (step 0)  the seed repository (g0-s0) scored on the whole validation split (run_agent) and added to the
                         frontier; generation 1 planned: its parent selected, its minibatch sampled (the next step's
-                        tasks, next_tasks) and its candidate id allocated
+                        tasks, next_tasks) and its candidate id allocated. A validation run that failed leaves no
+                        frontier (HELIX's seed evaluation that raises ends its run): the bootstrap fails, and the
+                        first step stops the run
     step (generation g) the step's rollouts are the parent's run on the minibatch; then HELIX's proposal:
-                        1. no mutation when the parent is perfect on every minibatch instance (perfect_score_threshold)
+                        1. no mutation when a parent's run failed (HELIX's parent evaluation that raised: the proposal
+                           is skipped), or when the parent is perfect on every minibatch instance
+                           (perfect_score_threshold)
                         2. one mutator session with HELIX's mutation prompt: the objective, the parent's minibatch
                            scores and per-instance diagnostics (the judge's side_info), the background (the run's,
                            then this workspace and its REaaS), the task, the turn budget
-                        3. a child that changed nothing, or fails the template's check, is rejected unscored (HELIX's
-                           failed mutation and tamper check)
+                        3. a child that fails the template's check is rejected unscored (HELIX's tamper check); so is
+                           one that changed nothing, which HELIX would score as a child of its own
                         4. the child on the same minibatch (run_agent), gated by the acceptance criterion
                         5. the staged validation (val_stage_size): the child on the first validation ids, gated against
                            the parent's scores there; then the rest of the validation split
                         6. the child joins the frontier
-                        then generation g+1 is planned and its parent written into the adapter; after the last
+                        A run of the child's that failed (its pipeline or judge raised: a status other than ok, scored
+                        0 by the Trainer) is no score of the program: the child is rejected, as HELIX rejects a child
+                        whose evaluation raised, and so is one whose run_agent call raised (a missing result).
+                        Then generation g+1 is planned and its parent written into the adapter; after the last
                         generation (max_generations), or once a validation mean reaches stop_at_score, the step
                         returns `stop` with the best candidate in the adapter (trainer.allow_early_stop ends the run)
     finalize            the frontier's candidate with the highest mean validation score (ParetoFrontier.best)
 
 Nothing of the validation split reaches the mutator but what the Trainer shows every learner (the validation rows)
 and each generation's outcome: the scores are kept in Training State, which is held out of the session's view while it
-runs (the state directory is visible to it), and the step's summary, which becomes the adapter's commit message
-(visible in the history), names the gate that rejected a child but no score; the step's report (output/report.md,
-kept with the step's record) has the scores.
+runs (the state directory is visible to it, and nothing the session leaves there is kept), and the step's summary,
+which becomes the adapter's commit message (visible in the history), names the gate that rejected a child but no
+score; the step's report (output/report.md, kept with the step's record) has the scores.
 
 Training State (state/rho.json): the pool (each candidate's repository files, parent, generation and per-instance
 validation scores), the random state, the sampler's state, HELIX's proposal and mutation counters, the plan for the
@@ -64,6 +71,7 @@ from hermit.agent.base.interface import LoginFailed
 from hermit.agent.evolver.agent import AgentEvolver
 from hermit.agent.evolver.base import FinalResult, StepContext, StepResult
 from hermit.agent.evolver.dependencies import missing_dependency
+from hermit.trainer.budget import BudgetExceeded
 
 HERE = Path(__file__).resolve().parent
 STATE = "rho.json"
@@ -125,6 +133,23 @@ def _score(record: dict) -> float:
     return float((record.get("judge") or {}).get("score") or 0.0)
 
 
+def _failed(record: dict) -> bool:
+    """Whether a run failed rather than scored: its pipeline or its judge raised (the Trainer's status `error` or
+    `judge_error`, with the score 0.0, which is no score of the program)."""
+    return record.get("status") not in (None, "ok")
+
+
+def _failures(failed: list[dict], total: int) -> str:
+    """What a summary says of the runs that failed: how many, and the first one's id, status and reason."""
+    first = failed[0]
+    why = first.get("error") or (first.get("judge") or {}).get("feedback") or ""
+    return f"{len(failed)} of {total} runs failed ({first.get('id')}: {first.get('status')}: {why})"
+
+
+class RunsFailed(RuntimeError):
+    """Runs of run_agent's that failed (`_failed`): the evaluation gave no score of the program on them."""
+
+
 # --- the repository ------------------------------------------------------------------------------------------------
 
 def repository(adapter: Path) -> dict[str, str]:
@@ -180,15 +205,47 @@ def snapshot(adapter: Path) -> dict[str, tuple]:
     return out
 
 
+def _owned(root: Path, skip: tuple = ()) -> None:
+    """`root` and every folder under it (but those named in `skip`) listable and writable by their owner again: a
+    session can leave a folder it closed (mode 000), which nothing could then empty or remove."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        return
+    os.chmod(root, stat.S_IMODE(os.lstat(root).st_mode) | stat.S_IRWXU)
+    for dirpath, dirnames, _ in os.walk(root):          # top down: a folder is opened after it is made the owner's
+        for name in list(dirnames):
+            path = os.path.join(dirpath, name)
+            if name in skip or os.path.islink(path):
+                dirnames.remove(name)
+                continue
+            os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
+
+
+def _remove(path: Path) -> None:
+    """`path`, whatever it is (a folder with all it holds, a file, a link: never followed)."""
+    path = Path(path)
+    if path.is_dir() and not path.is_symlink():
+        _owned(path)
+        shutil.rmtree(path)
+    elif path.is_symlink() or path.exists():
+        path.unlink()
+
+
+def _empty(folder: Path) -> None:
+    """`folder` with nothing left in it."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    _owned(folder)
+    for entry in list(folder.iterdir()):
+        _remove(entry)
+
+
 def _restore(adapter: Path, saved: dict[str, tuple]) -> None:
     """The adapter as it was snapshotted (`snapshot`), its .git untouched."""
+    _owned(adapter, skip=(".git",))
     for entry in list(Path(adapter).iterdir()):
-        if entry.name == ".git":
-            continue
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
+        if entry.name != ".git":
+            _remove(entry)
     for rel, entry in saved.items():
         target = Path(adapter) / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -305,12 +362,10 @@ def within(batch: list[str], remaining: list[str], separator: str) -> tuple[list
 def side_info(record: dict) -> dict:
     """One minibatch instance's diagnostics for the mutation prompt (HELIX's per-example side_info): the judge's
     `side_info` (the cap-harness judge's for a `diagnostics: true` row: its feedback, whether the task was completed,
-    each seed's outcome and per-primitive trace), else its feedback; and how the run ended when it did not end well."""
+    each seed's outcome and per-primitive trace), else its feedback. (A run that failed never reaches the prompt: no
+    mutation follows it.)"""
     judge = record.get("judge") or {}
-    info = dict((judge.get("extra") or {}).get("side_info") or {}) or {"feedback": judge.get("feedback", "")}
-    if record.get("status") not in (None, "ok"):
-        info["run"] = f"{record.get('status')}: {record.get('error') or ''}".strip()
-    return info
+    return dict((judge.get("extra") or {}).get("side_info") or {}) or {"feedback": judge.get("feedback", "")}
 
 
 def max_turns_reached(log: Path) -> bool:
@@ -401,10 +456,16 @@ class RHOEvolver(AgentEvolver):
             return StepResult("failed", "rho needs the training instances (progress.remaining: chooses_tasks)")
         if set(val_ids) & set(train_ids):
             return StepResult("failed", "the validation and training instances meet")
-        seed = {"id": SEED_ID, "parent": None, "generation": 0, "files": repository(ctx.workspace.adapter),
-                "val": self._scores(ctx, val_ids)}
+        try:
+            val = self._scores(ctx, val_ids)
+        except BudgetExceeded as exc:
+            return StepResult("out_of_budget", f"the run's budget was reached in the seed's validation: {exc}"[:300])
+        except RuntimeError as exc:         # a run that failed (RunsFailed), no result, a refused call
+            # HELIX's seed evaluation that raises ends its run: without the seed's scores there is no frontier
+            return StepResult("failed", f"the seed's validation failed: {exc}"[:300])
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer")
+        seed = {"id": SEED_ID, "parent": None, "generation": 0, "files": repository(ctx.workspace.adapter), "val": val}
         rng = random.Random(int(p.get("rng_seed") or 0))
         state = {"version": 1, "train_ids": train_ids, "val_ids": val_ids, "i": -1, "mutations": 0, "generation": 0,
                  "pool": [seed], "steps": [], "rng": rng_state(rng), "sampler": None, "plan": None}
@@ -417,11 +478,11 @@ class RHOEvolver(AgentEvolver):
         p = self._params(ctx)
         state = self._load(ctx)
         if state is None:
-            return StepResult("failed", "no RHO state: a run starts with the bootstrap (step 0)")
+            # no frontier to search from: the run ends here (trainer.allow_early_stop), not one failed step at a time
+            return StepResult("stop", "no RHO state: the bootstrap did not finish (step 0's record says why)")
         if state.get("stopped"):
             return StepResult("stop", f"the search has stopped: {state['stopped']}")
-        from helix.eval_policy import ImprovementOrEqualAcceptance, StrictImprovementAcceptance
-        from helix.proposals import judge_acceptance
+        start = json.dumps(state, ensure_ascii=False)        # Training State at the step's start
         rng = rng_from(state["rng"])
         frontier = frontier_of(state["pool"], rng, p["frontier_type"])
         sampler = make_sampler(p, rng, state["sampler"])
@@ -443,39 +504,16 @@ class RHOEvolver(AgentEvolver):
         if plan.get("minibatch") and sorted(plan["minibatch"]) != sorted(minibatch):
             # the Trainer ran other tasks (it refused the plan: data.step_size below the minibatch size?)
             record["planned_minibatch"] = plan["minibatch"]
-        criterion = {"strict_improvement": StrictImprovementAcceptance(),
-                     "improvement_or_equal": ImprovementOrEqualAcceptance()}[p["acceptance_criterion"]]
-        usage: list = []
-        perfect = p.get("perfect_score_threshold")
+        usage: list = []                             # what the session spent, whatever ends the step
         saved = snapshot(adapter)                    # in memory: the session can write scratch/ and state/
         try:
-            if not records:
-                record["outcome"] = "skipped: the step ran no training instance"
-            elif perfect is not None and all(s >= float(perfect) for s in before.values()):
-                record["outcome"] = "skipped: the parent is perfect on its minibatch"
-            else:
-                session = self._mutate(ctx, p, state, parent, records)
-                usage = session.usage
-                record["mutation"] = {"status": session.status, "summary": session.summary}
-                if ctx.cancel is not None and ctx.cancel.is_set():
-                    return StepResult("failed", "stopped by the Trainer", usage=usage)
-                if session.status != "done":
-                    record["outcome"] = f"mutation failed: {session.summary}"
-                else:
-                    try:
-                        record["outcome"] = self._propose(ctx, p, state, frontier, parent, record, before, criterion,
-                                                          judge_acceptance)
-                    except LoginFailed:
-                        raise
-                    except Exception as exc:    # noqa: BLE001 — the child's runs failed (a tool refused, no result)
-                        # The step fails with what the session spent, and Training State stays at the step's start:
-                        # the generation is tried again with the next step's tasks.
-                        return StepResult("failed", f"the child's evaluation raised {type(exc).__name__}: {exc}"[:300],
-                                          usage=usage)
+            ended = self._generation(ctx, p, state, frontier, parent, records, record, before, usage, start)
         finally:
-            _restore(adapter, saved)
-            if not (ctx.workspace.state / STATE).exists():
-                self._save(ctx, state)                   # held out of the session's view (_mutate): back as it was
+            undone = self._undo(ctx, saved, start)
+        if undone:
+            return StepResult("failed", undone, usage=usage)
+        if ended is not None:
+            return ended
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer", usage=usage)
         state["generation"] = gen
@@ -499,13 +537,57 @@ class RHOEvolver(AgentEvolver):
                                   "pool": [c["id"] for c in state["pool"]]})
 
     # --- one proposal ----------------------------------------------------------------------------------------------
-    def _propose(self, ctx, p, state, frontier, parent, record, before, criterion, judge_acceptance) -> str:
+    def _generation(self, ctx, p, state, frontier, parent, records, record, before, usage, start) -> StepResult | None:
+        """HELIX's proposal for the generation: its outcome in `record`, what the session spent in `usage`; a result
+        when the step ends without the generation (stopped by the Trainer, or the run's budget reached), with Training
+        State as it was at the step's start."""
+        failed = [r for r in records if _failed(r)]
+        perfect = p.get("perfect_score_threshold")
+        if not records:
+            record["outcome"] = "skipped: the step ran no training instance"
+            return None
+        if failed:                  # HELIX's parent evaluation that raised: the proposal is skipped, its id spent
+            record["outcome"] = "skipped: the parent's " + _failures(failed, len(records))
+            return None
+        if perfect is not None and all(s >= float(perfect) for s in before.values()):
+            record["outcome"] = "skipped: the parent is perfect on its minibatch"
+            return None
+        session = self._mutate(ctx, p, parent, records, start)
+        usage.extend(session.usage)
+        record["mutation"] = {"status": session.status, "summary": session.summary}
+        if ctx.cancel is not None and ctx.cancel.is_set():
+            return StepResult("failed", "stopped by the Trainer", usage=usage)
+        if session.status != "done":
+            record["outcome"] = f"mutation failed: {session.summary}"
+            return None
+        try:
+            record["outcome"] = self._propose(ctx, p, state, frontier, parent, record, before)
+        except LoginFailed:
+            raise
+        except BudgetExceeded as exc:
+            return StepResult("out_of_budget", f"the run's budget was reached in the child's evaluation: {exc}"[:300],
+                              usage=usage)
+        except Exception as exc:    # noqa: BLE001 — a run that failed, no result, a tool refused
+            # HELIX rejects a child whose evaluation raised (ChildEvalFailedProposal), and the search goes on; a call
+            # the Trainer stopped fails the step instead (`step`, once the generation ends)
+            why = str(exc) if isinstance(exc, RunsFailed) else f"{type(exc).__name__}: {exc}"
+            record["outcome"] = f"rejected: the child's evaluation failed: {why}"[:300]
+        return None
+
+    def _propose(self, ctx, p, state, frontier, parent, record, before) -> str:
         """Steps 3-6 of HELIX's proposal on the child the session left in the adapter; the outcome."""
+        from helix.eval_policy import ImprovementOrEqualAcceptance, StrictImprovementAcceptance
+        from helix.proposals import judge_acceptance
+        criterion = {"strict_improvement": StrictImprovementAcceptance(),
+                     "improvement_or_equal": ImprovementOrEqualAcceptance()}[p["acceptance_criterion"]]
         adapter = ctx.workspace.adapter
+        _owned(adapter, skip=(".git",))              # a folder the session closed is read (and copied) as it is
         child_files = repository(adapter)
         child_dir = _copy(adapter, ctx.workspace.scratch / "child")
         _copy(child_dir, ctx.workspace.output / "child")             # kept with the step's record, accepted or not
         if child_files == parent["files"]:
+            # not HELIX's: it scores such a child (its snapshot is the parent's commit), which with ties admitted can
+            # pass every gate and enter the frontier as a second copy of its parent
             return "rejected: the mutator changed nothing"
         check = ctx.tools["check_spec"](path=str(child_dir))
         if not check["passed"]:
@@ -538,9 +620,10 @@ class RHOEvolver(AgentEvolver):
         return f"accepted as {child['id']}"
 
     # --- the mutation ----------------------------------------------------------------------------------------------
-    def _mutate(self, ctx: StepContext, p: dict, state: dict, parent: dict, records: list[dict]) -> StepResult:
+    def _mutate(self, ctx: StepContext, p: dict, parent: dict, records: list[dict], start: str) -> StepResult:
         """One mutator session over the adapter (the parent's repository), as HELIX's `mutate` runs its backend: the
-        prompt (helix.mutator.build_mutation_prompt) in a file, the session launched with the one line naming it."""
+        prompt (helix.mutator.build_mutation_prompt) in a file, the session launched with the one line naming it.
+        Training State (`start`, its text) is out of the session's view while it runs, and written back after it."""
         from helix.mutator import build_mutation_prompt
         from helix.population import EvalResult
         reaas, prune = self._reaas(ctx, p)
@@ -565,12 +648,14 @@ class RHOEvolver(AgentEvolver):
             home = ctx.workspace.scratch / "agent_home"          # fresh: no earlier generation's sessions
             self._session = {"writable": [r["workspace"] for r in reaas], "home": home,
                              "env": {"ASPIRE_SIM_URL": os.environ["ASPIRE_SIM_URL"]} if reaas else {}}
-            # Training State holds the validation scores: out of the session's view while it runs, saved back after
-            (ctx.workspace.state / STATE).unlink(missing_ok=True)
+            # Training State holds the validation scores: out of the session's view while it runs. Nothing the session
+            # leaves in the state directory is kept (it would reach later generations' sessions): Training State is
+            # written back alone after it (and again when the step ends, _undo)
+            _empty(ctx.workspace.state)
             try:
                 result = AgentEvolver.step(self, dataclasses.replace(ctx, params=params, session=None))
             finally:
-                self._save(ctx, state)
+                self._state_back(ctx, start)
             if result.status == "failed" and backend == "claude" and \
                     max_turns_reached(ctx.workspace.output / "agent-claude.jsonl") and \
                     not (ctx.cancel is not None and ctx.cancel.is_set()):
@@ -737,27 +822,55 @@ class RHOEvolver(AgentEvolver):
 
     @staticmethod
     def _scores(ctx, task_ids: list, adapter: Path | None = None) -> dict[str, float]:
-        """run_agent's scores of `task_ids` (the working copy without `adapter`), in the order given."""
+        """run_agent's scores of `task_ids` (the working copy without `adapter`), in the order given. A run that
+        failed (`_failed`) has no score of the program: RunsFailed, as HELIX's evaluation that raises."""
         if not task_ids:
             return {}
         args = {"task_ids": list(task_ids)} | ({"adapter": str(adapter)} if adapter else {})
-        got = {r["id"]: _score(r) for r in ctx.tools["run_agent"](**args)["results"]}
+        got = {r["id"]: r for r in ctx.tools["run_agent"](**args)["results"]}
         missing = [t for t in task_ids if t not in got]
         if missing:
             raise RuntimeError(f"run_agent returned no result for {missing[:5]}")
-        return {t: got[t] for t in task_ids}
+        failed = [got[t] for t in task_ids if _failed(got[t])]
+        if failed:
+            raise RunsFailed(_failures(failed, len(task_ids)))
+        return {t: _score(got[t]) for t in task_ids}
+
+    def _undo(self, ctx, saved: dict, start: str) -> str | None:
+        """After the generation: the adapter as it was (the parent, from its snapshot), the state directory holding
+        Training State alone, as it was at the step's start (`_close` writes the next); why not, when that failed."""
+        try:
+            _restore(ctx.workspace.adapter, saved)
+        except OSError as exc:
+            return f"the adapter could not be restored: {type(exc).__name__}: {exc}"[:300]
+        return self._state_back(ctx, start)
+
+    @classmethod
+    def _state_back(cls, ctx, text: str) -> str | None:
+        """The state directory emptied of what a session left there, then Training State (`text`) written back; why
+        not, when that failed."""
+        try:
+            _empty(ctx.workspace.state)
+            cls._write(ctx, text)
+        except OSError as exc:
+            return f"Training State could not be written back: {type(exc).__name__}: {exc}"[:300]
+        return None
 
     @staticmethod
     def _load(ctx) -> dict | None:
         path = ctx.workspace.state / STATE
         return json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else None
 
+    @classmethod
+    def _save(cls, ctx, state: dict) -> None:
+        cls._write(ctx, json.dumps(state, ensure_ascii=False))
+
     @staticmethod
-    def _save(ctx, state: dict) -> None:
+    def _write(ctx, text: str) -> None:
         path = ctx.workspace.state / STATE
         tmp = path.with_name(path.name + ".tmp")
-        tmp.unlink(missing_ok=True)
-        tmp.write_text(json.dumps(state, ensure_ascii=False))
+        _remove(tmp)                                 # whatever is there (a session's leftover: even a folder)
+        tmp.write_text(text)
         os.replace(tmp, path)
 
 

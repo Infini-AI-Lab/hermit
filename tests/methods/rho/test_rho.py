@@ -14,6 +14,7 @@ import random
 import shutil
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -283,7 +284,8 @@ def manifest_params(**overrides) -> dict:
 
 class World:
     """The Trainer's side of RHO's calls: the workspace, the tools (run_agent scores a repository with `solves`;
-    check_spec is the template's), the validation rows, and each step's rollouts written as its material."""
+    check_spec is the template's), the validation rows, and each step's rollouts written as its material. An instance
+    in `fail` (id -> status) has runs that fail, as the Trainer records them: that status, the score 0.0."""
 
     def __init__(self, tmp: Path, **params):
         tmp.mkdir(parents=True, exist_ok=True)
@@ -297,18 +299,26 @@ class World:
         (tmp / "validation" / "tasks.jsonl").write_text("".join(json.dumps({"id": i}) + "\n" for i in VAL))
         self.params = manifest_params(**params)
         self.remaining = list(TRAIN)
+        self.fail: dict[str, str] = {}
+        self.cancel = None
+
+    def result(self, t: str, files: dict) -> dict:
+        if t in self.fail:          # run_agent shows `error` for an `error` run; a judge's error is in its feedback
+            return {"id": t, "status": self.fail[t], "judge": {"score": 0.0, "feedback": "the judge failed: OSError: "
+                                                                                  "the simulator service is unreachable"},
+                    **({"error": "RuntimeError: the pipeline failed"} if self.fail[t] == "error" else {})}
+        return {"id": t, "status": "ok", "judge": {"score": solves(files, t), "feedback": "", "extra": {}}}
 
     def run_agent(self, task_ids, adapter=None):
         files = E.repository(Path(adapter) if adapter else self.ws.adapter)
         self.calls.append((list(task_ids), adapter))
         assert all(t in TRAIN or t in VAL for t in task_ids)
-        return {"results": [{"id": t, "status": "ok", "judge": {"score": solves(files, t), "feedback": "",
-                                                                 "extra": {}}} for t in task_ids]}
+        return {"results": [self.result(t, files) for t in task_ids]}
 
     def ctx(self, step: int, progress: Progress | None = None) -> StepContext:
         tools = {"run_agent": self.run_agent, "check_spec": lambda path: spec(path)}
         return StepContext(workspace=self.ws, access=Access(validation=self.tmp / "validation"), tools=tools,
-                           params=self.params, base=self.tmp,
+                           params=self.params, base=self.tmp, cancel=self.cancel,
                            progress=progress or Progress(1, step, not self.remaining, tuple(self.remaining)))
 
     def bootstrap(self, evolver) -> StepResult:
@@ -324,7 +334,7 @@ class World:
         step_dir.mkdir(parents=True)
         for i in ids:
             score = solves(files, i)
-            (step_dir / f"{i}.json").write_text(json.dumps({
+            (step_dir / f"{i}.json").write_text(json.dumps(self.result(i, files) if i in self.fail else {
                 "id": i, "status": "ok", "judge": {"score": score, "feedback": f"{int(score)}/1 training seeds",
                                                    "extra": {"side_info": {"task_completed": bool(score)}}}}))
         current = self.ws.learning_material / "current"
@@ -359,7 +369,8 @@ def mutator(monkeypatch):
         examples = [line.split("Example ", 1)[1] for line in prompt.splitlines() if line.startswith("### Example ")]
         seen.append({"prompt": prompt, "launch": launch, "examples": examples, "params": ctx.params,
                      "settings": self.settings(ctx, ctx.params.get("backend", "codex")),
-                     "state_hidden": not (ctx.workspace.state / E.STATE).exists()})
+                     "state_hidden": not (ctx.workspace.state / E.STATE).exists(),
+                     "state": sorted(f.name for f in ctx.workspace.state.iterdir())})
         if session.edit == "break":
             _append(ctx, "import os")
         elif session.edit == "solve":
@@ -498,32 +509,150 @@ def test_each_gate_rejects_and_the_parent_stays(tmp_path, monkeypatch, mutator):
     assert [c[0] for c in world.calls[1:]] == [state["plan"]["minibatch"], VAL[:3]]   # never the rest
 
 
+SPENT = [Usage(model="m", input_tokens=10, output_tokens=5, calls=1)]       # what a mutator session spent
+UNREACHABLE = "judge_error: the judge failed: OSError: the simulator service is unreachable"
+
+
+def _spending(monkeypatch, mutator, after=None):
+    """The mutator fixture's session, reporting SPENT; `after(ctx)` runs once it has edited."""
+    session = mutator.session
+
+    def spending(self, ctx):
+        out = session(self, ctx)
+        if after is not None:
+            after(ctx)
+        return dataclasses.replace(out, usage=SPENT)
+    monkeypatch.setattr(AgentEvolver, "step", spending)
+
+
 @needs_helix
-def test_a_child_whose_runs_fail_fails_the_step_and_keeps_the_sessions_spend(tmp_path, monkeypatch, mutator):
-    """A run_agent call that raises on the child (a tool refused once the Trainer stops the call, a missing result)
-    fails the step, and the step still reports what the mutator session spent: raised out of the step, the usage was
-    lost and the budget never counted the session. Training State stays at the step's start (the generation is tried
-    again), and the child is not left in the adapter."""
+def test_a_run_that_failed_is_no_score_and_its_child_is_rejected_as_helix_rejects_it(tmp_path, monkeypatch, mutator):
+    """A run whose pipeline or judge raised (the Trainer's status error or judge_error, scored 0.0) is no score of the
+    program. A parent's skips the generation's proposal (HELIX's parent evaluation that raised: no mutation); a
+    child's, on its minibatch or its validation, rejects the child, as HELIX rejects a child whose evaluation raised,
+    and so does a run_agent call that raised. The generation is spent, the session's usage kept, the next generation
+    planned from HELIX's own draw, and no zero of a failed run enters the frontier."""
+    world = World(tmp_path / "parent")
+    evolver = E.RHOEvolver()
+    planned = world.bootstrap(evolver).next_tasks
+    world.fail[planned[1]] = "error"
+    result = world.step_with(evolver, planned)
+    state = world.state()
+    assert result.status == "done" and not mutator.seen and result.usage == []
+    assert state["steps"][-1]["outcome"] == (f"skipped: the parent's 1 of 2 runs failed ({planned[1]}: error: "
+                                             "RuntimeError: the pipeline failed)")
+    assert (state["generation"], state["plan"]["generation"]) == (1, 2) and result.next_tasks
+    for case, ids in (("minibatch", "1 of 2"), ("validation", "1 of 6"), ("raised", None)):
+        world = World(tmp_path / case)
+        evolver = E.RHOEvolver()
+        planned = world.bootstrap(evolver).next_tasks
+        failing = planned[0] if case == "minibatch" else VAL[-1]
+        _spending(monkeypatch, mutator, lambda ctx, w=world, f=failing: w.fail.update({f: "judge_error"}))
+        if case == "raised":
+            world.run_agent = lambda task_ids, adapter=None: {"results": []}       # no result at all
+        result = world.step_with(evolver, planned)
+        state = world.state()
+        why = f"{ids} runs failed ({failing}: {UNREACHABLE})" if ids else \
+            f"RuntimeError: run_agent returned no result for {planned[:2]}"
+        assert state["steps"][-1]["outcome"] == f"rejected: the child's evaluation failed: {why}", case
+        assert result.status == "done" and result.usage == SPENT, case
+        assert [c["id"] for c in state["pool"]] == ["g0-s0"] and state["generation"] == 1, case
+        assert len({t.split("__")[0] for t in result.next_tasks}) == 2, case      # HELIX's stratified draw
+        assert "SOLVES" not in (world.ws.adapter / "solver" / "common.py").read_text(), case   # the parent, back
+
+
+@needs_helix
+def test_a_step_stopped_or_out_of_budget_keeps_the_sessions_spend_and_training_state(tmp_path, monkeypatch, mutator):
+    """The Trainer stopping the call (its cancel set, the tools refusing) or the run's budget reached in the child's
+    evaluation: the step ends without its generation and with what the session spent (raised out of the step, the
+    usage was lost and the budget never counted the session), and Training State is as it was at the step's start."""
+    from hermit.agent.base.tool import ToolError
+    from hermit.trainer.budget import BudgetExceeded
+    _spending(monkeypatch, mutator)
+    for case, status, summary in (("stopped", "failed", "stopped by the Trainer"),
+                                  ("budget", "out_of_budget", "the run's budget was reached in the child's evaluation: "
+                                                              "usd 5.0 of 5.0")):
+        world = World(tmp_path / case)
+        world.cancel = threading.Event()
+        evolver = E.RHOEvolver()
+        planned = world.bootstrap(evolver).next_tasks
+        before = world.state()
+        scores = world.run_agent
+
+        def refusing(task_ids, adapter=None, case=case, world=world, scores=scores):
+            if adapter is None:
+                return scores(task_ids, adapter)
+            if case == "budget":
+                raise BudgetExceeded("usd 5.0 of 5.0")
+            world.cancel.set()
+            raise ToolError("the call was stopped by the Trainer (budget or timeout)")
+        world.run_agent = refusing
+        result = world.step_with(evolver, planned)
+        assert (result.status, result.summary, result.usage) == (status, summary, SPENT), case
+        assert world.state() == before, case
+        assert sorted(f.name for f in world.ws.state.iterdir()) == [E.STATE], case
+        assert "SOLVES" not in (world.ws.adapter / "solver" / "common.py").read_text(), case
+
+
+@needs_helix
+def test_a_seed_whose_validation_failed_leaves_no_frontier_and_the_first_step_stops(tmp_path, mutator):
+    """HELIX's seed evaluation that raises ends its run: here the bootstrap fails, naming the run, and the first step,
+    which finds no frontier, stops the run (rather than fail every step after it, each with its rollouts)."""
+    world = World(tmp_path)
+    world.fail[VAL[2]] = "judge_error"
+    evolver = E.RHOEvolver()
+    result = world.bootstrap(evolver)
+    assert result.status == "failed" and not (world.ws.state / E.STATE).exists()
+    assert result.summary == f"the seed's validation failed: 1 of 6 runs failed ({VAL[2]}: {UNREACHABLE})"
+    stopped = world.step_with(evolver, TRAIN[:2])
+    assert stopped.status == "stop" and not mutator.seen
+    assert stopped.summary == "no RHO state: the bootstrap did not finish (step 0's record says why)"
+
+
+@needs_helix
+def test_nothing_a_session_leaves_in_training_state_or_the_adapter_is_kept(tmp_path, monkeypatch, mutator):
+    """The session may write the state directory, as it may the adapter. A note it leaves there would reach every
+    later generation's session, of any lineage; a folder where Training State's temporary file goes would stop every
+    later step; a folder it closes (mode 000) could not be emptied, and the step would raise. None of it is kept: the
+    step ends with Training State alone in the state directory and the parent whole in the adapter, and the next
+    session finds the state directory empty."""
     world = World(tmp_path)
     evolver = E.RHOEvolver()
     planned = world.bootstrap(evolver).next_tasks
-    before = world.state()
-    spent = [Usage(model="m", input_tokens=10, output_tokens=5, calls=1)]
-    session = mutator.session
-    monkeypatch.setattr(AgentEvolver, "step", lambda self, ctx: dataclasses.replace(session(self, ctx), usage=spent))
-    scores = world.run_agent
+    before = E.snapshot(world.ws.adapter)
 
-    def refusing(task_ids, adapter=None):
-        if adapter is not None:
-            raise RuntimeError("run_agent refused: the call was stopped")
-        return scores(task_ids, adapter)
-    world.run_agent = refusing
+    def leave(self, ctx):
+        state = ctx.workspace.state
+        (state / "notes.md").write_text("generation 1 tried the drawer\n")
+        (state / (E.STATE + ".tmp")).mkdir()
+        for folder in (state / "closed", ctx.workspace.adapter / "solver" / "closed"):
+            folder.mkdir()
+            (folder / "kept.py").write_text("x = 1\n")
+            folder.chmod(0)
+        return StepResult("done", "left things", usage=SPENT)
+    monkeypatch.setattr(AgentEvolver, "step", leave)
     result = world.step_with(evolver, planned)
-    assert result.status == "failed" and result.usage == spent
-    assert result.summary == "the child's evaluation raised RuntimeError: run_agent refused: the call was stopped"
-    after = world.state()
-    assert (after["plan"], after["steps"], after["pool"]) == (before["plan"], before["steps"], before["pool"])
-    assert "SOLVES" not in (world.ws.adapter / "solver" / "common.py").read_text()
+    assert result.status == "done" and result.usage == SPENT
+    assert world.state()["steps"][-1]["outcome"] == "rejected at the minibatch gate (0 vs the parent's 0)"
+    assert sorted(f.name for f in world.ws.state.iterdir()) == [E.STATE]
+    assert E.snapshot(world.ws.adapter) == before
+    monkeypatch.setattr(AgentEvolver, "step", mutator.session)
+    world.step_with(evolver, result.next_tasks)
+    assert mutator.seen[-1]["state"] == [] and world.state()["generation"] == 2
+
+
+@needs_helix
+def test_an_adapter_that_cannot_be_restored_fails_the_step_with_the_sessions_spend(tmp_path, monkeypatch, mutator):
+    """Whatever ends the generation, the parent is put back in the adapter; when that fails the step fails (the
+    Trainer commits nothing of it), with what the session spent."""
+    world = World(tmp_path)
+    evolver = E.RHOEvolver()
+    planned = world.bootstrap(evolver).next_tasks
+    _spending(monkeypatch, mutator)
+    monkeypatch.setattr(E, "_restore", lambda adapter, saved: (_ for _ in ()).throw(PermissionError("denied")))
+    result = world.step_with(evolver, planned)
+    assert (result.status, result.summary, result.usage) == \
+        ("failed", "the adapter could not be restored: PermissionError: denied", SPENT)
 
 
 @needs_helix
@@ -699,11 +828,14 @@ def test_the_mutators_simulator_runs_each_training_task_on_its_training_seeds_on
 
 # --- the Trainer runs it ----------------------------------------------------------------------------------------------
 
-@needs_helix
-def test_a_whole_training_run_evolves_the_repository_on_the_trainer(tmp_path, mutator):
-    """From the run config through the Trainer: the bootstrap's plan is the first step's tasks, each step one
-    generation, the run stops after its generations, finalize hands back the best candidate, and the rollouts are
-    training instances only (the validation split runs through run_agent alone)."""
+JUDGE = ("def score(task, output):\n"
+         "    program = (output.extra or {}).get('task', {}).get('fix_code') or ''\n"
+         "    ok = f\"SOLVES {task['group']}\" in program\n"
+         "    return {'score': float(ok), 'feedback': f'{int(ok)}/1', 'side_info': {'task_completed': ok}}\n")
+
+
+def toy_trainer(tmp_path, judge: str = JUDGE, **params):
+    """The rho Evolver's run on the stand-in world from a run config, through the Trainer (no sandbox)."""
     from hermit.config import Config
     from hermit.trainer.trainer import Trainer
     rows = [{"id": i, "group": i.split("__")[0], "suite": "s", "task_id": 0, "eval_seeds": i.split("__s")[1]}
@@ -712,20 +844,24 @@ def test_a_whole_training_run_evolves_the_repository_on_the_trainer(tmp_path, mu
     (tmp_path / "train.txt").write_text("".join(f"{i}\n" for i in TRAIN))
     (tmp_path / "val.txt").write_text("".join(f"{i}\n" for i in VAL))
     (tmp_path / "objective.md").write_text("Solve every task.\n")
-    (tmp_path / "judge.py").write_text(
-        "def score(task, output):\n"
-        "    program = (output.extra or {}).get('task', {}).get('fix_code') or ''\n"
-        "    ok = f\"SOLVES {task['group']}\" in program\n"
-        "    return {'score': float(ok), 'feedback': f'{int(ok)}/1', 'side_info': {'task_completed': ok}}\n")
+    (tmp_path / "judge.py").write_text(judge)
     config = {"data": {"tasks": "tasks.jsonl", "train": "train.txt", "val": "val.txt", "step_size": 2,
                        "shuffle": False},
               "template": str(TEMPLATE),
               "agent": {"name": "hermit.agent.evolver.methods.rho.policy:run", "concurrency": 1},
               "judge": {"path": "judge.py"}, "sandbox": {"enabled": False},
-              "evolver": {"name": "rho", "params": {"objective": "objective.md", "max_generations": 2}},
+              "evolver": {"name": "rho", "params": {"objective": "objective.md", "max_generations": 2, **params}},
               "trainer": {"run_name": "rho-toy", "output_dir": "runs", "epochs": 1, "allow_early_stop": True}}
     (tmp_path / "run.yaml").write_text(yaml.safe_dump(config))
-    trainer = Trainer(Config.load(tmp_path / "run.yaml"), log=lambda *_: None)
+    return Trainer(Config.load(tmp_path / "run.yaml"), log=lambda *_: None)
+
+
+@needs_helix
+def test_a_whole_training_run_evolves_the_repository_on_the_trainer(tmp_path, mutator):
+    """From the run config through the Trainer: the bootstrap's plan is the first step's tasks, each step one
+    generation, the run stops after its generations, finalize hands back the best candidate, and the rollouts are
+    training instances only (the validation split runs through run_agent alone)."""
+    trainer = toy_trainer(tmp_path)
     summary = trainer.train()
     steps = [json.loads(line) for line in (trainer.run_dir / "steps.jsonl").read_text().splitlines()]
     assert [s.get("bootstrap", False) for s in steps] == [True, False, False]
@@ -736,10 +872,28 @@ def test_a_whole_training_run_evolves_the_repository_on_the_trainer(tmp_path, mu
     solved = mutator.seen[0]["examples"][0].split("__")[0]              # g1-s1's: its minibatch's first task
     assert steps[1]["rollout"]["scores"] == {i: 0.0 for i in steps[1]["tasks"]}        # the seed's rollouts
     assert steps[2]["rollout"]["scores"] == {i: float(i.startswith(solved + "__")) for i in steps[2]["tasks"]}
-    assert mutator.seen and all(m["state_hidden"] for m in mutator.seen)
+    assert mutator.seen and all(m["state_hidden"] and m["state"] == [] for m in mutator.seen)
     final = (trainer.ws.adapter / "solver" / "common.py").read_text()
     assert final.count("# SOLVES") == 2 and summary["finalize"].startswith("g2-s2, the best validation mean")
     assert not any("validation mean" in s["evolver"]["summary"] for s in steps)   # the commit messages
+
+
+@needs_helix
+def test_on_the_trainer_a_seed_whose_validation_failed_ends_the_run_at_the_first_step(tmp_path, mutator):
+    """The judge raises on a validation instance (the simulator service gone): the bootstrap fails, and the run ends
+    at its first step, instead of running the rest of the epoch's steps (each with its rollouts) to no search."""
+    judge = JUDGE + ("_score = score\n\n\ndef score(task, output):\n"
+                     f"    if task['id'] == {VAL[0]!r}:\n"
+                     "        raise OSError('the simulator service is unreachable')\n"
+                     "    return _score(task, output)\n")
+    trainer = toy_trainer(tmp_path, judge=judge)
+    summary = trainer.train()
+    steps = [json.loads(line) for line in (trainer.run_dir / "steps.jsonl").read_text().splitlines()]
+    assert [(s.get("bootstrap", False), s["status"]) for s in steps] == [(True, "failed"), (False, "stop")]
+    assert steps[0]["evolver"]["summary"].startswith(f"the seed's validation failed: 1 of 6 runs failed ({VAL[0]}: "
+                                                     "judge_error")
+    assert summary["stop_reason"] == "the Evolver stopped the run (allow_early_stop)" and not mutator.seen
+    assert summary["finalize"] == "no RHO generation ran; current adapter"
 
 
 # --- the LIBERO configs -----------------------------------------------------------------------------------------------
@@ -787,6 +941,12 @@ def test_the_rho_configs_read_its_rows_and_name_the_policy_the_judge_and_the_eng
     assert loaded["run_warm.yaml"]["start_from"] == "$ASPIRE_OUT/rho-libero/checkout"
     assert loaded["run_warm.yaml"]["trainer"]["run_name"] != loaded["run.yaml"]["trainer"]["run_name"]
     folder = LIBERO / "rho"
+    # each evaluation the README runs keeps its own eval/<adapter>/ records, and only the test split's is the card's
+    block = (folder / "README.md").read_text().split("```bash\n", 1)[1].split("```", 1)[0].replace("\\\n", " ")
+    evals = [line for line in block.splitlines() if "./launch.sh eval" in line]
+    labels = [line.split("--adapter ", 1)[1].split()[0].replace("/", "_") for line in evals]
+    assert len(labels) == len(set(labels)) == 3, labels
+    assert [("data.test=" in line) for line in evals if "--adapter final" in line] == [False], evals
     shown = [folder / "task-info" / "README.md", folder / "objective.md", folder / "background.md",
              *(f for f in METHOD.rglob("*") if f.is_file() and f.suffix in (".py", ".yaml", ".md"))]
     for f in shown:

@@ -16,11 +16,18 @@ ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=smoke.yaml ./launch.sh                     # two 
 ASPIRE_SIM_GPU=0 ./launch.sh                                              # lane 1: run.yaml, 31 generations
 ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_warm.yaml ./launch.sh                  # lane 2: from lane 1's final adapter
 ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval --adapter final     # LIBERO-Pro: the test split
-ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval data.test=splits/test_base.txt --adapter final
+ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval data.test=splits/test_base.txt \
+    --adapter rho-libero-warm/final                                               # in distribution: test_base
 ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval --adapter root      # the seed repository, the same way
 ```
 
-An override goes before `--adapter`. `launch.sh` (`../utils/launch.sh`, then the engine's) writes the benchmark's tasks,
+An override goes before `--adapter`. Each evaluation writes `eval/<adapter>/` in the run's folder (`/` becomes `_`),
+and `--adapter final` alone also writes the card's Evaluation row: the in-distribution split goes by the final
+adapter's tag (`rho-libero-warm/final`, the same adapter), so that it neither replaces the test split's records in
+`eval/final/` nor puts its score on the card as the final adapter's. Evaluate the first lane
+(`ASPIRE_CONFIG=run.yaml ... eval`) only after the second has started: the second lane starts from the first lane's
+checkout, card included, which its mutator can read; the card names the first lane's best and seed validation means,
+and an evaluation of the first lane adds its test mean. `launch.sh` (`../utils/launch.sh`, then the engine's) writes the benchmark's tasks,
 runs `tasks.sh` (RHO's rows and splits, below), starts the simulator service and runs hermit; `ASPIRE_OUT` holds the
 runs (`$ASPIRE_OUT/rho-libero/`, the second lane's `rho-libero-warm/`), which `run_warm.yaml` reads
 (`start_from: $ASPIRE_OUT/rho-libero/checkout`).
@@ -35,7 +42,7 @@ Every instance is one task on one seed: a scene the engine's `--init-mode seeded
 | train | `splits/train.txt` | `<suite>-t<task>__s<seed>`: the 30 tasks of `libero_object`, `libero_goal`, `libero_spatial`, 43 seeds each, 1,290 instances | 51-93 | the Trainer, two per step: the minibatch HELIX draws (`next_tasks`) | the parent's minibatch scores and the diagnostics the mutator reads |
 | val | `splits/val.txt` | the same 30 tasks, 7 seeds each, 210 instances, listed seed by seed | 94-100 | the Evolver only, through `run_agent` | the child's gates (the staged validation on the first 45, which cover all 30 tasks), the frontier's scores, the final selection |
 | test | `splits/test.txt` | `test-<task>`: LIBERO-Pro's 60 tasks (`libero_{object,goal,spatial}_{swap,task}`), 50 episodes each, 3,000 | 1-50 | `launch.sh eval --adapter final`, the adapter frozen | the reported number: out of distribution |
-| test_base | `splits/test_base.txt` | `test-<task>`: the 30 training tasks, 50 episodes each, 1,500 | 1-50 | `launch.sh eval data.test=splits/test_base.txt --adapter final` | in distribution: the training tasks on seeds never trained or validated on |
+| test_base | `splits/test_base.txt` | `test-<task>`: the 30 training tasks, 50 episodes each, 1,500 | 1-50 | `launch.sh eval data.test=splits/test_base.txt --adapter rho-libero-warm/final`, the adapter frozen | in distribution: the training tasks on seeds never trained or validated on |
 | reaas | `splits/reaas.jsonl` | `reaas-<task>`: one per training task | 51-93 | the simulator service, for the mutator's workspaces | the mutator's own runs (RHO's REaaS), on the training seeds only; in no split the Trainer reads |
 
 The test seeds are the benchmark's held-out seeds (`../utils/benchmark/prepare.py`), the ones every LIBERO method here
@@ -59,7 +66,7 @@ themselves, on their development seeds; RHO trains on the original suites and me
 | File | What it is |
 |---|---|
 | `run.yaml` | The first lane of the paper's run (A.2.7): strict improvement on the paired minibatch, no staged validation, the stratified sampler (two tasks, one instance each), 31 generations; Codex on GLM 5.3 Flash at medium, 150 turns, its simulator workspaces |
-| `run_warm.yaml` | The second lane: a new search from the first lane's final adapter (its best validation candidate), ties admitted (`improvement_or_equal`), the staged validation on the first 45 validation instances, two groups of one instance, 32 generations; nothing else changed |
+| `run_warm.yaml` | The second lane: a new search from the first lane's final adapter (its best validation candidate, and its card), ties admitted (`improvement_or_equal`), the staged validation on the first 45 validation instances, two groups of one instance, 32 generations; nothing else changed |
 | `run_luna.yaml` | `run.yaml` with the mutator on GPT-5.6-Luna at medium on the machine's ChatGPT login |
 | `smoke.yaml` | Two tasks, two generations, ties admitted, the staged validation on two instances, 40 turns |
 | `objective.md`, `background.md` | HELIX's `objective` and `background`: the paper's objective (A.1.4), with task success for its shaped reward and this template's entry point; the repository's contract, the runtime API in the simulator workspaces, closed-loop routines and the integrity rules (no seed or instance special-cased) |
