@@ -10,8 +10,9 @@ both sides of a training step, as it does in RAX between sessions:
   evidence checks, the same replies, and later commits of the same session see what it merged;
 - after it (`collect`): `export` writes what the session merged (a git bundle of the repository's main past its first
   commit) into the run's log, without running git in a repository the agent could write, and none of it when it holds
-  the value of a key the session was given (`holds_key`: Hermit's redaction cannot reach a compressed object); a
-  session repository whose objects hold one loses its .git (`scrub`), since the run's directory is kept;
+  the value of a key the session was given (`holds_key`: Hermit's redaction cannot reach a compressed object); every
+  git store in the run's directory and its log whose objects hold one loses them (`git_stores`, `scrub`), since the
+  run's directory is kept;
 - the Evolver (`merge.py`, in the evolver sandbox): `build` makes the same repository of the step's adapter, and RAX's
   `merge` takes in each session's bundle on a branch of its own, checking every changed skill again; a merge whose
   tree the template's check refuses (`problems`: RAX's checks over every skill, which a merge runs only over the
@@ -249,20 +250,55 @@ def holds_key(repository: Path, base: str | None = None, head: str | None = None
     return None
 
 
-def scrub(repository: Path) -> str | None:
-    """A session's git repository (its library repository, its clone), kept with the run's directory: when one of its
-    objects holds the value of a key the session was given (`holds_key`), or they cannot be read to tell, its .git is
-    removed, since Hermit's redaction scrubs the files a run keeps, not git's compressed objects. The objects are read
+def is_store(path: Path) -> bool:
+    """Whether a directory is a git store, as git tells one: a HEAD and an objects/ directory (a .git, a bare
+    repository, a submodule's store in .git/modules), neither it nor its objects/ a link."""
+    path = Path(path)
+    objects = path / "objects"
+    try:
+        return (not path.is_symlink() and path.is_dir() and os.path.lexists(path / "HEAD") and objects.is_dir()
+                and not objects.is_symlink())
+    except OSError:                                         # one that cannot be looked at cannot be read either
+        return False
+
+
+def _real_directory(path: Path) -> bool:
+    try:
+        return not path.is_symlink() and path.is_dir()
+    except OSError:
+        return False
+
+
+def git_stores(top: Path) -> list[Path]:
+    """Every git store under `top` (`top` included, and a store inside another), found without following a link; a
+    directory that cannot be listed is passed over."""
+    found = []
+    if not _real_directory(Path(top)):
+        return found
+    for directory, dirs, _ in os.walk(top, followlinks=False):
+        here = Path(directory)
+        if is_store(here):
+            found.append(here)
+        dirs[:] = sorted(d for d in dirs if _real_directory(here / d))
+    return found
+
+
+def scrub(store: Path) -> str | None:
+    """A git store kept with a run's directory (the session's library repository's, its clone's, or one the agent
+    made): when one of its objects holds the value of a key the session was given (`holds_key`), or they cannot be
+    read to tell, its objects/ is removed, since Hermit's redaction scrubs the files a run keeps as text, and git's
+    objects are compressed; the rest of the store (its refs and logs: text) stays, and is scrubbed. The objects are read
     from a copy without links (RAX's _copy_objects), as `export` reads them: no git runs in the agent's repository.
     Returns what was found (the variable's name, or why the objects could not be read), or None."""
-    git_dir = Path(repository) / ".git"
-    if git_dir.is_symlink() or not git_dir.is_dir():
+    from hermit.redact import key_values
+    store = Path(store)
+    if not is_store(store) or not key_values():
         return None
     try:
         with tempfile.TemporaryDirectory(prefix="rax-scan-") as scratch:
             bare = Path(scratch) / "objects.git"
             bare.mkdir()
-            rax._copy_objects(git_dir / "objects", bare / "objects")
+            rax._copy_objects(store / "objects", bare / "objects")
             (bare / "refs").mkdir()
             (bare / "HEAD").write_text("ref: refs/heads/main\n")
             (bare / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = true\n")
@@ -270,7 +306,9 @@ def scrub(repository: Path) -> str | None:
     except (rax.LibraryError, OSError, subprocess.SubprocessError) as exc:
         held = f"unreadable ({type(exc).__name__})"
     if held:
-        shutil.rmtree(git_dir, ignore_errors=True)
+        shutil.rmtree(store / "objects", ignore_errors=True)
+        if os.path.lexists(store / "objects"):
+            held += "; its objects/ could not be removed"
     return held
 
 

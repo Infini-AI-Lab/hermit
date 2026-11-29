@@ -5,7 +5,7 @@ The task sandbox has no GPU and must not see RAX's session directories, so RAX's
 bundle and Gemini tools), its supervisor and the LIBERO simulators run here, as RAX's own launcher runs them
 (robot-agent-exploration/rax libero-pro/native 1767412, on its host environment's Python). The service trusts nothing a
 session sends but its workspace and its task's id: the session's settings are the task row's (--tasks, read here) and
-the launcher's, and only the one workspace the framework makes for a rollout registers, once:
+the launcher's, and only the one workspace the framework makes for a rollout registers:
 <workspaces>/<role>/<task id>-<hex>/workspaces/<task id>-<hex>/work, where <workspaces>/<role>/<task id>-<hex> is the
 rollout's directory, made outside the sandbox and named for its task.
 
@@ -20,12 +20,14 @@ rollout's directory, made outside the sandbox and named for its task.
                     outside every sandbox: the task sandbox shows <state>/run-trees read-only, a directory that can be
                     passed through but not listed, so a session reads its own tree (the reply names it) and writes
                     none, as RAX's agent reads and never writes its run tree. A rollout has one session: a workspace
-                    registers again (a retry of the call) only while its session has spent nothing, and then starts
-                    afresh.
+                    registers again (Hermit's retry of the call, or a request of the session's own: the service cannot
+                    tell them apart) only while its session has spent nothing, MAX_REGISTRATIONS times in all, and
+                    then starts afresh on the same row (the same layouts, seeds and budget).
     POST /lease     {workspace, session}   by the task's `prepare`, once the session is wired: the connection stays
-                    open while the process that runs the session lives (the task sandbox's worker). When it closes
-                    before /finish ended the session (the CLI failed before its session, the call was stopped, and
-                    `collect` never ran), the session is ended (`abandoned` in the ledger).
+                    open while the process that runs the session lives (the task sandbox's worker). When the
+                    workspace's last open lease closes before /finish ended its session (the CLI failed before its
+                    session, the call was stopped, and `collect` never ran), the session is ended (`abandoned` in the
+                    ledger): the one leased, or one the workspace registered since without a lease of its own.
     POST /explored  {workspace, session}   by the session's Stop hook: whether its exploration is closed, by RAX's
                     launcher's own rule on the session's directory (services/agent_formal/checkpoint.py
                     exploration_closed), never by asking the frontend, which a long call can keep busy.
@@ -66,6 +68,7 @@ import uuid
 
 HOME_NAME = "agent-home"       # RAX's CLI home of the session, unused here (the CLI is Hermit's)
 STOP_SECONDS = 120             # RAX's SERVER_STOP_SECONDS
+MAX_REGISTRATIONS = 3          # a workspace's registrations in all: Hermit's default attempts of a call (retries: 3)
 SOCKET = "robot.sock"
 PUBLISHED_PARTS = ("runs", "episode_reviews")   # RAX's PUBLISHED_PARTS
 TREES = "run-trees"            # <state>/run-trees/<random>: the sessions' run trees (environment.read in the configs)
@@ -95,12 +98,20 @@ def gemini_usd(state: dict) -> float:
     return round(int((state.get("gemini_spend") or {}).get("reported") or 0) / NANODOLLARS, 6)
 
 
+def gemini_called(state: dict) -> bool:
+    """Whether a session made a Gemini call: one its supervisor counted (its usage's calls, RAX's own test of an old
+    state's spend), or a cost reported or still reserved (a call in flight, or one whose bill RAX could not read)."""
+    usage, spend = state.get("usage"), state.get("gemini_spend") or {}
+    counted = isinstance(usage, dict) and any(isinstance(u, dict) and u.get("calls") for u in usage.values())
+    return bool(counted or spend.get("reported") or spend.get("reserved"))
+
+
 def spent(root: Path) -> bool:
     """Whether a RAX session has spent anything: an episode started (or charged in its parallel pool), a bundle
     registered, a result, a submission, a Gemini call."""
     state, pool = _json(Path(root) / "state.json"), _json(Path(root) / "exploration" / "state.json")
     return bool(state.get("exploration_started") or state.get("bundles") or state.get("results")
-                or state.get("submission") or pool.get("episodes") or gemini_usd(state))
+                or state.get("submission") or pool.get("episodes") or gemini_called(state))
 
 
 class Ledger:
@@ -163,6 +174,7 @@ class Service:
             raise RuntimeError(f"another RAX service uses {args.state}: one launch at a time on a RAX_OUT") from None
         self.ledger = Ledger(args.state / "ledger.json")
         self.frontends: dict[str, Frontend] = {}
+        self.leased: dict[str, int] = {}                   # each workspace's open leases (`lease`)
         self.registering = threading.Lock()                 # one registration at a time
         self.links = args.socket_links.resolve()
         self.links.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -180,14 +192,19 @@ class Service:
         in all: launch.sh waits that long for the service), and the session ended."""
         left = [entry for entry in self.ledger.data.values() if not entry.get("finished")]
         running = [(int(e["frontend_pid"]), e["root"]) for e in left if _is_frontend(e.get("frontend_pid"), e["root"])]
-        for pid, _ in running:
-            os.kill(pid, signal.SIGTERM)
+
+        def signal_all(sig):
+            for pid, root in running:
+                try:
+                    if _is_frontend(pid, root):
+                        os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):   # it ended meanwhile (its pid not ours now)
+                    pass
+        signal_all(signal.SIGTERM)
         deadline = time.monotonic() + STOP_SECONDS
         while any(_is_frontend(pid, root) for pid, root in running) and time.monotonic() < deadline:
             time.sleep(0.2)
-        for pid, root in running:
-            if _is_frontend(pid, root):
-                os.kill(pid, signal.SIGKILL)
+        signal_all(signal.SIGKILL)
         for entry in left:
             self._end(entry, None, abandoned=True)
 
@@ -345,6 +362,9 @@ class Service:
                 raise ValueError(f"the rollout {rollout.name} has a RAX session already")
             if previous is not None and spent(Path(previous["root"])):
                 raise ValueError("this workspace's RAX session has started; a session is never started again")
+            if previous is not None and len(previous.get("superseded") or []) + 1 >= MAX_REGISTRATIONS:
+                raise ValueError(f"this workspace has registered {MAX_REGISTRATIONS} times, as many as Hermit's "
+                                 "default attempts of a call: it registers no more")
             if previous is not None:
                 with self.ledger.lock:
                     old = self.frontends.pop(key, None)
@@ -379,16 +399,17 @@ class Service:
             return {"ok": False, "error": "no session registered for this workspace"}
         return {"ok": True, **self._end(entry, frontend)}
 
-    def lease(self, body: dict) -> tuple[str, str]:
-        """A session's lease (the task's `prepare`, once the session is wired): its key and its session, or a
-        refusal. The handler holds the connection until it closes (`lease_ended`)."""
+    def lease(self, body: dict) -> str:
+        """A session's lease (the task's `prepare`, once the session is wired): its workspace's key, or a refusal.
+        The handler holds the connection until it closes (`lease_ended`)."""
         key = str(Path(str(body.get("workspace", ""))).resolve())
         session = str(body.get("session") or "")
         with self.ledger.lock:
             entry = self.ledger.data.get(key)
-        if entry is None or entry.get("finished") or entry.get("session") != session:
-            raise ValueError("no open session of this workspace by that name")
-        return key, session
+            if entry is None or entry.get("finished") or entry.get("session") != session:
+                raise ValueError("no open session of this workspace by that name")
+            self.leased[key] = self.leased.get(key, 0) + 1
+        return key
 
     def explored(self, body: dict) -> dict:
         """Whether a session's exploration is closed (its Stop hook asks), by RAX's launcher's rule on the session's
@@ -410,13 +431,20 @@ class Service:
         from services.exploration.pool import report_refunds
         return {"ok": True, "closed": closed, "note": report_refunds(Path(config.root) / "exploration")}
 
-    def lease_ended(self, key: str, session: str) -> None:
-        """A lease's connection closed: the process that ran the session is gone. The session, if `collect` did not
-        end it and the workspace did not register again since, is ended now (`abandoned`)."""
+    def lease_ended(self, key: str) -> None:
+        """A lease's connection closed: the process that held it is gone. When it was the workspace's last open lease,
+        its session (the one it leased, or one the workspace registered since without a lease of its own: the
+        session's own request), if `collect` did not end it, is ended now (`abandoned`). A retry of the call takes the
+        new session's lease before it lets the first one go (`prepare`)."""
         with self.registering:                              # never while the workspace registers again
             with self.ledger.lock:
+                left = self.leased.get(key, 1) - 1
+                if left > 0:
+                    self.leased[key] = left
+                    return
+                self.leased.pop(key, None)
                 entry = self.ledger.data.get(key)
-                if entry is None or entry.get("finished") or entry.get("session") != session:
+                if entry is None or entry.get("finished"):
                     return
                 frontend = self.frontends.pop(key, None)
             self._end(entry, frontend, abandoned=True)
@@ -458,14 +486,15 @@ def handler(service: Service):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 if self.path == "/lease":
                     held = service.lease(body)
-                    self._reply({"ok": True})
-                    self.wfile.flush()
                     try:
+                        self._reply({"ok": True})
+                        self.wfile.flush()
                         while self.rfile.read(1):                   # nothing comes: it ends with its process
                             pass
                     except OSError:
                         pass
-                    service.lease_ended(*held)
+                    finally:
+                        service.lease_ended(held)
                     return
                 route = {"/register": service.register, "/explored": service.explored,
                          "/finish": service.finish}.get(self.path)
