@@ -13,6 +13,7 @@ with their sources; without them those tests skip."""
 import ast
 import base64
 import builtins
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import importlib.util
 import inspect
@@ -23,6 +24,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +131,8 @@ def test_the_check_refuses_a_file_off_the_surface_and_a_library_past_its_size(tm
     ('class Grip:\n    """A class."""\n', "only function definitions"),
     ('def f():\n    """F."""\n    return np.zeros(3)\n', "names neither the engine nor the library defines: np"),
     ('def f() -> Pose3D:\n    """F."""\n', "names neither the engine nor the library defines: Pose3D"),
+    ('def f(p: robosuite.Pose):\n    """F."""\n', "a type hint names robosuite"),      # another benchmark's
+    ('def f() -> g:\n    """F."""\n\n\ndef g():\n    """G."""\n', "a type hint names g"),   # defined after it
     ('def f():\n    """F."""\n    return math.pi\n', "names neither the engine nor the library defines: math"),
     ("def f():\n    return 1\n", "no docstring"),
     ('def f(n=len([])):\n    """F."""\n    return n\n', "a default that is not a literal"),
@@ -267,7 +272,8 @@ stdout captured; an exception ends the program) on a scene of a bowl and a plate
 each motion, and writes the run's files where ASPIRE does: results.jsonl, outcome.json, source/program-result.json
 and media/keyframes/<n>-<before|after>-<tool>/agentview.png. The bowl released over the plate is the task done, which
 ends the episode (LIBERO's done): a motion after it fails. With FAKE_JITTER set, every frame differs from run to run
-(a service that is not deterministic)."""
+(a service that is not deterministic); FAKE_CRASH=harness_error ends each seed before its episode (ASPIRE's
+harness_error), FAKE_CRASH=no_results writes no row for it (a sweep that died)."""
 import argparse, ast, contextlib, io, json, os, pathlib, sys, types
 sys.path.insert(0, os.getcwd())                     # the checkout, where the engine runs it: its cap_harness
 from cap_harness.runtime import SAFE_BUILTINS, _ProgramValidator
@@ -287,6 +293,15 @@ rows = []
 for seed in a.seeds:
     run = out / f"seed-{seed}"
     (run / "source").mkdir(parents=True, exist_ok=True)
+    crash = os.environ.get("FAKE_CRASH")
+    if crash == "no_results":
+        continue
+    if crash == "harness_error":
+        (run / "outcome.json").write_text(json.dumps({"task_success": False, "program_ok": False,
+                                                      "termination_reason": "harness_error", "steps_executed": 0,
+                                                      "error": {"message": "the simulator did not start"}}))
+        rows.append({"seed": int(seed), "run_dir": str(run)})
+        continue
     scene = {"at": "home", "held": False, "placed": False, "frames": 0, "steps": 0}
 
     def frame(when, tool):
@@ -546,7 +561,8 @@ def test_a_block_that_cannot_compile_or_that_only_the_engines_run_refuses_is_lef
     sim = A.engine_module(ENGINE / "agent" / "sim.py")
     monkeypatch.setattr(sim.Engine, "validate", lambda self, program: None)      # the check timed out
     out = one.run(dict(ROW), None)
-    assert turns(out)[0]["stderr"] == "program rejected: Import of a module other than math is not allowed, nor an alias"
+    assert turns(out)[0]["stderr"] == \
+        "program rejected: Import of a module other than math is not allowed, nor an alias"
     assert out.output == 0.0 and "session_failed" not in out.extra and "numpy" not in out.extra["task"]["fix_code"]
 
 
@@ -575,6 +591,54 @@ def test_a_failed_trial_keeps_what_it_spent_and_a_lost_sign_in_stops_the_run(tmp
     monkeypatch.setattr(A._Trial, "run", lambda trial: (_ for _ in ()).throw(RuntimeError("hermit_login_failed: x")))
     with pytest.raises(LoginFailed):                          # a lost sign-in stops the run, not one trial
         run_one(dict(ROW), None, lambda task, adapter: one.run(task, adapter), lambda task, out: {"score": 0})
+
+
+def test_concurrent_trials_load_the_engine_once_and_a_failed_load_is_not_kept(tmp_path, monkeypatch):
+    """The first trial of a process loads the engine's module; the trials started with it (agent.concurrency 4 in
+    the configs) took the module while its code still ran, with no `Engine` yet, and were lost as errors. They wait
+    for the load now; and a load that fails is not left for the next trial to take as loaded."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    slow, broken = tmp_path / "slow_sim.py", tmp_path / "broken_sim.py"
+    names = [f"_cap_sim_{abs(hash(str(m.resolve())))}" for m in (slow, broken)]
+    slow.write_text("import time\ntime.sleep(1.0)                 # the load's window\n\n\nclass Engine:\n    pass\n")
+    try:
+        first = []
+        loader = threading.Thread(target=lambda: first.append(A.engine_module(slow)))
+        loader.start()
+        deadline = time.time() + 30
+        while names[0] not in sys.modules and time.time() < deadline:   # the first load has begun
+            time.sleep(0.01)
+        with ThreadPoolExecutor(3) as pool:                  # each takes `Engine` at once, as a trial does
+            engines = list(pool.map(lambda _: A.engine_module(slow).Engine, range(3)))
+        loader.join()
+        assert len({id(e) for e in engines + [first[0].Engine]}) == 1
+        broken.write_text("raise ImportError('a dependency is missing')\n")
+        with pytest.raises(ImportError):
+            A.engine_module(broken)
+        broken.write_text("class Engine:\n    pass\n\n\nINSTALLED_SINCE = True\n")
+        assert hasattr(A.engine_module(broken), "Engine")
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+
+
+def test_an_api_reference_without_its_host_only_heading_fails_the_trial_before_it_runs(tmp_path, monkeypatch):
+    """The model reads the engine's API reference up to its host-only part; a reference whose heading moved (another
+    ASPIRE commit) would be passed whole, so the trial fails instead, before its first episode."""
+    root = checkout(tmp_path)
+    (root / "docs" / "api-reference.md").write_text(API.replace(A.API_SECTIONS_END, "## Elsewhere"))
+    sim = A.engine_module(ENGINE / "agent" / "sim.py")
+
+    class Engine:
+        def __init__(self, root, **k):
+            self.root, self.benchmark = Path(root), k.get("benchmark")
+
+        def run(self, *args, **kwargs):
+            raise AssertionError("no episode runs")
+    monkeypatch.setattr(sim, "Engine", Engine)
+    out = actor(tmp_path, root).run(dict(ROW), None)
+    assert out.output is None and f"has no '{A.API_SECTIONS_END}' heading" in out.extra["session_failed"]
 
 
 def test_a_request_the_endpoint_did_not_serve_is_tried_again_before_it_fails(monkeypatch):
@@ -684,17 +748,19 @@ def record(id_: str, code: str | None, score: float, status: str = "ok") -> dict
 
 
 class Curator:
-    """The run's model for the curation: replies in turn (an Exception is raised), every prompt kept."""
+    """The run's model for the curation: replies in turn (an Exception is raised; a dict is the reply with its
+    finish_reason), every prompt and every request's sampling kept."""
 
     def __init__(self, *replies):
-        self.replies, self.prompts = list(replies), []
+        self.replies, self.prompts, self.sampling = list(replies), [], []
 
     def __call__(self, messages, **sampling):
         self.prompts.append(messages[0]["content"])
+        self.sampling.append(sampling)
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
             raise reply
-        return {"content": reply, "finish_reason": "stop"}
+        return reply if isinstance(reply, dict) else {"content": reply, "finish_reason": "stop"}
 
 
 def run_agent_by(rule):
@@ -743,28 +809,42 @@ STEP2 = [record("libero_spatial-t03-s051", trial_code(REACH, OTHER, main='tilt(1
 
 
 def test_reply_functions_and_assemble_keep_what_the_engine_takes():
-    """The reply's ```python blocks, every top-level function, the first of each name; a function the check refuses
-    is left out, and so is one that names it, round after round; `import math` when a kept function uses it."""
+    """The reply's Python blocks (```python, ```py or bare), every top-level function, the first of each name; a
+    function the check refuses is left out, and so is one that names it, round after round; `import math` when a kept
+    function uses it. A type hint the engine cannot evaluate (`List[float]`, `np.ndarray`, which the verbatim prompt
+    invites) is removed rather than the function dropped; a last block left open is the reply cut off."""
     functions, skipped = E.reply_functions(CURATED)
     assert [n for n, _ in functions] == ["reach", "grasp_at", "spread", "spread_twice", "norm"]
     assert len(skipped) == 1 and skipped[0].startswith("block 3 does not parse")
-    text, dropped = E.assemble(functions, "how")
+    text, dropped, hints = E.assemble(functions, "how")
+    assert hints == {}
     assert sorted(dropped) == ["spread", "spread_twice"]
     assert "np" in dropped["spread"][0] and "spread" in dropped["spread_twice"][0]
     assert text.startswith(E.HEADER.format(how="how") + "\nimport math\n\n\ndef reach(target: str")
     assert CHECK.library_problems(text) == []
     assert [n for n, _ in E.reply_functions("```python\n" + text + "```")[0]] == ["reach", "grasp_at", "norm"]
     big = [(f"f{i}", f'def f{i}():\n    """{"x" * 2000}"""\n') for i in range(40)]
-    text, dropped = E.assemble(big, "big")                    # the cap: the last of the reply's order go
+    text, dropped, _ = E.assemble(big, "big")                 # the cap: the last of the reply's order go
     assert len(text.encode()) <= CHECK.LIBRARY_MAX and "f0" not in dropped and "f39" in dropped
     assert E.assemble([], "none")[0] == E.HEADER.format(how="none")
+    hinted = ("Notes first.\n\n```text\nnot code\n```\n\n```\ndef lift(points: List[float], height: float = 0.1) -> "
+              "np.ndarray:\n    \"\"\"Lift to `height`.\"\"\"\n    # a comment\n    return move_to_pose(height)\n```\n")
+    functions, skipped = E.reply_functions(hinted)
+    assert [n for n, _ in functions] == ["lift"] and skipped == []
+    text, dropped, hints = E.assemble(functions, "how")
+    assert not dropped and hints == {"lift": ["points: List[float]", "-> np.ndarray"]}
+    assert "def lift(points, height: float=0.1):\n    \"\"\"Lift to `height`.\"\"\"" in text
+    assert CHECK.library_problems(text) == []
+    functions, skipped = E.reply_functions(hinted + "\n```python\ndef cut(x):\n    return")
+    assert [n for n, _ in functions] == ["lift"] and skipped == ["block 3 is not closed: the reply was cut off"]
 
 
 def test_the_paper_setting_pools_every_step_and_synthesizes_once_at_the_epochs_end(tmp_path):
     """`setting: paper`: a step before the epoch's end adds its successful trials to the pool (once: the same step's
-    material read again adds nothing) and leaves the library; the last step's synthesis runs cap-x's compile over the whole pool: functions.txt per experiment, pooled by name,
-    filtered, listed most frequent first in SKILL_LIBRARY_PROMPT with the engine's rules after it; the reply's
-    functions the check takes become the library. finalize keeps it."""
+    material read again adds nothing) and leaves the library; the last step's synthesis runs cap-x's compile over the
+    whole pool: functions.txt per experiment, pooled by name, filtered, listed most frequent first in
+    SKILL_LIBRARY_PROMPT with the engine's rules after it; the reply's functions the check takes become the library.
+    finalize keeps it."""
     adapter = seed(tmp_path)
     curator = Curator(CURATED)
     ctx = context(tmp_path, adapter, curator, STEP1, step=1, epoch_end=False, setting="paper")
@@ -796,7 +876,9 @@ def test_the_paper_setting_pools_every_step_and_synthesizes_once_at_the_epochs_e
     assert result.extra["record"]["dropped"].keys() == {"spread", "spread_twice"}
     assert spec(adapter)["passed"]
     final = evolver.finalize(context(tmp_path, adapter, curator, [], step=3, setting="paper"))
-    assert final.summary == "the current library" and (adapter / "skill_library.py").read_text() == library
+    assert final.summary == "the current library (3 functions)"
+    assert (adapter / "skill_library.py").read_text() == library
+    assert curator.sampling[0]["max_tokens"] == 20480       # explicit: an endpoint's default may cut the library short
 
 
 def test_nothing_recurring_leaves_the_library_as_it_is(tmp_path):
@@ -832,7 +914,7 @@ def test_the_continual_setting_scores_every_library_on_validation_and_keeps_the_
     assert (adapter / "skill_library.py").read_text() == (tmp_path / "state" / "libraries" / "step0003.py").read_text()
     assert state["libraries"][2]["file"] == "libraries/step0002.py"
     last = context(tmp_path, adapter, curator, [], step=4, select="last")
-    assert evolver.finalize(last).summary == "the current library"
+    assert evolver.finalize(last).summary == "the current library (3 functions)"
 
 
 def test_a_validation_run_that_failed_is_run_again_and_a_library_never_scored_is_not_chosen(tmp_path):
@@ -864,7 +946,35 @@ def test_a_failed_curation_is_tried_once_more_then_fails_the_step_and_leaves_the
     assert result.status == "failed" and "the curation call failed" in result.summary and len(curator.prompts) == 2
     assert (adapter / "skill_library.py").read_text() == LIBRARY
     state = json.loads((tmp_path / "state" / E.STATE).read_text())
-    assert state["steps"][-1]["outcome"].startswith("failed: RuntimeError: the curation call failed")
+    assert state["steps"][-1]["outcome"].startswith(
+        "failed: RuntimeError: no curated library: the curation call failed")
+
+
+def test_a_curation_cut_off_or_with_nothing_kept_is_tried_once_more_then_fails_the_step(tmp_path):
+    """A reply the endpoint cut off (finish_reason length, or its last block left open) or one of which no function
+    is kept would be written as an empty or partial library and the step still called done: in the paper setting the
+    one synthesis, so the final adapter would be the root's. It is a failed attempt, tried once more; two fail the
+    step, the library stays, and finalize says why it is empty."""
+    adapter = seed(tmp_path)
+    cut = CURATED[:CURATED.index("def grasp_at")]               # inside the first block: never closed
+    curator = Curator(cut, CURATED)
+    result = E.CapAgent0Evolver().step(context(tmp_path, adapter, curator, STEP1, select="last"))
+    assert result.status == "done" and len(curator.prompts) == 2
+    assert result.extra["record"]["attempts"] == ["the reply was cut off: its last block is not closed", "kept"]
+    assert (tmp_path / "output1" / "skill_library.attempt1.txt").read_text() == cut
+    assert (tmp_path / "output1" / "skill_library.txt").read_text() == CURATED
+    start = (TEMPLATE / "skill_library.py").read_text()
+    (adapter / "skill_library.py").write_text(start)
+    nothing = "```python\ndef spread(points):\n    \"\"\"The spread.\"\"\"\n    return np.std(points)\n```\n"
+    curator = Curator({"content": CURATED, "finish_reason": "length"}, nothing)
+    ctx = context(tmp_path, adapter, curator, STEP1, step=2, setting="paper")
+    result = E.CapAgent0Evolver().step(ctx)
+    assert result.status == "failed" and len(curator.prompts) == 2
+    assert "cut off at max_tokens" in result.summary and "no function of the reply was kept (1 found: spread" in \
+        result.summary
+    assert (adapter / "skill_library.py").read_text() == start
+    summary = E.CapAgent0Evolver().finalize(ctx).summary
+    assert summary.startswith("the current library, empty (the last step: failed: RuntimeError: no curated library")
 
 
 def test_a_library_that_fails_check_spec_is_put_back_and_a_spent_budget_stops_the_step(tmp_path):
@@ -1083,6 +1193,31 @@ def test_the_judge_is_the_engines_and_prunes_the_images_of_the_runs_it_scored(tm
     assert judge.score(dict(ROW), RunOutput(output=0.0, extra={"task": {"fix_code": 'move_to_pose("bowl")\n'}}))[
         "score"] == 0.0
     assert list((tmp_path / "out" / "stage2").glob(f"{ROW['id']}-*/runs/seed-51/media/keyframes/*"))
+
+
+@needs_bwrap
+def test_a_judges_rerun_that_ran_no_episode_is_a_judge_error_not_a_zero(tmp_path, monkeypatch):
+    """The engine's judge counts task_success alone: a rerun the harness failed, or one that wrote no result, was a 0
+    with status ok, so a successful trial left the paper setting's pool and a validation run counted as a real 0. It
+    raises now, and so does a refusal of the program the trial ran; the rollout records the row as a judge error."""
+    from hermit.trainer.rollout import run_one
+    root = checkout(tmp_path)
+    monkeypatch.setenv("ASPIRE_ROOT", str(root))
+    monkeypatch.setenv("ASPIRE_OUT", str(tmp_path / "out"))
+    judge = _load("cap_agent0_judge_crash", EXAMPLE / "judge.py")
+    out = RunOutput(output=1.0, extra={"task": {"fix_code": 'move_to_pose("bowl")\n', "max_steps": 8000}})
+    for crash, says in (("harness_error", "(harness_error)"), ("no_results", "(no termination reason)")):
+        monkeypatch.setenv("ASPIRE_SIM_ENV", json.dumps({"FAKE_CRASH": crash}))
+        with pytest.raises(RuntimeError) as failed:
+            judge.score(dict(ROW), out)
+        assert f"the judge's rerun ran no episode on seed 51 {says}" in str(failed.value)
+        assert not list((tmp_path / "out" / "stage2").glob("*/runs/*/media"))      # pruned all the same
+    rec = run_one(dict(ROW), None, lambda task, adapter: out, judge.score)
+    assert rec["status"] == "judge_error" and "ran no episode" in rec["error"]
+    monkeypatch.setenv("ASPIRE_SIM_ENV", "{}")
+    with pytest.raises(RuntimeError, match="refused, at judging, the program the trial ran"):
+        judge.score(dict(ROW), RunOutput(output=1.0, extra={"task": {"fix_code": "import numpy\n"}}))
+    assert judge.score(dict(ROW), out)["score"] == 0.0         # a program that ran and failed: the engine's 0
 
 
 # ---------- the copies of cap-x and the engine's rules ----------

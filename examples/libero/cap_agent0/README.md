@@ -10,14 +10,15 @@ Two settings, on the same trials:
 
 | | `paper.yaml`: the paper's pipeline | `continual.yaml`: our continual setting |
 |---|---|---|
-| Training rollouts | the collection (`splits/collect.txt`): the single-turn, low-level tier, no VDM, no ensemble, no library (the paper's S3 rollouts) | CaP-Agent0 with the library as it stands (`splits/train.txt`) |
+| Training rollouts | the collection (`splits/collect.txt`): the single-turn, low-level tier, no VDM, no ensemble, no library (the paper pools its S3 rollouts, with usage examples in the API's documentation; the engine's has none, so this tier is nearer S4) | CaP-Agent0 with the library as it stands (`splits/train.txt`) |
 | The library | synthesized once, at the epoch's end, from the collection's successful trials | synthesized again after every step of fifty trials, from every successful trial so far |
 | Selection | none: the one library | the best validation mean of every step's library and the starting one (`splits/val.txt`, run only by the Evolver) |
 | Test | `eval --adapter final`: CaP-Agent0 with the library, frozen (`splits/test.txt`) | the same |
 
 The library is frozen at test time in both. The paper synthesizes its library once from S3 rollouts on CaP-Bench's
 Robosuite tasks, pooled across twelve models, and calls the process "inherently iterative"; the continual setting is
-that iteration, and is ours.
+that iteration, and is ours. A trial the agent or the judge failed (an outage, a rerun that ran no episode) is an
+error row, never pooled and run again in validation; `hermit eval` counts it in `errors` and as 0 in `mean_score`.
 
 ## The splits
 
@@ -91,5 +92,6 @@ In `$ASPIRE_OUT/actor-logs/<trial>-<stamp>/` (also each step's `trajectories/` i
 - `images/`: the initial frame and each turn's last frame, which the VDM compared.
 
 In the run's step directories: `output/skill_library_raw.txt` (the pooled, filtered functions), `output/prompt.md`
-(the curation request), `output/skill_library.txt` (the model's reply), the step's `extra.record` (what was kept and
-why the others were left out) and the adapter's `skill_library.py`.
+(the curation request), `output/skill_library.attemptN.txt` (each reply) and `output/skill_library.txt` (the one
+kept), the step's `extra.record` (what was kept, the hints removed, why the others were left out, each attempt) and
+the adapter's `skill_library.py`.

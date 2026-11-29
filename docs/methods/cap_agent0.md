@@ -93,9 +93,15 @@ flowchart TD
    (`MULTITURN_LIMIT`). A turn whose episode ended (the task done, the environment terminated or truncated, the step
    limit) ends the loop, as cap-x's "terminated episode" does.
 5. **The score.** The final program (the library and the executed blocks) is the one the engine's judge runs once
-   more on the row's seed. The model never sees that score. The actor's own last run is its `output`; each turn records
-   whether its replay reached the previous turn's last frame unchanged (`replay_matches`; null when there was no
-   frame to compare), which a perception or planning service that is not deterministic can break.
+   more on the row's seed. The model never sees that score. A rerun that ran no episode (an infrastructure end: no
+   termination reason, `harness_error`, `user_interrupt`), or a refusal of the program the trial itself ran, is the
+   judge's failure and the row a judge error (`judge_error`), not a 0: the engine's judge counts `task_success` alone
+   (examples/libero/cap_agent0/judge.py). The program runs inside cap-harness's own process, so the engine's caveat
+   holds: one that escaped ASPIRE's validator could write its own run's outcome, and its sandbox keeps it from
+   anything else ([the engine](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/cap_harness)). The actor's
+   own last run is its `output`; each turn records whether its replay reached the previous turn's last frame unchanged
+   (`replay_matches`; null when there was no frame to compare), which a perception or planning service that is not
+   deterministic can break.
 
 ## The step
 
@@ -126,10 +132,14 @@ flowchart TD
    `min_occurrences` trials, three lines, no task-specific name). With nothing left the library stays, as cap-x's
    compile stops there.
 3. The run's model gets `SKILL_LIBRARY_PROMPT` with the list (`format_functions_for_prompt`, most frequent first), and
-   after it the engine's rules (`prompts.ENGINE_RULES`, ours). Every top-level function of the reply's `python` blocks,
-   the first of each name, is kept if the template's check accepts it together with the others (a function that calls
-   one left out goes too), in the reply's order. The authors turned their curated text into the API module of nine
-   functions themselves; this step is ours.
+   after it the engine's rules (`prompts.ENGINE_RULES`, ours), with `max_tokens` 20,480 (cap-x sends none). Every
+   top-level function of the reply's Python blocks (` ```python `, ` ```py ` or bare), the first of each name, without
+   the type hints the engine cannot evaluate (`List[float]`, `np.ndarray`, which the verbatim prompt's "type hints"
+   invite: evaluated when the library is defined, they would stop every program), is kept if the template's check
+   accepts it together with the others (a function that calls one left out goes too), in the reply's order. A
+   curation is tried once more when its call fails, its reply was cut off (`finish_reason` `length`, or a last block
+   left open) or none of its functions is kept; a second failure fails the step and the library stays as it was. The
+   authors turned their curated text into the API module of nine functions themselves; this step is ours.
 4. `skill_library.py` is written whole and checked with `check_spec`; a library that fails it is not kept.
 5. `continual`: the library is scored on the validation trials (`run_agent`; the starting library once, at the first
    step), and `finalize` keeps the best validation mean (a tie: the later library). `paper`: the synthesis runs once,
@@ -139,7 +149,7 @@ flowchart TD
 
 | | `paper` (the paper's pipeline) | `continual` (ours) |
 |---|---|---|
-| Training rollouts | the collection: the single-turn, low-level tier with no VDM, no ensemble and no library (the paper's S3 rollouts); each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
+| Training rollouts | the collection: the single-turn, low-level tier with no VDM, no ensemble and no library (the paper pools its S3 rollouts, whose documentation adds usage examples; the engine's API reference has none, so this tier is nearer its S4); each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
 | Syntheses | one, at the epoch's last step, over every collected success | one after every step, over every success so far |
 | Selection | none | the best validation mean among the starting library and every step's |
 | Test | `eval --adapter final`: CaP-Agent0 with the library, frozen | the same |
@@ -185,17 +195,18 @@ and the copies, with a cap-x checkout.
 | Turns | one persistent episode and namespace, one `exec` per block | a replay of the library and blocks 0..k from the reset per turn, each block in its own `try`; a refused block left out, its refusal as stderr | forced: the engine runs one program per episode |
 | stdout and stderr | the block's stdout and traceback | the block's stdout (its last `stdout_chars`) and its exception as a traceback's last line names it | the engine gives a program no traceback |
 | The loop's end | "terminated episode" in stderr | a turn whose episode ended: the task done, terminated, truncated, the step limit | the engine reports it as the run's termination reason |
-| The VDM's frames | `env.render()` after the reset and after each turn | the engine's keyframes of `agentview`: the probe's first frame, each turn's last one | the engine records keyframes around motion calls |
+| The VDM's frames | `env.render()` after the reset and after each turn | the engine's keyframes of `agentview`: the probe's first frame, each turn's last one (a motion that raised, or that the step limit cut, recorded only its `before-` frame: the VDM then sees the scene from before it) | the engine records keyframes around motion calls |
 | Decision requests | built from the environment's own prompt: `{libero_environment_goal}` unformatted, no initial description | the same (`decision_prompt: upstream`); `initial` starts them from the first request instead | upstream's behaviour kept; the option is ours |
 | The goal | formatted into the whole first text | into the task prompt alone | the engine's API reference holds braces |
 | Ensemble | the paper's +3M: Gemini-3-Pro, GPT-5.2, Claude Opus × three temperatures; the code's `ENSEMBLE_CONFIGS`: gpt-5.4 × 0.1, 0.5, 0.9, synthesis gpt-5.4; single-model: nine temperatures | `single` (nine temperatures of the acting model, which also synthesizes) by default; `multi` with `ensemble_models`; candidates in their configured order, not their completion order | a decision: one model on the first evaluation's row |
 | VDM model | Gemini-3-Pro (paper), gemini-3.1-pro-preview (code) | `vdm_model`, default the acting model | the first evaluation's row |
 | Acting model | the paper's models; temperature 1.0, 20,480 tokens, effort medium (cap-x's defaults) | GLM 5.3 Flash with cap-x's defaults | the first evaluation's row |
-| Failed requests | retried without end | the client's retries, then `unserved_retries` with pauses, then the trial fails | an outage must not stall a run |
-| Score | the trial's own `task_completed` | the engine's judge: the final program once more on the seed; the actor's own success is `output` | the existing environment's judge |
-| Synthesis input | successful S3 rollouts of 12 models on 7 Robosuite tasks | the successful trials of one acting model on LIBERO's four suites: the single-turn tier (`paper`) or CaP-Agent0 (`continual`) | the request: training on LIBERO-Pro |
+| Reasoning effort | `reasoning_effort` sent to GPT models only (medium by default); other models get none | `effort` (medium) sent to the run's model, GLM 5.3 Flash included, on every call (code, VDM, ensemble, curation) | one setting for every call of the first evaluation's row |
+| Failed requests | retried without end | the client's retries, then `unserved_retries` with pauses, then the trial fails: an error row, which `hermit eval` counts in `errors` and as 0 in `mean_score` | an outage must not stall a run |
+| Score | the trial's own `task_completed` | the engine's judge: the final program once more on the seed; a rerun that ran no episode, or that refused the program the trial ran, is a judge error, not a 0; the actor's own success is `output` | the existing environment's judge |
+| Synthesis input | successful S3 rollouts (the low-level API with usage examples) of 12 models on 7 Robosuite tasks | the successful trials of one acting model on LIBERO's four suites: the single-turn, low-level tier on the engine's API reference, which has no usage examples (nearer S4; `paper`), or CaP-Agent0 (`continual`) | the request: training on LIBERO-Pro; examples for the engine's API would be ours |
 | Extraction | each trial's summary.txt (its code and its log) | each trial's annotated code alone | a log's text is not code |
-| Curation | `SKILL_LIBRARY_PROMPT` to Gemini-3.1-Pro, the curated text then made into the API module by the authors | the prompt verbatim with the engine's rules after it, to the run's model; the reply's functions, checked, become the library | the authors' last step is not code; the rules are the engine's |
+| Curation | `SKILL_LIBRARY_PROMPT` to Gemini-3.1-Pro (no `max_tokens`), the curated text then made into the API module by the authors | the prompt verbatim with the engine's rules after it, to the run's model with `max_tokens` 20,480; the reply's functions, without the hints the engine cannot evaluate and checked, become the library; a reply cut off or with none kept is tried once more | the authors' last step is not code; the rules are the engine's; an endpoint's default may cut the reply short |
 | When learning happens | one synthesis pass ("inherently iterative") | `paper`: once, at the epoch's end; `continual`: after every step of fifty trials | `continual` is the setting the request adds |
 | The update | a new library | the library rewritten whole; the template's check per function and `check_spec` on the result | — |
 | Selection | none | `paper`: none; `continual`: the best validation mean (sixty trials) of the starting and every step's library | ours |
@@ -212,7 +223,7 @@ Pending: the configs are written and the smoke is the next step. The row, on the
 | Harness | `CapAgent0Actor` on the cap-harness engine (ASPIRE fa00f0e), LIBERO-Pro, `--init-mode seeded`, 8,000 steps |
 | Starting adapter | the empty library |
 | Data | `collect` or `train` 200 trials, `val` 60, `test` 3,000 (`test_sample` 300) |
-| Evaluation | the test split, one pass; the judge's success rate |
+| Evaluation | the test split, one pass; the judge's success rate: `mean_score` with `errors` beside it (rows the agent or the judge failed, which `mean_score` counts as 0), and the rate over the scored rows |
 | Baselines | `--adapter root` (CaP-Agent0 without a library), the single-turn tier (`agent.params.multi_turn=false agent.params.vdm=false agent.params.ensemble=none`) |
 
 ## What it is not
@@ -221,7 +232,8 @@ The scores are not Table 2's: the trials are seeded scenes, not LIBERO's saved s
 and the library is learned on LIBERO's own suites, where the paper's came from CaP-Bench's Robosuite tasks. The
 acting harness is fixed: VDM, ensemble and multi-turn loop are cap-x's and nothing learns them. A replayed turn
 reaches the state the model saw only where the engine's services are deterministic; `replay_matches` says where they
-were not.
+were not. In `continual` the library is selected on the test's own sixty tasks (at a seed of their own) by the best
+of several means, so its test score is optimistic beside `paper`'s one library.
 
 ## Example
 

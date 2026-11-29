@@ -43,7 +43,8 @@ from sim import seeds_of  # noqa: E402
 TRAIN_SUITES = ("libero_object", "libero_spatial", "libero_goal", "libero_10")
 TEST_SUITES = tuple(f"libero_{family}_{kind}" for family in ("object", "spatial", "goal") for kind in ("swap", "task"))
 LONG_SUITES = ("libero_10_swap", "libero_10_task")
-# The single-turn, low-level tier the paper's library was synthesized from (S3/S4: no VDM, no ensemble, no library)
+# The single-turn, low-level tier the paper's library was synthesized from (its S3; the engine's API reference has no
+# usage examples, so nearer S4): no VDM, no ensemble, no library
 COLLECT = {"multi_turn": False, "vdm": False, "ensemble": "none"}
 DEFAULTS = {"train": "51-55", "val": "66", "test": "1-50", "sample": "1-5"}
 
