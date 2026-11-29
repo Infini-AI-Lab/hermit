@@ -541,7 +541,7 @@ def test_an_exec_rows_trials_are_its_iterations_and_one_that_never_ran_fails(tmp
         "1/3 trials in init states 7-9 (1 did not run)"
 
 
-def test_the_actor_sends_the_rows_reasoning_effort_unless_told_otherwise(tmp_path, monkeypatch):
+def test_the_actor_sends_the_first_evaluations_reasoning_effort_unless_told_otherwise(tmp_path, monkeypatch):
     """RATs' generic request form carries no reasoning effort: the actor adds the first evaluation's (medium), or the
     one given, to each request; false sends none."""
     monkeypatch.setenv("FIREWORKS_API_KEY", "x")
