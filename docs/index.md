@@ -76,6 +76,7 @@ methods/harness2
 methods/continual_harness
 methods/reharness
 methods/aspire
+methods/cap_agent0
 methods/meta_harness_adapter
 methods/ace
 methods/ahe_adapter

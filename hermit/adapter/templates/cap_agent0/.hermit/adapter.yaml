@@ -1,0 +1,21 @@
+# The CaP-Agent0 adapter (CaP-X, arXiv:2603.22435, §4.1; capgym/cap-x): the auto-synthesized skill library, Python
+# functions the coding agent's programs call. The acting agent reads the functions' signatures and docstrings with
+# the API documentation and runs their code before each program; only the Evolver writes them, from the functions
+# that recur in successful programs.
+template:
+  id: cap-agent0
+  version: "1.0"
+  contract: "2"
+  name: CaP-Agent0 skill library
+structure:
+  learnable:
+    - path: skill_library.py           # the library: top-level functions with docstrings, under the engine's rules
+      format: {text: true, max_bytes: 60000}
+  fixed:
+    - exports.yaml                     # the reader's wiring: the context tool must stay
+    - interface.py
+    - README.md
+check: .hermit/check.py:check
+# The reader renders the library per task, before the actor's first model call; `hermit deploy` has no such moment,
+# and the library runs only in the cap-harness engine's programs.
+plugin-portable: false

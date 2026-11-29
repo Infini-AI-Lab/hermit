@@ -1,0 +1,56 @@
+# CaP-Agent0 on LIBERO-Pro in our continual setting (not the paper's): CaP-Agent0 (multi-turn with the VDM and the
+# parallel ensemble) acts on the four LIBERO suites, seeds 51-55 (splits/train.txt), fifty trials a step in a
+# shuffled order; after every step the library is synthesized again from every successful trial so far and scored on
+# the validation trials (splits/val.txt: the six test suites on seed 66, run only by the Evolver), and the run keeps
+# the library that scored best there (the starting, empty one included). `./launch.sh eval --adapter final` then
+# runs it, frozen, on the paper's LIBERO-PRO set (splits/test.txt, seeds 1-50), as paper.yaml's eval does.
+# Started by launch.sh: ASPIRE_CONFIG=continual.yaml ./launch.sh.
+data:
+  tasks: tasks                      # CaP-Agent0's trial rows (tasks.sh, rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it always was
+  train: splits/train.txt
+  val: splits/val.txt
+  test: splits/test.txt
+  step_size: 50                     # four steps, four syntheses
+  shuffle: true                     # the suites mixed in every step
+  shuffle_seed: 0
+task_info: ../utils/benchmark/task-info
+agent:
+  name: hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor
+  concurrency: 4                    # trials at a time, each one simulator episode after the other
+  params:
+    engine: ../../cap_harness/utils/agent/sim.py   # the engine the programs run on (ASPIRE's harness)
+    aspire_root: $ASPIRE_ROOT       # an ASPIRE checkout with .venv-libero (launch.sh)
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash
+    effort: medium                  # cap-x's reasoning_effort default
+    temperature: 1.0                # cap-x's default for a single request and the VDM
+    max_tokens: 20480               # cap-x's default
+    multi_turn: true
+    multiturn_limit: 10             # cap-x MULTITURN_LIMIT
+    vdm: true
+    vdm_model: null                 # null: the acting model (the paper's VDM is Gemini-3-Pro)
+    ensemble: single                # nine temperatures of the acting model and a synthesis (the paper's +1M)
+    decision_prompt: upstream       # the decision requests as cap-x builds them (docs/methods/cap_agent0.md)
+    max_steps: 8000                 # cap-x's LIBERO CaP-Agent0 config
+judge:
+  path: judge.py                    # the engine's judge on the row's seed, its images pruned
+template: cap-agent0@1.0
+evolver:
+  name: cap_agent0
+  base: direct                      # the curation: one call of the run's model
+  model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
+  params:
+    setting: continual
+    select: validation
+environment:
+  runner: host                      # the actor starts the GPU simulator itself; each program runs in its sandbox
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: cap-agent0-continual
+  epochs: 1
+  call_timeout_min: 600             # a step: the curation and sixty validation trials
+  budget: {usd: 600, hours: 240}
+eval:
+  repeats: 1

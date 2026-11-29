@@ -143,6 +143,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- CaP-Agent0 (CaP-X, arXiv:2603.22435; capgym/cap-x at acac62f): the `cap-agent0@1.0` template (the skill
+  library, `skill_library.py`, rendered by its context tool and checked against the cap-harness engine's program
+  rules), the acting agent `hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor` (cap-x's trial loop on the
+  engine: the multi-turn loop replayed per turn, the Visual Differencing Module, the parallel ensemble; every call one
+  `Direct` call), and the `cap_agent0` Evolver (cap-x's library compile, `setting: paper` for the paper's single
+  pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
+  functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
+  (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%

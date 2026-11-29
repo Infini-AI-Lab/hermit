@@ -1,0 +1,55 @@
+# CaP-Agent0 on LIBERO-Pro in the paper's own pipeline (CaP-X, arXiv:2603.22435, §4.1 and Table 2), in one run:
+# 1. the collection: the single-turn, low-level tier (no VDM, no ensemble, no library; the paper's S3 rollouts) on
+#    the four LIBERO suites, seeds 51-55 (splits/collect.txt; each row says the tier it runs);
+# 2. one synthesis pass at the epoch's end over the collection's successful trials (evolver setting: paper);
+# 3. `./launch.sh eval --adapter final`: CaP-Agent0 (multi-turn with the VDM and the parallel ensemble) with that
+#    library, frozen, on the paper's LIBERO-PRO set (splits/test.txt: Object, Spatial, Goal x Pos, Task; ten tasks
+#    each; seeds 1-50). `--adapter root` is the same without a library.
+# GLM 5.3 Flash acts, describes and curates (the authors: Gemini-3-Pro and others; see docs/methods/cap_agent0.md).
+# Started by launch.sh: ASPIRE_CONFIG=paper.yaml ./launch.sh.
+data:
+  tasks: tasks                      # CaP-Agent0's trial rows (tasks.sh, rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it always was
+  train: splits/collect.txt
+  test: splits/test.txt
+  step_size: 50                     # the collection in four steps; the library is synthesized at the epoch's end
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+agent:
+  name: hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor
+  concurrency: 4                    # trials at a time, each one simulator episode after the other
+  params:
+    engine: ../../cap_harness/utils/agent/sim.py   # the engine the programs run on (ASPIRE's harness)
+    aspire_root: $ASPIRE_ROOT       # an ASPIRE checkout with .venv-libero (launch.sh)
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash
+    effort: medium                  # cap-x's reasoning_effort default
+    temperature: 1.0                # cap-x's default for a single request and the VDM
+    max_tokens: 20480               # cap-x's default
+    multi_turn: true                # CaP-Agent0: the test rows; a collection row sets the single-turn tier itself
+    multiturn_limit: 10             # cap-x MULTITURN_LIMIT
+    vdm: true
+    vdm_model: null                 # null: the acting model (the paper's VDM is Gemini-3-Pro)
+    ensemble: single                # nine temperatures of the acting model and a synthesis (the paper's +1M)
+    decision_prompt: upstream       # the decision requests as cap-x builds them (docs/methods/cap_agent0.md)
+    max_steps: 8000                 # cap-x's LIBERO CaP-Agent0 config
+judge:
+  path: judge.py                    # the engine's judge on the row's seed, its images pruned
+template: cap-agent0@1.0
+evolver:
+  name: cap_agent0
+  base: direct                      # the curation: one call of the run's model
+  model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
+  params:
+    setting: paper
+environment:
+  runner: host                      # the actor starts the GPU simulator itself; each program runs in its sandbox
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: cap-agent0-paper
+  epochs: 1                         # one collection, one synthesis
+  call_timeout_min: 60              # a synthesis: one curation call
+  budget: {usd: 100, hours: 72}
+eval:
+  repeats: 1
