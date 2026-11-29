@@ -1,0 +1,37 @@
+# RATs on LIBERO, the full LIBERO-PRO test: all eight swap and task suites (with LIBERO-Long's two), 10 tasks
+# each, all 50 init states (splits/test_full.txt: 80 rows, 4,000 trials), for a comparison on the whole benchmark
+# beyond the paper's protocol (test.yaml). Started by launch.sh: ./launch.sh test_full --adapter final
+data:
+  tasks: tasks                      # written by launch.sh (rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written
+  train: splits/train.txt           # unused by eval (a config names its training split)
+  test: splits/test_full.txt        # LIBERO-PRO's 8 suites x 10 tasks, init states 0-49
+  step_size: 1
+  shuffle: false
+task_info: task-info
+agent:
+  name: hermit.agent.evolver.methods.rats.actor:RatsActor
+  concurrency: 4                    # RATs jobs at once: GPUs x per_gpu
+  params:
+    rats_root: $RATS_ROOT           # RATs' checkout with its venv (README.md), at the commit launch.sh pins
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
+    effort: medium                  # each request's reasoning_effort (RATs' own default)
+    gpus: $RATS_GPUS                # the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)
+    per_gpu: 2
+judge:
+  path: judge.py                    # on the host: the trials' native success, from RATs' process
+template: rats
+evolver:
+  name: rats
+environment:
+  runner: host                      # the actor renders on a GPU and confines RATs in a sandbox of its own
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rats-libero                   # the training run whose adapters this evaluates (--adapter final, ckpt tags)
+  epochs: 1
+  call_timeout_min: 30
+  budget: {usd: 3000, hours: 2000}
+eval:
+  repeats: 1
