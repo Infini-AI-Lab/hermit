@@ -146,10 +146,14 @@ def test_the_check_refuses_a_file_off_the_surface_and_a_library_past_its_size(tm
     ('def f():\n    """F."""\n    import os\n', "only `import math`"),
     ('def f():\n    """F."""\n\n\ndef f():\n    """G."""\n', "defined twice"),
     ("def f(:\n", "does not parse"),
+    ('def f():\n    """F."""\n    break\n', "the engine would not compile it: 'break' outside loop"),
+    ('def f():\n    """F."""\n    return dict(a=1, a=2)\n', "keyword argument repeated: a"),
+    ('def f[T](x):\n    """F."""\n    return x\n', "only supported in Python 3.12 and greater"),   # ASPIRE: 3.10+
 ])
 def test_the_check_refuses_what_would_stop_every_program(library, problem):
-    """The library runs before every program: each of these would stop them all (the engine's validator refusing
-    it, a NameError, a privileged call), take an engine's name, or hide a function from the acting agent."""
+    """The library runs before every program: each of these would stop them all (the engine's validator or its
+    compile refusing it, a NameError, a privileged call), take an engine's name, or hide a function from the acting
+    agent."""
     problems = CHECK.library_problems(library)
     assert any(problem in p for p in problems), problems
 
@@ -298,6 +302,10 @@ for seed in a.seeds:
     run = out / f"{int(seed):04d}" / f"run-stand-in-{os.urandom(4).hex()}"
     (run / "source").mkdir(parents=True, exist_ok=True)
     crash = os.environ.get("FAKE_CRASH")
+    if crash:                                       # a run lost after it began: its folder and a frame stay
+        lost = run / "media" / "keyframes" / "000000-before-move-to-pose"
+        lost.mkdir(parents=True)
+        (lost / "agentview.png").write_bytes(b"lost")
     if crash == "no_results":
         continue
     if crash == "harness_error":
@@ -818,7 +826,8 @@ def test_reply_functions_and_assemble_keep_what_the_engine_takes():
     """The reply's Python blocks (```python, ```py or bare), every top-level function, the first of each name; a
     function the check refuses is left out, and so is one that names it, round after round; `import math` when a kept
     function uses it. A type hint stays as written (`List[float]`, `np.ndarray`, which the verbatim prompt invites):
-    the engine never evaluates one. A last block left open is the reply cut off."""
+    the engine never evaluates one. A decorator stays too, for the check to refuse. The size cap cuts the last
+    functions and checks the rest again. A last block left open is the reply cut off."""
     functions, skipped = E.reply_functions(CURATED)
     assert [n for n, _ in functions] == ["reach", "grasp_at", "spread", "spread_twice", "norm"]
     assert len(skipped) == 1 and skipped[0].startswith("block 3 does not parse")
@@ -842,6 +851,16 @@ def test_reply_functions_and_assemble_keep_what_the_engine_takes():
     assert run_as_the_engine(text + "print(bool(lift))\n") == "True\n"           # defined: its hints are text
     functions, skipped = E.reply_functions(hinted + "\n```python\ndef cut(x):\n    return")
     assert [n for n, _ in functions] == ["lift"] and skipped == ["block 3 is not closed: the reply was cut off"]
+    decorated = ('```python\n@twice\ndef lift():\n    """Lift."""\n    return 1\n\n\n'
+                 'def twice(f):\n    """Twice."""\n    return f\n```\n')
+    functions, _ = E.reply_functions(decorated)
+    assert functions[0] == ("lift", '@twice\ndef lift():\n    """Lift."""\n    return 1')    # not dropped silently
+    text, dropped = E.assemble(functions, "how")
+    assert "a decorator" in dropped["lift"][0] and "def lift" not in text and "def twice" in text
+    calls = [("user", 'def user():\n    """Use the helper."""\n    return helper()\n'), *big[:35],
+             ("helper", f'def helper():\n    """{"x" * 2000}"""\n')]
+    text, dropped = E.assemble(calls, "big")    # the cap cuts the helper, and its caller goes: the rest checked again
+    assert "helper" in dropped and "helper" in dropped["user"][0] and CHECK.library_problems(text) == []
 
 
 def test_the_paper_setting_pools_every_step_and_synthesizes_once_at_the_epochs_end(tmp_path):
@@ -1183,9 +1202,9 @@ def test_the_configs_read_the_rows_and_keep_the_papers_pipeline_apart_from_ours(
 
 @needs_bwrap
 def test_the_judge_is_the_engines_and_prunes_the_images_of_the_runs_it_scored(tmp_path, monkeypatch):
-    """The engine's judge on the row's seed, then each rerun's media/ removed by the run directories its stage2.json
-    records (ASPIRE writes a run at <output-root>/<seed:04d>/<run-id>/: a pattern one level short removed nothing,
-    and a test split's keyframes filled the disk); CAP_AGENT0_KEEP_MEDIA=1 keeps them."""
+    """The engine's judge on the row's seed, then each rerun's media/ removed (ASPIRE writes a run at
+    <output-root>/<seed:04d>/<run-id>/: a pattern one level short removed nothing, and a test split's keyframes filled
+    the disk); CAP_AGENT0_KEEP_MEDIA=1 keeps them."""
     root = checkout(tmp_path)
     monkeypatch.setenv("ASPIRE_ROOT", str(root))
     monkeypatch.setenv("ASPIRE_OUT", str(tmp_path / "out"))
@@ -1223,9 +1242,68 @@ def test_a_judges_rerun_that_ran_no_episode_is_a_judge_error_not_a_zero(tmp_path
     rec = run_one(dict(ROW), None, lambda task, adapter: out, judge.score)
     assert rec["status"] == "judge_error" and "ran no episode" in rec["error"]
     monkeypatch.setenv("ASPIRE_SIM_ENV", "{}")
+    assert not list((tmp_path / "out" / "stage2").glob("*/runs/*/*/media"))        # a lost run's frames too
     with pytest.raises(RuntimeError, match="refused, at judging, the program the trial ran"):
         judge.score(dict(ROW), RunOutput(output=1.0, extra={"task": {"fix_code": "import numpy\n"}}))
     assert judge.score(dict(ROW), out)["score"] == 0.0         # a program that ran and failed: the engine's 0
+
+
+
+def test_the_judges_prune_follows_no_link_and_removes_nothing_outside_its_rerun(tmp_path):
+    """The confined program can leave links in its output; when the engine's removal of them fails, its judge raises
+    before stage2.json is written, and the prune walks the run folders itself. It follows no link and removes only
+    real directories inside the rerun's folder, from the run folders and from the records (a stale one too): a run
+    the harness lost (a folder, no record) loses its images, and nothing a link points to is touched."""
+    judge = _load("cap_agent0_judge_links", EXAMPLE / "judge.py")
+    out = RunOutput(output=1.0, extra={"task": {"fix_code": 'move_to_pose("bowl")\n'}})
+    stage2 = tmp_path / "out" / "stage2"
+    folder = judge.rerun_folder(dict(ROW), out, stage2)
+    host = tmp_path / "host"
+    for name in "abcde":
+        (host / name / "media").mkdir(parents=True)
+        (host / name / "media" / "keep.png").write_text("host")
+    runs = folder / "runs"
+    own, lost = runs / "0051" / "run-own", runs / "0051" / "run-lost"
+    for run in (own, lost):
+        (run / "media" / "keyframes").mkdir(parents=True)
+    (runs / "0052").symlink_to(host)                                     # a seed folder that is a link
+    (runs / "0053").mkdir()
+    (runs / "0053" / "run-link").symlink_to(host / "c")                  # a run folder that is a link
+    (runs / "0054" / "run-media").mkdir(parents=True)
+    (runs / "0054" / "run-media" / "media").symlink_to(host / "d" / "media")   # a media/ that is a link
+    judge.prune(dict(ROW), out, stage2)                                  # no stage2.json: the judge raised
+    assert not (own / "media").exists() and not (lost / "media").exists()
+    (own / "media").mkdir()
+    (folder / "stage2.json").write_text(json.dumps({"refused": None, "records": [
+        {"run_dir": str(own)}, {"run_dir": str(host / "e")}, {"run_dir": str(runs / "0053" / "run-link")}]}))
+    judge.prune(dict(ROW), out, stage2)
+    assert not (own / "media").exists()
+    assert sorted(p.parent.parent.name for p in host.glob("*/media/keep.png")) == list("abcde")
+
+
+@needs_bwrap
+def test_a_library_the_engine_would_not_compile_fails_the_trial_before_it_runs(tmp_path, monkeypatch):
+    """The engine's validator only parses, and the engine compiles every program with the library first: a library
+    with an error only compiling finds (`break` outside a loop) would stop every program, so the trial fails with
+    that reason before its first episode, never blaming the model's first block."""
+    root = checkout(tmp_path)
+    sim = A.engine_module(ENGINE / "agent" / "sim.py")
+
+    class Engine:
+        def __init__(self, root, **k):
+            self.root, self.benchmark = Path(root), k.get("benchmark")
+
+        def validate(self, program):
+            return None                                   # ASPIRE's validator takes it: it parses
+
+        def run(self, *args, **kwargs):
+            raise AssertionError("no episode runs")
+    monkeypatch.setattr(sim, "Engine", Engine)
+    library = ('"""A library."""\n\n\ndef lift(n):\n    """Lift n times."""\n    for i in range(n):\n'
+               '        move_to_pose("bowl")\n    break\n')
+    out = actor(tmp_path, root).run(dict(ROW), seed(tmp_path, library))
+    assert out.output is None
+    assert "the engine refuses the skill library: SyntaxError: 'break' outside loop" in out.extra["session_failed"]
 
 
 # ---------- the copies of cap-x and the engine's rules ----------

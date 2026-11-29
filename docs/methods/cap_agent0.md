@@ -46,10 +46,12 @@ engine's API reference in the prompt, as cap-x lists its synthesized functions a
 `ADAPTER.md`: the prompt is cap-x's. The engine prepends the library to every program, so the template's check refuses
 what would stop them all: anything at the top level but functions (a docstring and `import math` first), a function the
 engine's validator would refuse (only `import math`; no classes, `with`, `global`, `nonlocal`, `del`, `async`, or names
-starting with `_`), a decorator or a default that is not a literal (they run when the library is defined), a name the
-function neither binds nor finds in the engine or the library, a name the engine owns, a missing docstring, privileged
-access, and a file past 60,000 bytes. No existing template fits: `prompt-only` and `ace` are text the agent reads,
-`aspire`'s library is Markdown entries, and none runs its content as code before the agent's own.
+starting with `_`), code the engine's compile would refuse (`break` outside a loop, a repeated keyword argument; as
+Python 3.10, the oldest ASPIRE runs on, so far as the parser tells newer grammar), a decorator or a default that is not
+a literal (they run when the library is defined), a name the function neither binds nor finds in the engine or the
+library, a name the engine owns, a missing docstring, privileged access, and a file past 60,000 bytes. No existing
+template fits: `prompt-only` and `ace` are text the agent reads, `aspire`'s library is Markdown entries, and none runs
+its content as code before the agent's own.
 
 ## One trial
 
@@ -134,12 +136,14 @@ flowchart TD
 3. The run's model gets `SKILL_LIBRARY_PROMPT` with the list (`format_functions_for_prompt`, most frequent first), and
    after it the engine's rules (`prompts.ENGINE_RULES`, ours), with `max_tokens` 20,480 (cap-x sends none). Every
    top-level function of the reply's Python blocks (` ```python `, ` ```py ` or bare), the first of each name, as
-   written (its type hints too: the engine compiles a program with `from __future__ import annotations` and never
-   evaluates one), is kept if the template's check accepts it together with the others (a function that calls one
-   left out goes too), in the reply's order. A curation is tried once more when its call fails, its reply was cut off
-   (`finish_reason` `length`, or a last block left open) or none of its functions is kept; a second failure fails the
-   step and the library stays as it was. The released code stops at the curated text (the paper calls the pipeline
-   automated, and the API module of nine functions is not made by the code); this step is ours.
+   written (its decorators, which the check refuses, and its type hints, which it does not: the engine compiles a
+   program with `from __future__ import annotations` and never evaluates one), is kept if the template's check accepts
+   it together with the others (a function that calls one left out goes too), in the reply's order, as long as the
+   library stays within 60,000 bytes (past them the last function goes, and the rest are checked again). A curation is
+   tried once more when its call fails, its reply was cut off (`finish_reason` `length`, or a last block left open) or
+   none of its functions is kept; a second failure fails the step and the library stays as it was. The released code
+   stops at the curated text (the paper calls the pipeline automated, and the API module of nine functions is not made
+   by the code); this step is ours.
 4. `skill_library.py` is written whole and checked with `check_spec`; a library that fails it is not kept.
 5. `continual`: the library is scored on the validation trials (`run_agent`; the starting library once, at the first
    step), and `finalize` keeps the best validation mean (a tie: the later library). `paper`: the synthesis runs once,
@@ -171,8 +175,9 @@ benchmark's venv), `sim_env` (default the launcher's `ASPIRE_SIM_ENV`), `model`,
 (default the acting model's), `ensemble` (`none`, `single`: `ensemble_temperatures`, default 0.1 to 0.9; `multi`:
 `ensemble_models`, a list of `{model, temperatures}`, and `synthesis_model`), `synthesis_temperature` (0.2),
 `decision_prompt` (`upstream` or `initial`, below), `max_steps` (8,000), `run_timeout_s`, `unserved_retries`,
-`stdout_chars`, `keep_runs`, `keep_images` (default true: the frames the VDM compared stay in each trial's log;
-false removes them when the trial ends), `scratch` and `logs`. A row's own `multi_turn`, `vdm` and `ensemble` win
+`stdout_chars`, `keep_runs`, `keep_images` (default true: a trial's initial frame and each turn's last, which the VDM
+compares when it is on, stay in its log; false removes them when the trial ends, as `paper.yaml` and `continual.yaml`
+set it), `scratch` and `logs`. A row's own `multi_turn`, `vdm` and `ensemble` win
 over them.
 
 ## The authors' implementation against this one

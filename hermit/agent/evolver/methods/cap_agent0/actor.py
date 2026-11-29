@@ -93,6 +93,16 @@ _WRAP = ('print("<<<cap-agent0 block {i}>>>")\n'
 _ENGINE_LOAD = threading.Lock()
 
 
+def compile_error(source: str) -> str | None:
+    """`SyntaxError: ...` when the engine's compile refuses `source` (ASPIRE runtime.py compiles a program, after its
+    validator, with its own `from __future__ import annotations`), or None."""
+    try:
+        compile(source, "<generated-program>", "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
+    except SyntaxError as exc:
+        return f"SyntaxError: {exc}"
+    return None
+
+
 def engine_module(path: Path):
     """The engine's sim.py (agent.params.engine), loaded from its own folder once. Concurrent trials wait for the one
     that loads it (a module seen in sys.modules while it still runs has no Engine yet), and a load that fails leaves
@@ -424,11 +434,9 @@ class _Trial:
         `break` or `yield` outside a function or a loop parses but compiles nowhere, and the engine would refuse the
         whole program for it), then pass the engine's validator."""
         if k not in self.refused:
-            try:
-                compile(self.blocks[k], "<generated-program>", "exec", flags=__future__.annotations.compiler_flag,
-                        dont_inherit=True)
-            except SyntaxError as exc:            # as the engine reports it
-                self.refused[k] = f"program rejected: SyntaxError: {exc}"
+            why = compile_error(self.blocks[k])
+            if why:                               # as the engine reports it
+                self.refused[k] = f"program rejected: {why}"
                 return self.refused[k]
             path = self.scratch / "blocks" / f"block{k:02d}.py"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -540,10 +548,10 @@ class _Trial:
         multi_turn = bool(p.get("multi_turn", True))
         vdm = bool(p.get("vdm", True))
         limit = int(p.get("multiturn_limit", MULTITURN_LIMIT))
-        if self.library["source"].strip():        # checked by the template; refused here too, never run half-defined
+        if self.library["source"].strip():        # checked by the template; refused here too, never run at all
             path = self.scratch / "skill_library.py"
             path.write_text(self.library["source"])
-            why = self.engine.validate(path)
+            why = self.engine.validate(path) or compile_error(self.library["source"])
             if why:
                 raise RuntimeError(f"the engine refuses the skill library: {why}")
         reference = self.sim.workspace_docs(self.engine.root, self.engine.benchmark)["api-reference.md"]

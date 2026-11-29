@@ -33,6 +33,7 @@ agent:
     ensemble: single                # nine temperatures of the acting model and a synthesis (the paper's +1M)
     decision_prompt: upstream       # the decision requests as cap-x builds them (docs/methods/cap_agent0.md)
     max_steps: 8000                 # cap-x's LIBERO CaP-Agent0 config
+    keep_images: false              # a test split is thousands of trials: each one's frames go when it ends
 judge:
   path: judge.py                    # the engine's judge on the row's seed, its images pruned
 template: cap-agent0@1.0

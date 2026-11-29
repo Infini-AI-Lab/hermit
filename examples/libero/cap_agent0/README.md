@@ -90,8 +90,9 @@ In `$ASPIRE_OUT/actor-logs/<trial>-<stamp>/` (also each step's `trajectories/` i
   descriptions, and every ensemble candidate;
 - `programs/turnNN.py`: what each turn ran (the library, then each block in its `try`); `code.py`: the blocks as
   the synthesis reads them;
-- `images/`: the initial frame and each turn's last frame, which the VDM compared (up to twelve a trial;
-  `agent.params.keep_images: false` removes them when the trial ends, for a test split of thousands of trials).
+- `images/`: the initial frame and each turn's last frame (up to twelve a trial; the VDM compares them when it is on).
+  The smokes keep them; `paper.yaml` and `continual.yaml` set `agent.params.keep_images: false`, which removes them
+  when the trial ends (a test split is thousands of trials); `agent.params.keep_images=true` keeps them.
 
 In the run's step directories: `output/skill_library_raw.txt` (the pooled, filtered functions), `output/prompt.md`
 (the curation request), `output/skill_library.attemptN.txt` (each reply) and `output/skill_library.txt` (the one
