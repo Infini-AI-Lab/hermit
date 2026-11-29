@@ -22,9 +22,9 @@ The seams:
    `runner.py worker`). HERMIT_RATS_DIALECT=openai keeps RATs' OpenAI request form (reasoning_effort,
    max_completion_tokens), as RATs builds it for an `openai/...` model; otherwise its generic one (temperature,
    max_tokens). HERMIT_RATS_VIDEO=0 (a model that takes no video) builds every vision call from images, as RATs
-   builds it where it has no video: the visual verifier's eight sampled frames, the feedback generator's first and
-   last frames, the per-step verifier's images, the diagnoser's filmstrip (its RATS_DIAGNOSER_VISUAL_INPUT=frames);
-   RATs' own `_strip_videos_from_messages` drops any video left.
+   builds it where it has no video: the visual verifier's sampled frames (up to eight), the per-step verifier's
+   images, the diagnoser's filmstrip (its RATS_DIAGNOSER_VISUAL_INPUT=frames), and on MolmoSpaces the feedback
+   generator's (on LIBERO it attaches none); RATs' own `_strip_videos_from_messages` drops any video left.
 2. In exec, LifelongLoop.run starts after iteration F (--first-state): RATs resets each iteration's env with seed =
    the iteration's number, and its LIBERO env puts a task in init state (seed - 1) % 50
    (rats/envs/simulators/libero.py), so trial j (iteration F + j + 1) runs in init state F + j.
@@ -46,10 +46,11 @@ renders a step slower than a GPU, `--timeout-scale X` (the actor's; 1 leaves RAT
 as RATs' configured execution timeout (rats/config/default.yaml, read as run_rats.py reads it) times X: RATs' policy
 self-check, its execution and its sub-agent workers run under it.
 
-Before RATs runs, its own parser reads the arguments the runner gives it, and a row whose arguments (the run's
-rats_args, in any spelling the parser takes) change what the row is (its scene, task, output, library, the
-iterations, the frozen flags, a scaled execution timeout; in play its novel-task mode and the test tasks'
-descriptions) is refused.
+Before RATs runs, its own parser reads the arguments the runner gives it, with what run_rats.py then fills in from
+the env config's top-level `rats:` block, and a row whose arguments (the run's rats_args, in any spelling the parser
+takes, or that block) change what the row is (its scene, task, output, library, the iterations, the frozen flags, a
+scaled execution timeout, RATs' mock environment, a library merged or filtered by tier, memory carried in from other
+runs; in play its novel-task mode and the test tasks' descriptions) is refused.
 
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
 process, with each exec trial's native check. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
@@ -118,10 +119,10 @@ def route_models(url: str, dialect: str, video: bool = True) -> None:
 
 
 def no_video() -> None:
-    """Every RATs vision call built from images, as RATs builds it where it has no video: the visual verifier's eight
-    sampled frames (Verifier._frames_to_video_url gives none), the feedback generator's first and last frames, the
-    per-step verifier's images, and the diagnoser's filmstrip (RATS_DIAGNOSER_VISUAL_INPUT=frames, RATs' own
-    setting)."""
+    """Every RATs vision call built from images, as RATs builds it where it has no video: the visual verifier's
+    sampled frames (up to eight; Verifier._frames_to_video_url gives none), the per-step verifier's images, the
+    diagnoser's filmstrip (RATS_DIAGNOSER_VISUAL_INPUT=frames, RATs' own setting), and the feedback generator's media
+    on its MolmoSpaces path (on LIBERO it attaches none)."""
     from rats.agents import feedback_generator, per_step_verifier, verifier
     verifier.Verifier._frames_to_video_url = lambda self, frames, **kwargs: None
     feedback_generator.FeedbackGenerator._frames_to_video_data_url = staticmethod(
@@ -494,21 +495,32 @@ def row_settings(a, out: Path) -> dict:
                     no_failure_memory=True)
     if getattr(a, "timeout", None) is not None:
         want["timeout"] = a.timeout                 # the scaled execution timeout (--timeout-scale)
+    # In either mode: no mock environment (it reports task_completed at random), the library as the row gives it
+    # (not merged with other libraries, nor filtered by tier), and no memory carried in from other runs
+    want.update(mock=False, skill_library_merge=None, skill_library_min_tier=None, playtime_memory_seed=None,
+                failure_memory_path=None)
     return want
 
 
-def argv_problem(parser, rats_argv: list[str], want: dict) -> str | None:
+def argv_problem(parser, rats_argv: list[str], want: dict, defaults=None) -> str | None:
     """Why RATs' own parser reads the row's arguments as another row (a rats_args flag in any spelling the parser
-    takes: an abbreviation, `--flag=value`), or None."""
+    takes: an abbreviation, `--flag=value`), with what `defaults` fills in after it (run_rats.py's own: the env
+    config's top-level `rats:` block), or None."""
     try:
         ns = parser.parse_args(rats_argv)
     except SystemExit as exc:
         return f"run_rats.py's parser refused the arguments (exit {exc.code})"
+    if defaults is not None:
+        try:
+            defaults(ns)
+        except Exception as exc:                    # noqa: BLE001 - a config run_rats.py could not read either
+            return f"run_rats.py's defaults from the env config failed: {type(exc).__name__}: {exc}"
     for dest, value in want.items():
         if not hasattr(ns, dest):
             return f"run_rats.py has no --{dest.replace('_', '-')} (another RATs commit than the pinned one?)"
         if getattr(ns, dest) != value:
-            return (f"agent.params.rats_args sets run_rats.py's --{dest.replace('_', '-')} to {getattr(ns, dest)!r}; "
+            return (f"agent.params.rats_args (or the env config's rats: block) set run_rats.py's "
+                    f"--{dest.replace('_', '-')} to {getattr(ns, dest)!r}; "
                     f"the row sets {value!r}")
     return None
 
@@ -531,8 +543,8 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout-scale", type=float, default=1.0,
                     help="RATs' configured execution timeout times this (the actor's render: cpu); 1 leaves it")
     a = ap.parse_args(argv)
-    if not a.timeout_scale > 0:
-        ap.error("--timeout-scale: a factor above 0")
+    if not 0 < a.timeout_scale < float("inf"):
+        ap.error("--timeout-scale: a finite factor above 0")
     root, out = a.rats_root.resolve(), a.out.resolve()
     a.timeout = execution_timeout(root, a.timeout_scale)
     (out / "hermit").mkdir(parents=True, exist_ok=True)
@@ -562,7 +574,14 @@ def main(argv=None) -> int:
         (out / "hermit" / "result.json").write_text(json.dumps(jsonable(result), indent=1))
     hook_loop(None if a.mode == "play" else a.first_state, out, results, lambda: write(None, running=True), scene)
     from scripts import run_rats
-    error = argv_problem(run_rats.build_parser(), rats_argv, want)
+    if hasattr(run_rats, "_apply_rats_runtime_defaults") and hasattr(run_rats, "_load_run_config_payload"):
+        def defaults(ns) -> None:
+            # what run_rats.py fills in from the env config's top-level `rats:` block before it runs (its main:
+            # _load_run_config_payload, then _apply_rats_runtime_defaults), the CLI's settings first
+            run_rats._apply_rats_runtime_defaults(ns, run_rats._load_run_config_payload(ns.config))
+        error = argv_problem(run_rats.build_parser(), rats_argv, want, defaults)
+    else:
+        error = "run_rats.py has no _apply_rats_runtime_defaults (another RATs commit than the pinned one?)"
     if error:
         print(f"runner: {error}", file=sys.stderr)
         write(error)

@@ -13,7 +13,8 @@ The three splits share nothing:
   cannot be created before any was. RATs plays N = 50 iterations (arXiv:2606.19419 §4.1).
 - val (`val-<suite>-t<NN>`): RATs Exec with the library frozen on the original LIBERO suites (Spatial, Object, Goal,
   Long) in init states 43-49, `mode: exec`: their 40 tasks less play's bootstrap task (39), which play may practise.
-  RATs has no validation step; these rows serve the choice of a snapshot or a setting, outside the test suites.
+  RATs has no validation step; these rows serve the choice of a snapshot or a setting, not a held-out estimate of
+  the test: LIBERO-PRO's `_swap` test tasks keep their originals' instructions and goals.
 - test (`test-<suite>-t<NN>`): RATs Exec on LIBERO-PRO's six held-out suites (Object, Goal and Spatial under the
   position swap and the task perturbation: 60 tasks), init states 0-9: the paper's Table 1 (600 trials).
 - test_full (`full-<suite>-t<NN>`): the eight LIBERO-PRO suites (with LIBERO-Long's two) in all 50 init states.

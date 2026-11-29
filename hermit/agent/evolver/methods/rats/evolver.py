@@ -13,8 +13,9 @@ play iteration per training step), on its copy of the adapter.
 On the Trainer, one step is one play iteration. Its rollout hands back the updated library and play-time state (the
 actor's log, adapter/); this Evolver checks it against the template (the library's records and code, the state's
 files) and makes it the adapter: it replaces skills.json and state/ whole, as RATs' next iteration would find its
-output directory. A rollout that handed back nothing (RATs crashed before it wrote its state) or a state that fails
-the check leaves the adapter as it was, and the step says why. RATs has no validation step and selects no snapshot:
+output directory. A rollout that handed back nothing (RATs crashed before it wrote its state), a library without its
+state/ (or with an empty one while the adapter's is not) or a state that fails the check leaves the adapter as it
+was, and the step says why. RATs has no validation step and selects no snapshot:
 the final adapter is the library after the last play iteration.
 """
 from __future__ import annotations
@@ -73,6 +74,11 @@ class RatsEvolver(Evolver):
             why = output.get("error") or record.get("error") or "no state came back"
             return StepResult("done", f"{what}; it handed back no state ({str(why)[:300]}): the adapter is unchanged",
                               extra={"iteration": output.get("iteration"), "applied": False})
+        if not _plain_dir(handed, "state"):
+            # the runner hands state/ back with every library (hand_back): without it, the adapter's play state
+            # would be lost, and the next iteration would start over from iteration 1
+            return StepResult("done", f"{what}; it handed back no state/ beside its library (or a link): the adapter "
+                                      "is unchanged", extra={"iteration": output.get("iteration"), "applied": False})
         adapter = ctx.workspace.adapter
         candidate = ctx.workspace.scratch / "candidate"
         if candidate.exists():
@@ -81,12 +87,16 @@ class RatsEvolver(Evolver):
                                                                      n in (".git", "state", "skills.json")])
         # What the iteration hands back is its library and its state, nothing else of the adapter
         (candidate / "skills.json").write_bytes(library)
+        (candidate / "state").mkdir()
         try:
-            if _plain_dir(handed, "state"):
-                copy_regular(handed / "state", candidate / "state", HANDED_BACK_MAX - len(library))
+            copy_regular(handed / "state", candidate / "state", HANDED_BACK_MAX - len(library))
         except ValueError as exc:
             return StepResult("done", f"{what}; its state was refused ({exc}): the adapter is unchanged",
                               extra={"iteration": output.get("iteration"), "applied": False})
+        if not any((candidate / "state").iterdir()) and (adapter / "state").is_dir() and \
+                any((adapter / "state").iterdir()):
+            return StepResult("done", f"{what}; its state/ came back empty, and the adapter's is not: the adapter is "
+                                      "unchanged", extra={"iteration": output.get("iteration"), "applied": False})
         check = ctx.tools["check_spec"](path=str(candidate)) if "check_spec" in ctx.tools else {"passed": True}
         if not check.get("passed"):
             issues = "; ".join(f"{i.get('path')}: {i.get('problem')}" for i in (check.get("issues") or [])[:5])
@@ -96,8 +106,7 @@ class RatsEvolver(Evolver):
         if (adapter / "state").exists():
             shutil.rmtree(adapter / "state")
         shutil.copy2(candidate / "skills.json", adapter / "skills.json")
-        if (candidate / "state").is_dir():
-            shutil.copytree(candidate / "state", adapter / "state")
+        shutil.copytree(candidate / "state", adapter / "state")
         shutil.rmtree(candidate, ignore_errors=True)
         skills = json.loads((adapter / "skills.json").read_text())
         learned = [s for s in skills if not s.get("is_primitive")]

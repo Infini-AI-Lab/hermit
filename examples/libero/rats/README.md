@@ -90,8 +90,10 @@ uv sync --frozen --active --extra libero --extra contactgraspnet
   `RATS_RENDER=cpu` renders with Mesa's llvmpipe through EGL instead (`agent.params.render: cpu`; Mesa's EGL,
   `/usr/share/glvnd/egl_vendor.d/50_mesa.json`): no GPU, the same physics, slower frames, images that differ by
   renderer noise. Mesa renders a step of RATs' LIBERO env about 11 times slower (0.18 s against 0.016 s on an H200,
-  with two llvmpipe threads; more threads help little), so the actor scales RATs' policy execution timeout by 11
-  (`agent.params.execution_timeout_scale`) and doubles the rows' guards.
+  with two llvmpipe threads; eight threads bring it to 0.10 s, at four times the CPU), so the actor scales RATs'
+  policy execution timeout by 11 (`agent.params.execution_timeout_scale`; measure your host's ratio and set it) and
+  grows the rows' guards by what that can add. The scale bounds a program's whole wall clock, of which its model
+  calls, vision services and IK run no slower: a CPU row is somewhat more lenient than RATs' 180 s on a GPU.
 
 ## Trust
 
@@ -103,7 +105,9 @@ SAM3, Contact-GraspNet and PyRoki (8114, 8115, 8116), in evaluation SAM3, PyRoki
 protocols take: images and point clouds (JSON and base64 for RATs' own three, NumPy arrays without pickle), and for
 GraspGen msgpack, whose NumPy decoder unpickles an array of dtype object; `graspgen_guard.py` refuses that one request
 (RATs' client sends arrays of floats). `serve.sh` starts every service with a clean environment, so a service holds
-no key or token of the shell that started it.
+no key or token of the shell that started it. Both hold for the services `serve.sh` started: it leaves a port that
+already answers alone, and `launch.sh` checks only that each port answers, so stop a service started any other way
+first.
 
 ## Run
 
