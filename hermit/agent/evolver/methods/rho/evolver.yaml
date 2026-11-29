@@ -33,7 +33,9 @@ params:
   rng_seed: 0
   # The mutator (HELIX's [agent]): the Base Agent's settings, as the built-in Agent Evolvers take them
   backend: codex
-  max_turns: 150                  # in the prompt (HELIX's turn budget); a hard cap for claude (--max-turns), hermes
+  # max_turns: in the prompt (HELIX's turn budget), and a hard cap for claude (--max-turns: a session it ends is a
+  # partial success, as HELIX takes it) and hermes (agent.max_turns: a session it ends fails, its edits discarded)
+  max_turns: 150
   model: null                     # evolver.model in the layered form
   args: []
   price: null
