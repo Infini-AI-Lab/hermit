@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # RATs' vision services on their fixed loopback ports, each from RATs' own server module, as RATs'
-# scripts/start_servers.sh starts them: SAM3 (8114) and PyRoki (8116) for play and evaluation, Contact-GraspNet (8115)
-# for play (and RATS_GRASP=graspnet evaluations), GraspGen (5556) for evaluation. A port already listening is left as
-# it is (another RATs run's services serve this one too).
+# scripts/start_servers.sh starts them: SAM3 (8114), Contact-GraspNet (8115) and PyRoki (8116) for play and evaluation
+# (RATs' policy quality checker probes the three in every row; an evaluation grasps with Contact-GraspNet under
+# RATS_GRASP=graspnet), GraspGen (5556) for evaluation. A port already listening is left as it is (another RATs run's
+# services serve this one too).
 #
 # They run outside the RATs actor's sandbox, as the user who starts this script, and RATs' programs inside it reach
 # them (README.md, "Trust"). Each starts with a clean environment (the few variables below: no key, token or secret of

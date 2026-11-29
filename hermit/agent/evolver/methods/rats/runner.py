@@ -51,10 +51,14 @@ the env config's top-level `rats:` block, and a row whose arguments (the run's r
 takes, or that block) change what the row is (its scene, task, output, library, the iterations, the frozen flags, a
 scaled execution timeout, RATs' mock environment, a library merged or filtered by tier, memory carried in from other
 runs; in play its novel-task mode and the test tasks' descriptions) is refused. RATs' own method switches pass
-(--no-skill-reuse, --no-failure-memory, --random-order, --max-retries: in play, RATs' ablations).
+(--no-skill-reuse, --no-failure-memory, --random-order: in play, RATs' ablations), as do its budget switches
+(--max-retries, --attempts-per-iteration, --turns-per-attempt, --multiturn-reset, --ensemble, and the env config's
+attempts_per_iteration, turns_per_attempt, multi_turn_decision), which change the protocol the actor's guards assume.
 
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
-process, with each exec trial's native check. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
+process, with each exec trial's native check. It is written after each iteration, marked running, and once more,
+unmarked, when RATs' run has ended and play's hand-back is written: a result still marked running is a stopped
+runner's (the actor's reading). This file runs under RATs' Python (3.10) and imports nothing of Hermit.
 """
 from __future__ import annotations
 

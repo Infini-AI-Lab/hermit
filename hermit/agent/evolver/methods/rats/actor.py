@@ -25,10 +25,12 @@ which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes t
 (hermit.agent.base.endpoint, over one Direct call each, Layer 1) that sends it to the run's model with the provider's
 key, which the sandbox never holds, and counts its tokens and cost. The vision services run outside the sandbox
 (examples/libero/rats/serve.sh starts them, with no key in their environment); what RATs' process sends them is their
-request protocol (examples/libero/rats/README.md, "Trust"). A row whose services (its config's) do not take a
-connection before it is not run, and one whose services do not after it is a failed run unless it is an exec row whose
-trials all succeeded: either is not the method's result. (A connection is what is checked: a service that listens
-but hangs, or fails every request, is not found.)
+request protocol (examples/libero/rats/README.md, "Trust"). A row whose services (its config's and the ones the
+quality checker probes) do not take a connection before it is not run, and one whose services do not after it is a
+failed run unless it is an exec row whose trials all succeeded: either is not the method's result. (A connection is
+what is checked: a service that listens but hangs, or fails every request, is not found.) A row whose runner was
+stopped before RATs' run ended (a signal, the OOM killer) keeps the exec trials that finished and says so; a play
+row's hand-back, which may be cut short, is then not taken.
 
 Log: result.json (what each iteration returned), RATs' records of the iteration(s) it ran (iteration_<n>.json,
 final_summary.json, report.md), runner.log, the handed-back adapter/ (play) and sandbox/ (the sandbox's records);
@@ -100,13 +102,13 @@ CPU_TIMEOUT_SCALE = 11
 # (the parallel sub-agents' runs overlap these; rats_args that change RATs' defaults change the count).
 PROGRAM_RUNS = 6 * 4
 # RATs' policy quality checker probes the servers of rats/config/default.yaml (`servers`: SAM3's 8114,
-# Contact-GraspNet's 8115, Molmo's 8122) when RATs' loop starts, and rejects a policy that names a primitive of one
-# that does not answer unless the API registers it, a rejection that uses up an attempt (policy_quality_checker.py,
-# lifelong_loop.py). RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the env config names
-# (docs/evaluation.md), and RATs' LIBERO setup no Molmo (docs/setup.md): a row reaches the probed servers but these,
-# so the checker finds them as it does there (an exec row of the GraspGen config, which names no 8115, then checks
-# the trained library's sample_grasp_pose as RATs' evaluation does). The checker only connects: these are forwarded,
-# not required.
+# Contact-GraspNet's 8115, PyRoki's 8116, Molmo's 8122) when RATs' loop starts, and rejects a policy that names a
+# primitive of one that does not answer unless the API registers it, a rejection that uses up an attempt
+# (policy_quality_checker.py, lifelong_loop.py). RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the
+# env config names (docs/evaluation.md), and RATs' LIBERO setup no Molmo (docs/setup.md): a row reaches the probed
+# servers but these, and needs them to answer as it needs its config's (an exec row of the GraspGen config, which
+# names no 8115, then has the trained library's sample_grasp_pose checked as RATs' evaluation has it, not rejected
+# for a server that is not there).
 UNRUN_SERVERS = ("molmo",)
 
 
@@ -383,6 +385,7 @@ class RatsActor(Agent):
         for d in (log, out, home / "tmp"):
             d.mkdir(parents=True, exist_ok=True)
         args, shown, services = self._prepare(task, mode, adapter, root, out, scratch)
+        services = sorted({*services, *probed_servers(root)})   # and the quality checker's (UNRUN_SERVERS aside)
         down = unanswered(services)
         if down:
             # every trial would fail for want of them: not the method's result but a failed run, before RATs starts
@@ -421,7 +424,7 @@ class RatsActor(Agent):
                        "--timeout-scale", f"{scale:g}", *args]
             held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
-                                               ports=[endpoint.port, *sorted({*services, *probed_servers(root)})],
+                                               ports=[endpoint.port, *services],
                                                log=log)
             timeout = float(task.get("timeout_s") or p.get("timeout_s") or
                             (PLAY_TIMEOUT_S + extra if mode == "play" else
@@ -441,15 +444,19 @@ class RatsActor(Agent):
                       usage=spent, scratch=str(out), render=render, timeout_s=timeout, execution_timeout_scale=scale)
         output = result["output"]
         output["timed_out"] = timed_out
-        # A row that ended early says so: its finished trials count, the rest failed (the judge says how many)
+        # A row that ended early says so: its finished trials count, the rest failed (the judge says how many). The
+        # runner marks its result running until RATs' run has ended and the play hand-back is written: one still
+        # running was stopped (a signal, the OOM killer, a crash of the interpreter), the row's timeout aside
         failure = (f"the row timed out after {timeout:.0f} s" if timed_out else
-                   None if (out / "hermit" / "result.json").is_file() else f"the runner left no result (exit {code})")
+                   f"the runner left no result (exit {code})" if not (out / "hermit" / "result.json").is_file() else
+                   f"the runner was stopped before RATs' run ended (exit {code})" if result.get("running") else None)
         if failure and not output.get("error"):
             output["error"] = result["error"] = failure
         extra = {"rats": result}
-        if output.get("error") and (output.get("iteration") is None if mode == "play" else not output.get("ran")):
-            # Nothing of RATs' ran to an outcome: not the method's result but a failed run (an error in the records,
-            # its cost and log kept)
+        if output.get("error") and ((output.get("iteration") is None or result.get("running")) if mode == "play"
+                                    else not output.get("ran")):
+            # Nothing of RATs' ran to an outcome, or (play) the runner was stopped before its hand-back was whole: not
+            # the method's result but a failed run (an error in the records, its cost and log kept)
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         down = unanswered(services)
         if down:
@@ -617,6 +624,7 @@ class RatsActor(Agent):
         """What the row produced, read on the host from what the sandboxed process left: the runner's result, RATs'
         records of the iterations it ran, and (play) the handed-back adapter."""
         result = _json(out / "hermit" / "result.json") or {}
+        stopped = bool(result.get("running"))           # the runner was stopped before RATs' run ended (run)
         iterations = [r for r in (result.get("iterations") or []) if isinstance(r, dict)]
         ran = {int(r["iteration"]) for r in iterations if isinstance(r.get("iteration"), int)}
         for f in sorted(out.glob("iteration_*.json")):
@@ -632,11 +640,11 @@ class RatsActor(Agent):
                 (log / "rats").mkdir(exist_ok=True)
                 (log / "rats" / name).write_bytes(data)
         record = {"mode": mode, "iterations": iterations, "error": result.get("error"),
-                  "argv": result.get("argv")}
+                  "argv": result.get("argv"), **({"running": True} if stopped else {})}
         if mode == "play":
             last = iterations[-1] if iterations else {}
             handed = 0
-            if _plain_dir(out, "hermit/adapter"):
+            if _plain_dir(out, "hermit/adapter") and not stopped:      # a stopped runner's may be cut short
                 try:
                     handed = copy_regular(out / "hermit" / "adapter", log / "adapter", HANDED_BACK_MAX)
                 except ValueError as exc:

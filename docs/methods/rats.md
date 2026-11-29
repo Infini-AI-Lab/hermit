@@ -85,7 +85,7 @@ protocol than RATs' default, which the rows' guards also assume.
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
 directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs config
 names in its `api_servers` (play: SAM3 8114, Contact-GraspNet 8115, PyRoki 8116; test: SAM3, PyRoki and GraspGen 5556)
-and of the servers RATs' policy quality checker probes but Molmo's (8114 and 8115, so a test row reaches 8115 too:
+and of the servers RATs' policy quality checker probes but Molmo's (8114, 8115 and 8116, so a test row reaches 8115 too:
 below), and sees one GPU (none with `render: cpu`). It hides what no row reads: the checkout's git history, its
 `outputs/` and logs, provider key files (`.env`, `.openrouterkey`, which RATs loads when present), the skill libraries
 the authors learned (`skill_library/*.json` holding any learned skill, `capx-baseline/skill_libraries/`), and in play
@@ -108,13 +108,16 @@ guards hold for the services `serve.sh` started (it leaves a port that already a
 request may hold, not how much work it asks for: a program that sent a shared service large sampling parameters, which
 RATs' API never sets, could hold it busy for the other rows.
 
-The actor checks that the row's services (its config's) take a connection before it starts RATs and after the row. A row
-whose services do not before it is not run; after it, an exec row whose trials all succeeded on LIBERO's own check keeps
-its result (the outage noted, `services_down`), and any other row, play included, is a failed run, as a trial or a play
-iteration's attempt may have failed for want of the service (and play's hand-back would carry that failure into RATs'
-memory). Hermit scores a failed run (`session_failed`) 0 within `mean_score` and counts it in `errors`; its trials are
-in the actor log's `result.json`, and such a row is to be run again. The check finds a service that has stopped; one
-that listens but hangs, or fails every request, is not found.
+The actor checks that the row's services (its config's and the ones the quality checker probes) take a connection before
+it starts RATs and after the row. A row whose services do not before it is not run; after it, an exec row whose trials
+all succeeded on LIBERO's own check keeps its result (the outage noted, `services_down`), and any other row, play
+included, is a failed run, as a trial or a play iteration's attempt may have failed for want of the service (and play's
+hand-back would carry that failure into RATs' memory). Hermit scores a failed run (`session_failed`) 0 within
+`mean_score` and counts it in `errors`; its trials are in the actor log's `result.json`, and such a row is to be run
+again. The check finds a service that has stopped; one that listens but hangs, or fails every request, is not found. A
+row whose runner was stopped before RATs' run ended (its timeout, a signal, the OOM killer) keeps the exec trials that
+finished, the rest counted as failed, with the reason in its output and the judge's feedback; a play row's hand-back,
+which may then be cut short, is not taken (a failed run).
 
 ## The step
 
@@ -211,17 +214,16 @@ of a play library with none, not of learned skills on equal primitives. RATs' `d
 a task; `RATS_ROWS_ARGS="--test-states 0-4"` writes that test split.
 
 The test's environment config is RATs' own for LIBERO-PRO: `env_configs/libero/rats_libero_pro_nonpriv.yaml`, the
-reduced skill-library API on GraspGen (port 5556), as the batch driver defaults to; play's is
-`rats_libero_play.yaml`, the full API on Contact-GraspNet (8115). The two are RATs' own combination: the reduced
-API lacks some of play's primitives, so a learned skill calling one fails at test time as it does in RATs. RATs'
-policy quality checker probes SAM3's and Contact-GraspNet's ports (and Molmo's) when its loop starts, and rejects a
-policy that names a primitive of a server that does not answer, unless the API registers it, a rejection that uses up
-an attempt; RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the config names
-(`docs/evaluation.md`), so every row reaches the probed ports but Molmo's (RATs' LIBERO setup runs no Molmo), and the
-checker reads a policy that names play's `sample_grasp_pose` at test as it does there: it passes, and RATs'
-self-check finds the missing primitive.
-`examples/libero/rats/env_configs/rats_libero_pro_graspnet.yaml` is the same test config on Contact-GraspNet (the
-servers RATs' `docs/evaluation.md` lists for this evaluation), for a machine without GraspGen
+reduced skill-library API on GraspGen (port 5556), as the batch driver defaults to; play's is `rats_libero_play.yaml`,
+the full API on Contact-GraspNet (8115). The two are RATs' own combination: the reduced API lacks some of play's
+primitives, so a learned skill calling one fails at test time as it does in RATs. RATs' policy quality checker probes
+SAM3's, Contact-GraspNet's and PyRoki's ports (and Molmo's) when its loop starts, and rejects a policy that names a
+primitive of a server that does not answer, unless the API registers it, a rejection that uses up an attempt; RATs'
+evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the config names (`docs/evaluation.md`), so every row reaches
+the probed ports but Molmo's (RATs' LIBERO setup runs no Molmo) and needs them to answer, and the checker reads a policy
+that names play's `sample_grasp_pose` at test as it does there: it passes, and RATs' self-check finds the missing
+primitive. `examples/libero/rats/env_configs/rats_libero_pro_graspnet.yaml` is the same test config on Contact-GraspNet
+(the servers RATs' `docs/evaluation.md` lists for this evaluation), for a machine without GraspGen
 (`RATS_GRASP=graspnet`): a deviation, recorded as one.
 
 The success flag comes from RATs' own process, which also runs the generated programs: the trust of RATs' own
@@ -261,19 +263,18 @@ silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, 
 passed as `run_rats.py --timeout`: RATs' policy self-check, its execution and its sub-agent workers run under it;
 default 1 with `render: gpu` and 11 with `render: cpu`, as Mesa renders a LIBERO step about 11 times slower on the
 examples' host with two llvmpipe threads; a row whose `rats_args` set another `--timeout` is then refused),
-`mesa_egl_vendor` (Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches and
-the actor checks answer before and after the row; default those of the row's RATs config's `api_servers`; the sandbox
-also reaches those RATs' quality checker probes, but Molmo's), `robot_descriptions` (the cache of the robot
-descriptions RATs' IK loads: the sandbox has no network to fetch them), `scratch` (RATs' output directories:
-videos, generated BDDL, attempt artifacts), `timeout_s` (a row's whole limit; a play row's default is 6 h), `trial_timeout_s` (an exec row's limit per
-trial, default 2 h; a scaled execution timeout grows both defaults by what it can add to a trial's 24 program runs:
-six attempts, each a self-check, up to two self-repairs' self-checks and the execution), `call_timeout_s` (the
-provider's call behind each request, default 200 s:
-RATs gives a request up after 200 s, and the endpoint gives the call up with it; a call given up leaves no usage in
-the row's meter, though the provider may bill it), `max_retries` (the endpoint's own retries of a provider's 408,
-409, 429 and 5xx, default 4: RATs' client retries a 404, 500, 502, 503 or 504 three times, and a 429 not at all
-for a model without one of its fallback chains, which only Gemini 3.1 Pro has; RATs gives the request up after its
-200 s all the same).
+`mesa_egl_vendor` (Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches and the
+actor checks answer before and after the row; default those of the row's RATs config's `api_servers`; the sandbox also
+reaches, and the actor also checks, those RATs' quality checker probes, but Molmo's), `robot_descriptions` (the cache of
+the robot descriptions RATs' IK loads: the sandbox has no network to fetch them), `scratch` (RATs' output directories:
+videos, generated BDDL, attempt artifacts), `timeout_s` (a row's whole limit; a play row's default is 6 h),
+`trial_timeout_s` (an exec row's limit per trial, default 2 h; a scaled execution timeout grows both defaults by what it
+can add to a trial's 24 program runs: six attempts, each a self-check, up to two self-repairs' self-checks and the
+execution), `call_timeout_s` (the provider's call behind each request, default 200 s: RATs gives a request up after 200
+s, and the endpoint gives the call up with it; a call given up leaves no usage in the row's meter, though the provider
+may bill it), `max_retries` (the endpoint's own retries of a provider's 408, 409, 429 and 5xx, default 4: RATs' client
+retries a 404, 500, 502, 503 or 504 three times, and a 429 not at all for a model without one of its fallback chains,
+which only Gemini 3.1 Pro has; RATs gives the request up after its 200 s all the same).
 
 ## The authors' implementation against this one
 
@@ -296,7 +297,7 @@ for a model without one of its fallback chains, which only Gemini 3.1 Pro has; R
 | Test trials | 10 per task in the paper (600); 5 in `docs/evaluation.md` | 10 (`test.yaml`); 5 with `--test-states 0-4`; all 50 in `test_full.yaml` | the paper's Table 1 |
 | Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe), and RATs' execution timeout is scaled by 11 (`execution_timeout_scale`): Mesa takes 0.18 s per LIBERO step of RATs' play env against NVIDIA's 0.016 s on the H200 host, two llvmpipe threads | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run. The scale bounds a program's whole wall clock, of which its model calls, vision services and IK do not slow down: a CPU row is more lenient than RATs' 180 s on a GPU (a deviation toward higher scores, alike for every condition) |
 | Budgets | six attempts per iteration or trial; a policy execution timeout of 180 s (`rats/config/default.yaml`); no wall-clock cap on a job | the same attempts and execution timeout (scaled with `render: cpu`); a guard of 6 h per play row and 2 h per exec trial, which a scaled timeout grows by what it can add to the 24 program runs of six attempts (by 12 h with `render: cpu`: 18 h a play row, 14 h a trial) | a hung row ends; acceptable |
-| Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; SAM3's images limited to PNG, GraspGen's object arrays and multi-frame requests refused; a row whose services do not answer before or after it a failed run; every row reaches the ports RATs' quality checker probes but Molmo's, as RATs' evaluation runs them | concurrent rows share them; the services run outside the sandbox; acceptable |
+| Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; SAM3's images limited to PNG, GraspGen's object arrays and multi-frame requests refused; a row whose services take no connection before it is not run, and after it is a failed run unless its trials all succeeded; every row reaches, and needs, the ports RATs' quality checker probes but Molmo's, as RATs' evaluation runs them | concurrent rows share them; the services run outside the sandbox; acceptable |
 | Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started, and no row reaches its port; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
 | The library at test | each job copies it into its own output directory and records the skills' use there (usage counts, tiers) as its trials run | the same per row; the trained library shown read-only | — |
 | Grasp service at test | GraspGen (NVlabs/GraspGen, which RATs does not install) | GraspGen, set up beside RATs (README); Contact-GraspNet as a recorded deviation | RATs ships no GraspGen setup |
