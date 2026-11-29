@@ -75,7 +75,9 @@ Before RATs runs, its own parser (`run_rats.py build_parser`) reads the argument
 refused whose `rats_args`, in any spelling the parser takes, or whose config's `rats:` block change what the row is:
 its scene, task, output, library, iterations or frozen flags, a scaled execution timeout, RATs' mock environment
 (`--mock`, which reports `task_completed` at random), the library merged with others or filtered by tier, memory
-carried in from other runs, and in play its novel-task mode and the test tasks' descriptions.
+carried in from other runs, and in play its novel-task mode and the test tasks' descriptions. RATs' own method
+switches pass (`--no-skill-reuse`, `--no-failure-memory`, `--random-order`, `--max-retries`): in play, a run that sets
+one is that RATs ablation, and an exec row holds its frozen flags whatever they say.
 
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
 directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs
@@ -86,11 +88,21 @@ libraries the authors learned (`skill_library/*.json` holding any learned skill,
 and in play every LIBERO-PRO suite's BDDL files and init states but the original LIBERO suites', and LIBERO-PRO's
 perturbation specs (`libero_ood/`, which repeat the test `_task` suites' instructions).
 
-The vision services run outside the sandbox, as the user who starts `serve.sh`, with a clean environment (no key or
-token of that shell's). A program in the sandbox reaches them through their request protocols: images and point
-clouds in JSON and base64 for RATs' own three (NumPy arrays read without pickle), msgpack for GraspGen, whose NumPy
-decoder unpickles an array of dtype object; the example's `graspgen_guard.py` refuses that request (RATs' client
-sends arrays of floats), so no request runs code in a service.
+The vision services run outside the sandbox, as the user who starts `serve.sh`, each with a clean environment (no
+key or token of that shell's in it; a service reads what that user can read). A program in the sandbox reaches them
+through their request protocols, which the example's guards limit to what RATs' clients send:
+- SAM3 takes base64 images, which its decoder opens in any format Pillow knows, and Pillow runs Ghostscript on an EPS
+  image; `sam3_guard.py` decodes PNG only (RATs' clients send PNG), of a camera's size.
+- Contact-GraspNet reads NumPy arrays with `np.load`, which refuses pickled ones, and PyRoki takes numbers.
+- GraspGen takes msgpack, whose NumPy decoder unpickles an array of kind object and builds one of an object type over
+  the request's bytes (its elements then pointers the request chose); `graspgen_guard.py` refuses every array whose
+  type holds Python objects (RATs' client sends arrays of floats). GraspGen's server stops on a request of more than
+  one ZMQ frame, which the guard answers as an error.
+
+Each guard answers what it refuses as its service answers a request it cannot handle, and the service serves on. The
+guards hold for the services `serve.sh` started (it leaves a port that already answers alone). A row whose services
+(its config's) do not answer when it starts is not run, and one whose services do not answer after it is a failed
+run (a service stopped during it); either is a failed run (`session_failed`), not the method's result.
 
 ## The step
 
@@ -185,7 +197,13 @@ a task; `RATS_ROWS_ARGS="--test-states 0-4"` writes that test split.
 The test's environment config is RATs' own for LIBERO-PRO: `env_configs/libero/rats_libero_pro_nonpriv.yaml`, the
 reduced skill-library API on GraspGen (port 5556), as the batch driver defaults to; play's is
 `rats_libero_play.yaml`, the full API on Contact-GraspNet (8115). The two are RATs' own combination: the reduced
-API lacks some of play's primitives, so a learned skill calling one fails at test time as it does in RATs.
+API lacks some of play's primitives, so a learned skill calling one fails at test time as it does in RATs. RATs'
+policy quality checker probes SAM3's and Contact-GraspNet's ports (and Molmo's) when its loop starts, and rejects a
+policy that names a primitive of a server that does not answer, unless the API registers it, a rejection that uses up
+an attempt; RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the config names
+(`docs/evaluation.md`), so every row reaches the probed ports but Molmo's (RATs' LIBERO setup runs no Molmo), and the
+checker reads a policy that names play's `sample_grasp_pose` at test as it does there: it passes, and RATs'
+self-check finds the missing primitive.
 `examples/libero/rats/env_configs/rats_libero_pro_graspnet.yaml` is the same test config on Contact-GraspNet (the
 servers RATs' `docs/evaluation.md` lists for this evaluation), for a machine without GraspGen
 (`RATS_GRASP=graspnet`): a deviation, recorded as one.
@@ -227,10 +245,11 @@ silently invalidates a live EGL context's reads), `render_threads` (llvmpipe's, 
 passed as `run_rats.py --timeout`: RATs' policy self-check, its execution and its sub-agent workers run under it;
 default 1 with `render: gpu` and 11 with `render: cpu`, as Mesa renders a LIBERO step about 11 times slower on the
 examples' host with two llvmpipe threads; a row whose `rats_args` set another `--timeout` is then refused),
-`mesa_egl_vendor` (Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches;
-default those of the row's RATs config's `api_servers`), `robot_descriptions` (the cache of the robot descriptions RATs' IK loads: the
-sandbox has no network to fetch them), `scratch` (RATs' output directories: videos, generated BDDL, attempt
-artifacts), `timeout_s` (a row's whole limit; a play row's default is 6 h), `trial_timeout_s` (an exec row's limit per
+`mesa_egl_vendor` (Mesa's glvnd vendor file), `service_ports` (the vision services' ports the sandbox reaches and
+the actor checks answer before and after the row; default those of the row's RATs config's `api_servers`; the sandbox
+also reaches those RATs' quality checker probes, but Molmo's), `robot_descriptions` (the cache of the robot
+descriptions RATs' IK loads: the sandbox has no network to fetch them), `scratch` (RATs' output directories:
+videos, generated BDDL, attempt artifacts), `timeout_s` (a row's whole limit; a play row's default is 6 h), `trial_timeout_s` (an exec row's limit per
 trial, default 2 h; a scaled execution timeout grows both defaults by what it can add to a trial's 24 program runs:
 six attempts, each a self-check, up to two self-repairs' self-checks and the execution), `call_timeout_s` (the
 provider's call behind each request, default 200 s:
@@ -260,8 +279,8 @@ for a model without one of its fallback chains, which only Gemini 3.1 Pro has; R
 | Evaluation | RATs Exec (batch driver) and plug-in into CaP-Agent0 | RATs Exec, one row per batch-driver job | the plug-in mode runs a second code base (`capx-baseline/`); not ported |
 | Test trials | 10 per task in the paper (600); 5 in `docs/evaluation.md` | 10 (`test.yaml`); 5 with `--test-states 0-4`; all 50 in `test_full.yaml` | the paper's Table 1 |
 | Rendering | MuJoCo through NVIDIA's EGL (`MUJOCO_GL=egl`) | the same by default; `render: cpu` renders through Mesa's EGL (llvmpipe), and RATs' execution timeout is scaled by 11 (`execution_timeout_scale`): Mesa takes 0.18 s per LIBERO step of RATs' play env against NVIDIA's 0.016 s on the H200 host, two llvmpipe threads | a host decision: other processes' CUDA work breaks EGL reads on Hopper GPUs; the same physics, images differ by renderer noise; recorded with the run. The scale bounds a program's whole wall clock, of which its model calls, vision services and IK do not slow down: a CPU row is more lenient than RATs' 180 s on a GPU (a deviation toward higher scores, alike for every condition) |
-| Budgets | six attempts per iteration or trial; a policy execution timeout of 180 s (`rats/config/default.yaml`); no wall-clock cap on a job | the same attempts and execution timeout (scaled with `render: cpu`); a guard of 6 h per play row and 2 h per exec trial, which a scaled timeout grows by what it can add to the 24 program runs of six attempts (12 h with `render: cpu`) | a hung row ends; acceptable |
-| Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; GraspGen's object-array requests refused | concurrent rows share them; the services run outside the sandbox; acceptable |
+| Budgets | six attempts per iteration or trial; a policy execution timeout of 180 s (`rats/config/default.yaml`); no wall-clock cap on a job | the same attempts and execution timeout (scaled with `render: cpu`); a guard of 6 h per play row and 2 h per exec trial, which a scaled timeout grows by what it can add to the 24 program runs of six attempts (by 12 h with `render: cpu`: 18 h a play row, 14 h a trial) | a hung row ends; acceptable |
+| Vision services | `docs/evaluation.md` says they auto-launch from the env config; `run_rats.py` at the pinned commit starts none (`scripts/start_servers.sh` does) | started once by `serve.sh` from RATs' own server modules, in a clean environment, shared by the rows; SAM3's images limited to PNG, GraspGen's object arrays and multi-frame requests refused; a row whose services do not answer before or after it a failed run; every row reaches the ports RATs' quality checker probes but Molmo's, as RATs' evaluation runs them | concurrent rows share them; the services run outside the sandbox; acceptable |
 | Molmo (8122) | a vLLM-served pointing model, set up with the MolmoSpaces runtime; `docs/setup.md`: the LIBERO-PRO workflows do not require it | not started, and no row reaches its port; the LIBERO API's Molmo pointing falls back to SAM3's text prompt | as RATs' LIBERO setup |
 | The library at test | each job copies it into its own output directory and records the skills' use there (usage counts, tiers) as its trials run | the same per row; the trained library shown read-only | — |
 | Grasp service at test | GraspGen (NVlabs/GraspGen, which RATs does not install) | GraspGen, set up beside RATs (README); Contact-GraspNet as a recorded deviation | RATs ships no GraspGen setup |

@@ -77,7 +77,7 @@ def _free_ports(n: int) -> list[int]:
             sock.close()
 
 
-SAM3, GRASPNET, PYROKI, GRASPGEN = _free_ports(4)
+SAM3, GRASPNET, PYROKI, GRASPGEN, MOLMO = _free_ports(5)
 
 
 def api_servers(*ports: int) -> str:
@@ -467,7 +467,10 @@ FAKE_RATS = {
     # RATs' env configs name the vision services each uses (api_servers): play's three, the test's with GraspGen
     "env_configs/libero/rats_libero_play.yaml": api_servers(PYROKI, GRASPNET, SAM3),
     "env_configs/libero/rats_libero_pro_nonpriv.yaml": api_servers(PYROKI, GRASPGEN, SAM3),
-    "rats/config/default.yaml": "execution_timeout_seconds: 180\n",   # RATs' policy execution timeout
+    # RATs' policy execution timeout, and the servers its policy quality checker probes (Contact-GraspNet under its
+    # `graspgen` name, as RATs' own file has it)
+    "rats/config/default.yaml": f"execution_timeout_seconds: 180\nservers:\n  sam3: {{port: {SAM3}}}\n"
+                                f"  graspgen: {{port: {GRASPNET}}}\n  molmo: {{port: {MOLMO}}}\n",
     ".env": "OPENAI_API_KEY=sk-in-rats-checkout\n",                 # provider keys RATs loads when present
     ".openrouterkey": "sk-or-in-rats-checkout\n",
     "rats/third_party/LIBERO-PRO/libero_ood/ood_task.yaml": "libero_goal_task: open the bottom drawer\n",
@@ -477,6 +480,35 @@ FAKE_RATS = {
     "rats/third_party/LIBERO-PRO/libero/libero/bddl_files/libero_object_swap/b.bddl": "(define (problem b))\n",
     "rats/third_party/LIBERO-PRO/libero/libero/init_files/libero_object_swap/b.pruned_init": "states\n",
 }
+
+
+@pytest.fixture(autouse=True, scope="module")
+def vision_services():
+    """The stand-in's vision services as serve.sh leaves them: each port accepts connections (the actor checks
+    that a row's services answer before and after it); Molmo's stays closed."""
+    servers = []
+    for port in (SAM3, GRASPNET, PYROKI, GRASPGEN):
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", port))
+        server.listen(64)
+        servers.append(server)
+
+        def accept(server=server):
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                conn.close()
+        threading.Thread(target=accept, daemon=True).start()
+    yield
+    for server in servers:
+        try:
+            server.shutdown(socket.SHUT_RDWR)             # the thread blocked in accept() returns
+        except OSError:
+            pass
+        server.close()
 
 
 def fake_rats(root: Path) -> Path:
@@ -986,7 +1018,8 @@ def test_the_actor_renders_with_mesa_on_the_cpu_only_when_told(tmp_path):
 
 def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_path):
     """The vision services' ports a row's sandbox reaches: those its RATs env config starts (api_servers), so a play
-    row never reaches GraspGen's and no row Molmo's; agent.params.service_ports names others."""
+    row never reaches GraspGen's and no row Molmo's, and those of the servers RATs' policy quality checker probes,
+    but Molmo's (RATs' LIBERO setup runs none); agent.params.service_ports names others."""
     root = fake_rats(tmp_path / "RATs")
     actor = A.RatsActor({}, tmp_path)
     assert actor._services(A.PLAY_CONFIG, root) == sorted([SAM3, GRASPNET, PYROKI])
@@ -996,6 +1029,8 @@ def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_pa
     (root / "bare.yaml").write_text("env: {}\n")
     with pytest.raises(ValueError, match="api_servers"):
         actor._services("bare.yaml", root)
+    assert A.probed_servers(root) == sorted([SAM3, GRASPNET])
+    assert A.probed_servers(tmp_path / "no-RATs") == []
     for name in (".env", ".openrouterkey"):
         assert name in A.HIDDEN
 
@@ -1245,6 +1280,11 @@ def test_a_run_plays_through_the_trainer_in_a_sandbox_and_evaluates_its_final_li
         used = {s["name"]: s.get("usage_count") for s in json.loads(copy.read_text())}
         trained = {s["name"]: s.get("usage_count") for s in json.loads((final / "skills.json").read_text())}
         assert used["place_on_1"] == trained["place_on_1"] + 1
+        # the test row reached its config's services and Contact-GraspNet's, which RATs' quality checker probes
+        # (RATs' evaluation runs it), not Molmo's
+        [record] = (tmp_path / "logs").glob("smoke-test-*/sandbox/rats-1.json")
+        forwarded = set(json.loads(record.read_text())["forwarded"])
+        assert {SAM3, PYROKI, GRASPGEN, GRASPNET} <= forwarded and MOLMO not in forwarded
     finally:
         closed.close()
 
@@ -1272,32 +1312,117 @@ def test_a_row_that_times_out_or_crashes_keeps_what_finished_and_says_why(tmp_pa
     assert out.extra["session_failed"].startswith("run_rats.py exited with 3 (see ")
 
 
+def test_a_row_whose_services_do_not_answer_never_starts_rats(tmp_path, provider):
+    """A row whose vision services do not answer before it would fail every trial for want of them: RATs is not
+    started, and the row is a failed run (`session_failed`), not the method's result."""
+    root = fake_rats(tmp_path / "RATs")
+    [closed] = _free_ports(1)
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "service_ports": [SAM3, closed]}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 1}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert out.extra["session_failed"].startswith(f"the vision services on 127.0.0.1:{closed} did not answer before")
+    assert out.extra["rats"]["services_down"] == [closed] and out.cost_usd == 0
+    assert not list((tmp_path / "scratch").glob("*/rats/fake_argv.json")) and not provider.requests
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap with unprivileged user namespaces (CONTRIBUTING.md)")
+def test_a_row_whose_services_stop_answering_during_it_is_a_failed_run(tmp_path, provider, monkeypatch):
+    """A service that stops answering during a row (a crash, a restart) fails the trials that needed it for want of
+    it, not of the method: the row is a failed run (`session_failed`), with what RATs did kept in its record."""
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    answers = iter([[], [GRASPGEN]])                    # the services answer before the row, GraspGen not after it
+    monkeypatch.setattr(A, "unanswered", lambda ports: next(answers))
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 1}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert out.output["ran"] == 1 and out.extra["rats"]["services_down"] == [GRASPGEN]
+    assert out.extra["session_failed"].startswith(f"the vision services on 127.0.0.1:{GRASPGEN} did not answer after")
+    assert out.output["error"].startswith(f"the vision services on 127.0.0.1:{GRASPGEN}")
+
+
 # ---------- the vision services (serve.sh) ----------
 
-def test_graspgen_runs_with_the_one_request_that_would_unpickle_refused(tmp_path):
-    """GraspGen's wire format (msgpack with msgpack_numpy) unpickles an array of dtype object; serve.sh starts
-    GraspGen's server through graspgen-python, which refuses that request, decodes every other as before, and runs the
-    server script as `python <script>` would."""
-    site = tmp_path / "site"
-    site.mkdir()
-    (site / "msgpack_numpy.py").write_text(textwrap.dedent("""
-        def decode(obj, chain=None):                    # msgpack_numpy's: kind O -> pickle.loads
+GUARD = _load("graspgen_guard", EXAMPLE / "graspgen_guard.py")
+
+# Stand-ins at GraspGen's edge, as graspgen_guard.py uses them: numpy's dtype (a type numpy reads, and whether it holds
+# Python objects), msgpack_numpy's decoder and its dtype helpers, msgpack's packb, a ZMQ socket holding one request
+GRASPGEN_EDGE = {
+    "numpy.py": """
+        class dtype:
+            def __init__(self, d):
+                types = [t for _, t in d] if isinstance(d, list) else [d]
+                if not all(t in ("<f4", "<f8", "|O", "O") for t in types):
+                    raise TypeError(f"data type {d!r} not understood")
+                self.hasobject = any("O" in t for t in types)
+        """,
+    "msgpack_numpy.py": """
+        def tostr(x):
+            return x.decode() if isinstance(x, bytes) else str(x)
+        def _unpack_dtype(d):
+            return [(n, _unpack_dtype(t)) for n, t in d] if isinstance(d, list) else d
+        def decode(obj, chain=None):                    # msgpack_numpy's: kind O -> pickle.loads, else built
             if b"nd" in obj and obj[b"nd"] is True and obj.get(b"kind") == b"O":
                 return "unpickled"
-            return "decoded"
-        """))
+            return "built" if b"nd" in obj else obj
+        """,
+    "msgpack.py": """
+        def packb(obj, **kwargs):
+            return repr(obj).encode()
+        """,
+    "zmq.py": """
+        REQ, REP, TYPE, RCVMORE = 3, 4, 16, 13
+        class Socket:
+            def __init__(self, kind, frames):
+                self.kind, self.frames = kind, list(frames)
+            def recv(self, flags=0, copy=True, track=False):
+                return self.frames.pop(0)
+            def getsockopt(self, option):
+                return self.kind if option == TYPE else int(bool(self.frames))
+        """,
+}
+
+
+def test_graspgen_runs_with_the_requests_that_would_run_code_or_stop_it_refused(tmp_path):
+    """msgpack_numpy builds arrays of Python objects from a request (it unpickles one of kind O, and builds one of an
+    object type over the request's bytes), and GraspGen's server stops on a request of more than one ZMQ frame.
+    serve.sh starts GraspGen's server through graspgen-python, which refuses every array whose type holds objects or
+    is none numpy reads, answers a request in more than one frame as an error, takes every other request as before,
+    and runs the server script as `python <script>` would. (Checked against GraspGen's own server and libraries too:
+    the PR's validation.)"""
+    site = tmp_path / "site"
+    site.mkdir()
+    for name, text in GRASPGEN_EDGE.items():
+        (site / name).write_text(textwrap.dedent(text))
     server = tmp_path / "GraspGen" / "client-server" / "graspgen_server.py"
     server.parent.mkdir(parents=True)
     server.write_text(textwrap.dedent("""
         import json, sys
-        import msgpack_numpy
-        try:
-            obj = msgpack_numpy.decode({b"nd": True, b"kind": b"O", b"data": b"cposix\\nsystem\\n"})
-        except ValueError as exc:
-            obj = f"refused: {exc}"
-        floats = msgpack_numpy.decode({b"nd": True, b"kind": b"", b"type": "<f4", b"shape": [3], b"data": b"0" * 12})
-        json.dump({"object": obj, "floats": floats, "argv": sys.argv, "path0": sys.path[0], "name": __name__},
-                  open(sys.argv[-1], "w"))
+        import msgpack_numpy, zmq
+        requests = {
+            "pickled": {b"nd": True, b"kind": b"O", b"data": b"cposix\\nsystem\\n"},
+            "objects": {b"nd": True, b"kind": b"", b"type": "|O", b"shape": [2], b"data": b"0" * 16},
+            "object_field": {b"nd": True, b"kind": b"V", b"type": [[b"a", "|O"]], b"shape": [1], b"data": b"0" * 8},
+            "no_type": {b"nd": True, b"kind": b"", b"type": "zz9", b"shape": [1], b"data": b"0"},
+            "floats": {b"nd": True, b"kind": b"", b"type": "<f4", b"shape": [3], b"data": b"0" * 12},
+            "scalar": {b"nd": False, b"type": "<f8", b"data": b"0" * 8},
+            "map": {"action": "health"}}
+        seen = {}
+        for name, obj in requests.items():
+            try:
+                seen[name] = msgpack_numpy.decode(obj)
+            except ValueError as exc:
+                seen[name] = f"refused: {exc}"
+        two = zmq.Socket(zmq.REP, [b"request", b"more"])
+        seen["one_frame"] = zmq.Socket(zmq.REP, [b"request"]).recv().decode()
+        seen["two_frames"], seen["read_whole"] = two.recv().decode(), not two.frames
+        seen["client_frames"] = zmq.Socket(zmq.REQ, [b"reply", b"more"]).recv().decode()
+        json.dump({**seen, "argv": sys.argv, "path0": sys.path[0], "name": __name__}, open(sys.argv[-1], "w"))
         """))
     out = tmp_path / "seen.json"
     run = subprocess.run([str(EXAMPLE / "graspgen-python"), str(server), "--port", "5556", str(out)],
@@ -1305,9 +1430,81 @@ def test_graspgen_runs_with_the_one_request_that_would_unpickle_refused(tmp_path
                               "HERMIT_GRASPGEN_PYTHON": sys.executable}, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     seen = json.loads(out.read_text())
-    assert seen["object"].startswith("refused: an object array is refused") and seen["floats"] == "decoded"
+    for name in ("pickled", "objects", "object_field"):
+        assert seen[name].startswith("refused: an array of Python objects is refused"), (name, seen[name])
+    assert seen["no_type"].startswith("refused: an array of no type numpy reads is refused")
+    assert (seen["floats"], seen["scalar"], seen["map"]) == ("built", "built", {"action": "health"})
+    # a request in two frames: read whole, and the server handed one it answers as an error (an unknown action)
+    assert seen["one_frame"] == "request" and seen["read_whole"]
+    assert seen["two_frames"] == repr({"action": GUARD.FRAMES_REFUSED}) and seen["client_frames"] == "reply"
     assert (seen["argv"], seen["path0"], seen["name"]) == ([str(server), "--port", "5556", str(out)],
                                                            str(server.parent), "__main__")
+
+
+def test_sam3_decodes_png_only_as_serve_sh_starts_it(tmp_path):
+    """SAM3's decoder opens an image of any format Pillow knows, and Pillow runs Ghostscript on an EPS image. serve.sh
+    starts RATs' SAM3 server through sam3_guard.py, whose decoder opens PNG only, of at most MAX_PIXELS, and answers
+    any other image as SAM3 answers one it cannot decode (HTTP 400); RATs' main runs with serve.sh's arguments.
+    (Checked against RATs' own server module and Pillow too: the PR's validation.)"""
+    site = tmp_path / "site"
+    (site / "PIL").mkdir(parents=True)
+    (site / "PIL" / "__init__.py").write_text("")
+    (site / "PIL" / "Image.py").write_text(textwrap.dedent("""
+        FORMATS = []
+        class _Image:
+            def __init__(self, kind, width, height):
+                self.kind, self.width, self.height = kind, width, height
+            def convert(self, mode):
+                return f"{mode} {self.kind} {self.width}x{self.height}"
+        def open(fp, mode="r", formats=None):          # Pillow's: any format it knows, unless `formats` names some
+            kind, size = fp.read().decode().split(":")
+            FORMATS.append(formats)
+            if formats is not None and kind not in formats:
+                raise OSError("cannot identify image file")
+            return _Image(kind, *map(int, size.split("x")))
+        """))
+    (site / "fastapi.py").write_text(textwrap.dedent("""
+        class HTTPException(Exception):
+            def __init__(self, status_code, detail=None):
+                super().__init__(detail)
+                self.status_code, self.detail = status_code, detail
+        """))
+    rats = tmp_path / "RATs"
+    (rats / "rats" / "serving").mkdir(parents=True)
+    for d in (rats / "rats", rats / "rats" / "serving"):
+        (d / "__init__.py").write_text("")
+    (rats / "rats" / "serving" / "launch_sam3_server.py").write_text(textwrap.dedent("""
+        import base64, io, json, os
+        from fastapi import HTTPException
+        from PIL import Image
+        def decode_image(base64_str):                  # RATs' own: any format Pillow knows
+            try:
+                return Image.open(io.BytesIO(base64.b64decode(base64_str))).convert("RGB")
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"Invalid image data: {e}")
+        def main(**kwargs):                            # one request per image, decoded as RATs' handlers decode it
+            seen = {"kwargs": kwargs}
+            for name in ("PNG:512x512", "EPS:10x10", "JPEG:64x64", "PNG:5000x5000"):
+                try:
+                    seen[name] = decode_image(base64.b64encode(name.encode()).decode())
+                except HTTPException as e:
+                    seen[name] = f"{e.status_code}: {e.detail}"
+            seen["formats"] = Image.FORMATS
+            json.dump(seen, open(os.environ["SEEN"], "w"))
+        """))
+    script = (EXAMPLE / "serve.sh").read_text()
+    [entry] = [line.strip() for line in script.splitlines() if line.strip().startswith("[sam3]=")]
+    code = entry.split("=", 1)[1].strip('"').replace("$HERE", str(EXAMPLE))
+    out = tmp_path / "seen.json"
+    run = subprocess.run([sys.executable, "-c", code], cwd=str(rats), capture_output=True, text=True, timeout=60,
+                         env={"PATH": os.environ["PATH"], "PYTHONPATH": f"{site}{os.pathsep}{rats}", "SEEN": str(out)})
+    assert run.returncode == 0, run.stderr
+    seen = json.loads(out.read_text())
+    assert seen["kwargs"] == {"device": "cuda", "port": 8114, "host": "127.0.0.1"}
+    assert seen["PNG:512x512"] == "RGB PNG 512x512" and seen["formats"] == [["PNG"]] * 4
+    for name in ("EPS:10x10", "JPEG:64x64"):
+        assert seen[name] == "400: Invalid image data: cannot identify image file", name
+    assert seen["PNG:5000x5000"] == f"400: Invalid image data: 5000 x 5000 pixels, past {4096 * 4096}"
 
 
 def test_serve_sh_starts_the_services_with_no_key_of_the_shell():
@@ -1325,6 +1522,7 @@ def test_serve_sh_starts_the_services_with_no_key_of_the_shell():
     assert {"HOME=/home/u", "HF_HOME=/hf"} <= set(lines)
     assert not {"sk-fw", "hf-tok", "cc-tok", "gh-tok"} & {line.split("=", 1)[-1] for line in lines}
     assert "python='$HERE/graspgen-python'" in script and '"${CLEAN[@]}"' in script
+    assert "runpy.run_path('$HERE/sam3_guard.py')['serve']" in script
 
 
 def _mesa_software_egl() -> bool:
