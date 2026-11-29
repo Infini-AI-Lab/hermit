@@ -76,17 +76,21 @@ refused whose `rats_args`, in any spelling the parser takes, or whose config's `
 its scene, task, output, library, iterations or frozen flags, a scaled execution timeout, RATs' mock environment
 (`--mock`, which reports `task_completed` at random), the library merged with others or filtered by tier, memory
 carried in from other runs, and in play its novel-task mode and the test tasks' descriptions. RATs' own method
-switches pass (`--no-skill-reuse`, `--no-failure-memory`, `--random-order`, `--max-retries`): in play, a run that sets
-one is that RATs ablation, and an exec row holds its frozen flags whatever they say.
+switches pass (`--no-skill-reuse`, `--no-failure-memory`, `--random-order`), as do its budget switches (`--max-retries`,
+`--attempts-per-iteration`, `--turns-per-attempt`, `--multiturn-reset`, `--ensemble`, and the env config's
+`attempts_per_iteration`, `turns_per_attempt`, `multi_turn_decision`): in play, a run that sets one is that RATs
+ablation, and an exec row holds its frozen flags whatever they say; a run that changes a budget evaluates another
+protocol than RATs' default, which the rows' guards also assume.
 
 The sandbox (`hermit.sandbox`, bubblewrap) shows RATs' checkout and venv read-only, writes only the row's RATs output
-directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs
-config names in its `api_servers` (play: SAM3 8114, Contact-GraspNet 8115, PyRoki 8116; test: SAM3, PyRoki and
-GraspGen 5556), and sees one GPU (none with `render: cpu`). It hides what no row reads: the checkout's git history,
-its `outputs/` and logs, provider key files (`.env`, `.openrouterkey`, which RATs loads when present), the skill
-libraries the authors learned (`skill_library/*.json` holding any learned skill, `capx-baseline/skill_libraries/`),
-and in play every LIBERO-PRO suite's BDDL files and init states but the original LIBERO suites', and LIBERO-PRO's
-perturbation specs (`libero_ood/`, which repeat the test `_task` suites' instructions).
+directory, reaches no network but the model endpoint and the loopback ports of the vision services the row's RATs config
+names in its `api_servers` (play: SAM3 8114, Contact-GraspNet 8115, PyRoki 8116; test: SAM3, PyRoki and GraspGen 5556)
+and of the servers RATs' policy quality checker probes but Molmo's (8114 and 8115, so a test row reaches 8115 too:
+below), and sees one GPU (none with `render: cpu`). It hides what no row reads: the checkout's git history, its
+`outputs/` and logs, provider key files (`.env`, `.openrouterkey`, which RATs loads when present), the skill libraries
+the authors learned (`skill_library/*.json` holding any learned skill, `capx-baseline/skill_libraries/`), and in play
+every LIBERO-PRO suite's BDDL files and init states but the original LIBERO suites', and LIBERO-PRO's perturbation specs
+(`libero_ood/`, which repeat the test `_task` suites' instructions).
 
 The vision services run outside the sandbox, as the user who starts `serve.sh`, each with a clean environment (no
 key or token of that shell's in it; a service reads what that user can read). A program in the sandbox reaches them
@@ -100,9 +104,17 @@ through their request protocols, which the example's guards limit to what RATs' 
   one ZMQ frame, which the guard answers as an error.
 
 Each guard answers what it refuses as its service answers a request it cannot handle, and the service serves on. The
-guards hold for the services `serve.sh` started (it leaves a port that already answers alone). A row whose services
-(its config's) do not answer when it starts is not run, and one whose services do not answer after it is a failed
-run (a service stopped during it); either is a failed run (`session_failed`), not the method's result.
+guards hold for the services `serve.sh` started (it leaves a port that already answers alone). They limit what a
+request may hold, not how much work it asks for: a program that sent a shared service large sampling parameters, which
+RATs' API never sets, could hold it busy for the other rows.
+
+The actor checks that the row's services (its config's) take a connection before it starts RATs and after the row. A row
+whose services do not before it is not run; after it, an exec row whose trials all succeeded on LIBERO's own check keeps
+its result (the outage noted, `services_down`), and any other row, play included, is a failed run, as a trial or a play
+iteration's attempt may have failed for want of the service (and play's hand-back would carry that failure into RATs'
+memory). Hermit scores a failed run (`session_failed`) 0 within `mean_score` and counts it in `errors`; its trials are
+in the actor log's `result.json`, and such a row is to be run again. The check finds a service that has stopped; one
+that listens but hangs, or fails every request, is not found.
 
 ## The step
 
@@ -151,14 +163,17 @@ A play row whose iteration hands nothing back (RATs crashed, or its state failed
 adapter as it was, and the next row runs that iteration again: a run with such rows ends short of 50 iterations, and
 the Evolver's step records say which.
 
-What play and the test share: play never reads a test suite's BDDL files or init states, nor LIBERO-PRO's
-perturbation specs (the sandbox hides them), and a play row is refused whose arguments turn on RATs'
-`--proposer-include-eval-task-context` (its optional task-aware play, which writes the 60 test tasks' descriptions
-into the proposer's prompt). The test suites are perturbations of the
-original suites: a `_swap` task is an original task with its objects' positions exchanged, so it shares its
-instruction and scene with the original task; a `_task` task changes the instruction and goal. LIBERO-PRO's
-Python task map names every suite's tasks, so play's process could import those names; RATs' proposer reads them
-only with the refused flag.
+What play and the test share: play never reads a test suite's BDDL files or init states, nor LIBERO-PRO's perturbation
+specs (the sandbox hides them), and a play row is refused whose arguments turn on RATs'
+`--proposer-include-eval-task-context` (its optional task-aware play, which writes the 60 test tasks' descriptions into
+the proposer's prompt). The test suites are perturbations of the original suites: a `_swap` task is an original task
+with its objects' positions exchanged, so it shares its instruction and scene with the original task; a `_task` task
+gives its original's scene another instruction and goal, which in Object is another original task's (all ten:
+`libero_object_task` task 0, "pick the cream cheese and place it in the basket", is `libero_object` task 1's) and in
+Spatial for four tasks another one's instruction. LIBERO-PRO's Python task map names every suite's tasks, so play's
+process could import those names; RATs' proposer reads them only with the refused flag. Play's bootstrap task,
+`libero_spatial` task 0, is the original of `libero_spatial_swap`'s and `libero_spatial_task`'s task 0, so those two
+test tasks are built on the scene play starts in (as with RATs' own play config and Table 1).
 
 What play and validation share: validation is the original LIBERO, the setting the paper's play is grounded in.
 Play runs in RATs' default mode, novel tasks: a play row whose arguments turn on RATs' `--catalog` is refused, since in
@@ -170,7 +185,8 @@ seed; so validation leaves that task out. Play's scenes use LIBERO's objects and
 do, and the validation init states 43-49 are distinct from the test's 0-9. Validation measures the library on the
 original tasks (retention and in-distribution skill), for the choice of a snapshot or a setting; it is not a held-out
 estimate of the test, whose `_swap` suites hold 29 of the 39 validation tasks with their objects' positions exchanged
-(the same instruction and goal).
+(the same instruction and goal), and whose `_task` suites give 14 of their 20 Object and Spatial tasks a validation
+task's instruction (the ten Object ones with its goal too) in another task's scene.
 
 ## Evaluation
 

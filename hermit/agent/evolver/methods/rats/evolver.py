@@ -55,7 +55,7 @@ class RatsEvolver(Evolver):
                                         "agent.concurrency: 1)")
         if failed:
             why = str(failed[0].get("error") or "no record")[:300]
-            return StepResult("done", f"{failed[0].get('id')}: the play iteration did not run ({why}): the adapter "
+            return StepResult("done", f"{failed[0].get('id')}: the play row failed as a run ({why}): the adapter "
                                       "is unchanged", extra={"iteration": None, "applied": False})
         if not plays:
             return StepResult("done", "no play iteration in this step: the adapter is unchanged")
