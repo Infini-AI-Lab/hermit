@@ -1,11 +1,12 @@
 """RATs' own entry point, scripts/run_rats.py main() (Playful-RATs/RATs, the commit the examples' launcher pins), run in
 RATs' venv inside the RATs actor's sandbox (actor.py), with four seams and nothing else of RATs changed.
 
-    python runner.py play --rats-root R --out O --config C [--rats-arg=--flag ...]
+    python runner.py play --rats-root R --out O --config C [--timeout-scale X] [--rats-arg=--flag ...]
         one play iteration of `run_rats.py --env-type libero --explore`, resumed from O (the actor laid the adapter's
         state out there as RATs' output directory: skills.json, failure_memory/, retry_bank/, candidate_state/,
         memory/, iteration_<n>.json, scene/); writes O/hermit/adapter/ (skills.json and state/) for the Evolver.
     python runner.py exec --rats-root R --out O --skills K --suite S --task T --first-state F --trials N --config C
+        [--timeout-scale X]
         RATs Exec on one task with the library frozen, as RATs' LIBERO-PRO batch driver runs a job
         (scripts/run_rats_libero_pro_batch.py: --fixed-task --no-skill-reuse --no-failure-memory, one process for
         all of the task's trials); trial j runs in the task's init state F + j.
@@ -40,11 +41,15 @@ The seams:
    task_completed as success", docs/evaluation.md), which its code at the pinned commit never reads.
 
 HERMIT_RATS_RENDER=cpu (the actor's `render: cpu`, Mesa the only EGL vendor) points MuJoCo's EGL backend at Mesa's
-software device as this sandbox lists it (MUJOCO_EGL_DEVICE_ID): where RATs renders, not what it does.
+software device as this sandbox lists it (MUJOCO_EGL_DEVICE_ID): where RATs renders, not what it does. As Mesa
+renders a step slower than a GPU, `--timeout-scale X` (the actor's; 1 leaves RATs' own) gives run_rats.py --timeout
+as RATs' configured execution timeout (rats/config/default.yaml, read as run_rats.py reads it) times X: RATs' policy
+self-check, its execution and its sub-agent workers run under it.
 
 Before RATs runs, its own parser reads the arguments the runner gives it, and a row whose arguments (the run's
 rats_args, in any spelling the parser takes) change what the row is (its scene, task, output, library, the
-iterations, the frozen flags; in play the test tasks' descriptions) is refused.
+iterations, the frozen flags, a scaled execution timeout; in play its novel-task mode and the test tasks'
+descriptions) is refused.
 
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
 process, with each exec trial's native check. This file runs under RATs' Python (3.10) and imports nothing of Hermit.
@@ -440,10 +445,25 @@ def completed(out: Path) -> int:
 
 # ---------- the commands ----------
 
+def execution_timeout(root: Path, scale: float) -> int | None:
+    """run_rats.py --timeout for a scale other than 1: RATs' configured execution timeout, as run_rats.py reads it
+    (rats/config/default.yaml execution_timeout_seconds; 900 without it), times `scale`; None leaves RATs' own."""
+    if scale == 1:
+        return None
+    import yaml
+    path = root / "rats" / "config" / "default.yaml"
+    cfg = (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+    return max(1, round(int(cfg.get("execution_timeout_seconds", 900)) * scale))
+
+
+def argv_timeout(a) -> list[str]:
+    return [] if getattr(a, "timeout", None) is None else ["--timeout", str(a.timeout)]
+
+
 def argv_play(a, out: Path) -> list[str]:
     n = completed(out)
     argv = ["--config", a.config, "--env-type", "libero", "--explore", "--iterations", str(n + 1),
-            "--output-dir", str(out), "--skill-library", str(out / "skills.json")]
+            "--output-dir", str(out), "--skill-library", str(out / "skills.json"), *argv_timeout(a)]
     if n:
         argv += ["--resume", str(out)]          # in place: RATs' own resume of a run's output directory
     return argv + list(a.rats_arg or [])
@@ -453,7 +473,7 @@ def argv_exec(a, out: Path) -> list[str]:
     # scripts/run_rats_libero_pro_batch.py build_argv, with the init states this row names
     return ["--config", a.config, "--env-type", "libero", "--libero-suite", a.suite, "--libero-task", str(a.task),
             "--iterations", str(a.first_state + a.trials), "--fixed-task", "--no-skill-reuse", "--no-failure-memory",
-            "--output-dir", str(out), "--skill-library", str(a.skills), *list(a.rats_arg or [])]
+            "--output-dir", str(out), "--skill-library", str(a.skills), *argv_timeout(a), *list(a.rats_arg or [])]
 
 
 def row_settings(a, out: Path) -> dict:
@@ -472,6 +492,8 @@ def row_settings(a, out: Path) -> dict:
         want.update(explore=False, fixed_task=True, iterations=a.first_state + a.trials, skill_library=str(a.skills),
                     resume=None, libero_suite=a.suite, libero_task=a.task, no_skill_reuse=True,
                     no_failure_memory=True)
+    if getattr(a, "timeout", None) is not None:
+        want["timeout"] = a.timeout                 # the scaled execution timeout (--timeout-scale)
     return want
 
 
@@ -506,8 +528,13 @@ def main(argv=None) -> int:
     ap.add_argument("--first-state", type=int, default=0)
     ap.add_argument("--trials", type=int, default=1)
     ap.add_argument("--rats-arg", action="append", help="one more argument for run_rats.py (as --rats-arg=--flag)")
+    ap.add_argument("--timeout-scale", type=float, default=1.0,
+                    help="RATs' configured execution timeout times this (the actor's render: cpu); 1 leaves it")
     a = ap.parse_args(argv)
+    if not a.timeout_scale > 0:
+        ap.error("--timeout-scale: a factor above 0")
     root, out = a.rats_root.resolve(), a.out.resolve()
+    a.timeout = execution_timeout(root, a.timeout_scale)
     (out / "hermit").mkdir(parents=True, exist_ok=True)
     os.chdir(root)                                  # RATs' paths are relative to its checkout
     sys.path.insert(0, str(root))

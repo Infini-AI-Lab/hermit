@@ -12,7 +12,8 @@
 #
 # Variables: RATS_ROOT (RATs' checkout with its .venv, README.md), RATS_GPUS (the GPUs RATs renders LIBERO on),
 # RATS_RENDER (gpu, the default: NVIDIA's EGL on those GPUs; cpu: Mesa's llvmpipe through EGL, no GPU, for a host
-# whose GPUs run other processes' CUDA work, README.md), RATS_GRASP (graspgen, the default: RATs' LIBERO-PRO config; graspnet: env_configs/rats_libero_pro_graspnet.yaml),
+# whose GPUs run other processes' CUDA work, with RATs' execution timeout scaled to its slower steps, README.md),
+# RATS_GRASP (graspgen, the default: RATs' LIBERO-PRO config; graspnet: env_configs/rats_libero_pro_graspnet.yaml),
 # RATS_OUT (the runs, default runs/ here: the rows, the Trainer's records, the actor's logs and RATs' output
 # directories), RATS_ROWS_ARGS (rows.py's options: --play, --tasks, --val-states, --test-states, --full-states),
 # HERMIT_PYTHON (default python), FIREWORKS_API_KEY (the configs' model; it stays in Hermit's process). Any further

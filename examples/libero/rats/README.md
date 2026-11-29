@@ -89,7 +89,9 @@ uv sync --frozen --active --extra libero --extra contactgraspnet
   invalidates a live EGL context's reads, and RATs stops on `get_real_depth_map`'s depth assertion),
   `RATS_RENDER=cpu` renders with Mesa's llvmpipe through EGL instead (`agent.params.render: cpu`; Mesa's EGL,
   `/usr/share/glvnd/egl_vendor.d/50_mesa.json`): no GPU, the same physics, slower frames, images that differ by
-  renderer noise.
+  renderer noise. Mesa renders a step of RATs' LIBERO env about 11 times slower (0.18 s against 0.016 s on an H200,
+  with two llvmpipe threads; more threads help little), so the actor scales RATs' policy execution timeout by 11
+  (`agent.params.execution_timeout_scale`) and doubles the rows' guards.
 
 ## Trust
 

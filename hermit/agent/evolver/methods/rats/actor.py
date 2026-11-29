@@ -83,7 +83,13 @@ PLAY_REFUSED = ("--proposer-include-eval-task-context", "--catalog", "--libero-s
 HANDED_BACK_MAX = 64 << 20             # bytes of state a play iteration may hand back
 RECORD_MAX = 32 << 20                  # bytes of one RATs record copied into the log
 PLAY_TIMEOUT_S = 6 * 3600            # one play iteration: six attempts at most (run_rats.py --max-retries 5)
-TRIAL_TIMEOUT_S = 3600               # one exec trial
+TRIAL_TIMEOUT_S = 2 * 3600           # one exec trial: six attempts at most, about ten minutes each with GLM 5.3 Flash
+# With render: cpu, Mesa's llvmpipe renders a LIBERO step of RATs' play env (agentview 512x512 and eye-in-hand
+# 800x800, with depth) in about 0.18 s on the examples' H200 host, against 0.016 s with NVIDIA's EGL: RATs' policy
+# execution timeout (rats/config/default.yaml, 180 s; its policy self-check and its sub-agent workers run under it
+# too) is scaled by that, so that a program has the simulation steps it has on a GPU, and the row's guards double
+CPU_TIMEOUT_SCALE = 11
+CPU_GUARD_SCALE = 2
 
 
 class _Meter:
@@ -321,6 +327,11 @@ class RatsActor(Agent):
         spec = self._model()
         rats_model, dialect = self._rats_model(spec)
         render = self._render()
+        scale = p.get("execution_timeout_scale")
+        scale = float(scale) if scale is not None else (CPU_TIMEOUT_SCALE if render == "cpu" else 1.0)
+        if not scale > 0:
+            raise ValueError(f"agent.params.execution_timeout_scale: a factor above 0, not {scale!r}")
+        guard = CPU_GUARD_SCALE if render == "cpu" else 1
         from hermit.agent.base.endpoint import ChatEndpoint
         from hermit.agent.model.direct import Direct
         from hermit.agent.model.llm import ChatClient
@@ -335,13 +346,14 @@ class RatsActor(Agent):
         try:
             endpoint = ChatEndpoint(Direct({}, meter)).start()
             env, cache = self._environment(mode, root, python, home, endpoint.url, rats_model, dialect, render)
-            command = [str(python), str(RUNNER), mode, "--rats-root", str(root), "--out", str(out), *args]
+            command = [str(python), str(RUNNER), mode, "--rats-root", str(root), "--out", str(out),
+                       "--timeout-scale", f"{scale:g}", *args]
             held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
                                                ports=[endpoint.port, *services], log=log)
             timeout = float(task.get("timeout_s") or p.get("timeout_s") or
-                            (PLAY_TIMEOUT_S if mode == "play" else
-                             int(task.get("trials", 1)) * float(p.get("trial_timeout_s", TRIAL_TIMEOUT_S))))
+                            (guard * PLAY_TIMEOUT_S if mode == "play" else
+                             int(task.get("trials", 1)) * float(p.get("trial_timeout_s") or guard * TRIAL_TIMEOUT_S)))
             code, timed_out = self._call(command, env, root, log / "runner.log", timeout)
         finally:
             if endpoint is not None:
@@ -354,7 +366,7 @@ class RatsActor(Agent):
         spent = meter.spent()
         result = self._collect(task, mode, out, log)
         result.update(exit_code=code, timed_out=timed_out, gpu=gpu, model=spec.get("ref") or spec.get("model"),
-                      usage=spent, scratch=str(out))
+                      usage=spent, scratch=str(out), render=render, timeout_s=timeout, execution_timeout_scale=scale)
         output = result["output"]
         output["timed_out"] = timed_out
         # A row that ended early says so: its finished trials count, the rest failed (the judge says how many)
