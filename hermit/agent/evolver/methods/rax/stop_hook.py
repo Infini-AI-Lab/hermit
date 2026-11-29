@@ -1,7 +1,9 @@
 """RAX's relaunch policy as the session's Stop hook (harness/codex_cli/auto_research.py `run_agent`, libero-pro/native
 1767412): while exploration is open, a session whose turn ends goes on with RAX's CONTINUE_PROMPT, at most
-MAX_RELAUNCHES times. RAX runs the CLI again on the same conversation; a Stop hook keeps the same CLI going, so the
-prompt leaves out RAX's clause that the turn's background workers were stopped (here they keep running).
+MAX_RELAUNCHES times, and with the note RAX's launcher adds to a run's prompt when episodes ended uncharged
+(services/exploration/pool.py report_refunds, which the service runs). RAX runs the CLI again on the same
+conversation; a Stop hook keeps the same CLI going, so the prompt leaves out RAX's clause that the turn's background
+workers were stopped (here they keep running).
 
 Exploration is open as RAX's launcher decides it (services/agent_formal/checkpoint.py `exploration_closed`: the marker
 RAX's frontend writes once exploration is closed, or the submission), which the RAX service applies to the session's
@@ -30,20 +32,20 @@ CONTINUE_PROMPT = ("Your previous turn ended while exploration is still open, an
 HOOK_FILE = "hook.json"
 
 
-def closed(mine: Path, timeout: float = 30.0) -> bool:
-    """Whether the session's exploration is closed, as the RAX service answers by RAX's rule (POST /explored), straight
-    to its loopback port (no proxy)."""
+def explored(mine: Path, relaunch: bool, timeout: float = 30.0) -> dict:
+    """The RAX service's answer (POST /explored), straight to its loopback port (no proxy): whether the session's
+    exploration is closed, by RAX's rule, and, when the hook would relaunch it, RAX's note for the next prompt."""
     asked = json.loads((mine / HOOK_FILE).read_text())
     request = urllib.request.Request(str(asked["url"]).rstrip("/") + "/explored", method="POST",
-                                     data=json.dumps({"workspace": asked["workspace"],
-                                                      "session": asked["session"]}).encode(),
+                                     data=json.dumps({"workspace": asked["workspace"], "session": asked["session"],
+                                                      "relaunch": relaunch}).encode(),
                                      headers={"Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as response:
         reply = json.loads(response.read())
     if not reply.get("ok"):
         raise RuntimeError(str(reply.get("error"))[:300])
-    return bool(reply["closed"])
+    return reply
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,9 +63,12 @@ def main(argv: list[str] | None = None) -> int:
         count = int(count_file.read_text().strip() or 0) if count_file.is_file() else 0
     except (OSError, ValueError):
         count = MAX_RELAUNCHES                     # a count that cannot be read: no relaunch is owed
+    note = ""
     try:
-        if closed(mine):
+        reply = explored(mine, relaunch=count < MAX_RELAUNCHES)
+        if reply["closed"]:
             return 0
+        note = str(reply.get("note") or "")
     except Exception as exc:                       # no answer: open, as RAX counts a state it cannot read
         print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     if count >= MAX_RELAUNCHES:
@@ -74,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rax stop hook: the relaunch count cannot be kept ({type(exc).__name__}: {exc}): the turn ends",
               file=sys.stderr)
         return 0
-    print(json.dumps({"decision": "block", "reason": CONTINUE_PROMPT}))
+    print(json.dumps({"decision": "block", "reason": f"{CONTINUE_PROMPT}\n\n{note}" if note else CONTINUE_PROMPT}))
     return 0
 
 

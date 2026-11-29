@@ -46,7 +46,7 @@ def session(workspace: Path) -> dict:
     return record
 
 
-def failure(exc: BaseException) -> dict:
+def failure(exc: BaseException, stage: str = STAGE) -> dict:
     """RAX's public_failure of a skill_library_merge call (real/rainbow 36c926c services/controller/errors.py, at the
     frontend's stage of the call): an expected refusal's message alone, anything else with its innermost frames; URLs,
     the host's directories and credentials removed."""
@@ -61,14 +61,16 @@ def failure(exc: BaseException) -> dict:
     reason = re.sub(r"\bsk-[A-Za-z0-9_-]+", "[redacted key]", reason)
     if len(reason) > MAX_REASON:
         reason = reason[:MAX_REASON // 4] + "\n...\n" + reason[-(MAX_REASON * 3 // 4):]
-    return {"type": type(exc).__name__, "operation": NAME, "stage": STAGE, "reason": reason}
+    return {"type": type(exc).__name__, "operation": NAME, "stage": stage, "reason": reason}
 
 
 def call(workspace: Path, arguments: dict) -> dict:
     """RAX's handler: one-line message only, then RAX's merge of the session's branch."""
     from hermit.agent.evolver.methods.rax import library
 
-    if not isinstance(arguments, dict) or set(arguments) - {"message"} or not str(arguments.get("message", "")).strip():
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object")
+    if set(arguments) - {"message"} or not str(arguments.get("message", "")).strip():
         raise ValueError("skill_library_merge takes message (one line)")
     record = session(workspace)
     return library.merge(Path(record["repository"]), str(record["name"]), workspace, str(arguments["message"]))
@@ -96,11 +98,16 @@ def handle(workspace: Path, request) -> dict | None:
             params = request.get("params") or {}
             if params.get("name") != NAME:
                 raise PermissionError("Unknown tool")
+            arguments, stage = params.get("arguments", {}), "request"
             try:
-                value = call(workspace, params.get("arguments", {}))
+                if not isinstance(arguments, dict):         # RAX's frontend refuses it first, at the request stage
+                    raise ValueError("Arguments must be an object")
+                stage = STAGE
+                value = call(workspace, arguments)
                 result = {"content": [{"type": "text", "text": json.dumps(value, allow_nan=False)}]}
             except Exception as exc:  # the agent's error to read, as RAX's frontend returns one
-                result = {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": failure(exc)})}]}
+                error = failure(exc, stage)
+                result = {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": error})}]}
         else:
             raise PermissionError("Unsupported method")
         return {"jsonrpc": "2.0", "id": ident, "result": result}

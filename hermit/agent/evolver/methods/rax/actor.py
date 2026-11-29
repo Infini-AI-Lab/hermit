@@ -349,7 +349,9 @@ def answer(last_message: str, task: dict) -> dict:
 
 def _keep_notes(work: Path, log: Path) -> dict:
     """The session's notes and code (memory/, code/) in the log: regular files up to NOTE_FILE_BYTES each and
-    NOTE_BYTES in all, never through a link."""
+    NOTE_BYTES in all, never through a link, and no git repository's own directory (.git, or any directory with a
+    HEAD and objects/): the learning material is scrubbed of key values as text, which git's compressed objects
+    are not."""
     kept, total = 0, 0
     for name in NOTES:
         top = work / name
@@ -357,7 +359,8 @@ def _keep_notes(work: Path, log: Path) -> dict:
             continue
         for directory, dirs, files in os.walk(top, followlinks=False):
             here = Path(directory)
-            dirs[:] = sorted(d for d in dirs if not (here / d).is_symlink() and d != "__pycache__")
+            dirs[:] = sorted(d for d in dirs if not (here / d).is_symlink() and d not in ("__pycache__", ".git")
+                             and not ((here / d / "HEAD").is_file() and (here / d / "objects").is_dir()))
             for file in sorted(files):
                 path = here / file
                 if path.is_symlink() or not path.is_file():
@@ -398,8 +401,8 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
     if record.get("error"):
         exported = {"base": None, "head": None, "bundle": None, "error": record["error"]}
     elif record.get("repository") and record.get("base"):
-        try:
-            exported = library.export(Path(record["repository"]), record["base"], log)
+        try:                                                # where prepare made it, whatever the record says
+            exported = library.export(own(work) / "library" / library.ROBOT, record["base"], log)
         except Exception as exc:                            # noqa: BLE001 - a repository the agent broke
             (log / library.BUNDLE).unlink(missing_ok=True)
             exported = {"base": record["base"], "head": None, "bundle": None,
@@ -408,8 +411,8 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
         exported["name"] = record.get("name")
         (log / library.RECORD).write_text(json.dumps(exported, indent=1) + "\n")
         facts["library"] = {k: exported.get(k) for k in ("base", "head", "bundle", "error")}
-    # The run's directory is kept: a repository of the session's whose objects hold a key's value loses its .git. The
-    # two are found where `prepare` makes them, never where the (agent-writable) record says.
+    # The run's directory is kept: a repository of the session's whose objects hold a key's value loses its .git (the
+    # two where `prepare` makes them, as the export reads the first)
     removed = {}
     for name, repository in (("repository", own(work) / "library" / library.ROBOT), ("clone", work / LIBRARY_CLONE)):
         held = library.scrub(repository)

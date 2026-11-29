@@ -91,7 +91,7 @@ PATH="$RAX_BIN:$PATH" "$RAX_PYTHON" "$HERE/service.py" --port "$PORT" --rax-root
 SERVICE=$!
 trap 'kill "$SERVICE" 2>/dev/null || true; wait "$SERVICE" 2>/dev/null || true' EXIT
 ours() { curl -sf "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qF "\"nonce\": \"$NONCE\""; }
-for _ in $(seq 1 30); do
+for _ in $(seq 1 180); do                         # it first stops what a killed service left (STOP_SECONDS, 120 s)
   ours && break
   kill -0 "$SERVICE" 2>/dev/null || { echo "the RAX service failed (port taken?): $OUT/rax-service.log" >&2; exit 1; }
   sleep 1

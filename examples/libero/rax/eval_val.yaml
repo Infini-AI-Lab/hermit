@@ -53,7 +53,6 @@ sandbox:
 trainer:
   run_name: rax-libero-val
   epochs: 1
-  save_freq: {steps: 10, epochs: 1}  # rax-libero/ckpt-step-10, -20, -30: the checkpoints eval_val.yaml compares
   call_timeout_min: 60               # the Evolver's merge
   budget: {usd: null, hours: 2000}
 eval:
