@@ -50,7 +50,8 @@ Before RATs runs, its own parser reads the arguments the runner gives it, with w
 the env config's top-level `rats:` block, and a row whose arguments (the run's rats_args, in any spelling the parser
 takes, or that block) change what the row is (its scene, task, output, library, the iterations, the frozen flags, a
 scaled execution timeout, RATs' mock environment, a library merged or filtered by tier, memory carried in from other
-runs; in play its novel-task mode and the test tasks' descriptions) is refused.
+runs; in play its novel-task mode and the test tasks' descriptions) is refused. RATs' own method switches pass
+(--no-skill-reuse, --no-failure-memory, --random-order, --max-retries: in play, RATs' ablations).
 
 O/hermit/result.json holds what each iteration returned, as LifelongLoop._run_one_iteration returned it in this
 process, with each exec trial's native check. This file runs under RATs' Python (3.10) and imports nothing of Hermit.

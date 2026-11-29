@@ -20,7 +20,8 @@ states, not with the cap-harness seeds.
 | `judge.py` | An exec row's share of successful trials (LIBERO's own check, in RATs' process); a play row's own outcome |
 | `launch.sh` | Writes the rows (`rows.py`), checks the services, starts `hermit train` or `hermit eval` |
 | `serve.sh` | RATs' vision services on their loopback ports, from RATs' own server modules, with no key in their environment |
-| `graspgen_guard.py`, `graspgen-python` | GraspGen's server as `serve.sh` starts it: the one request of its protocol that would run code refused ([Trust](#trust)) |
+| `graspgen_guard.py`, `graspgen-python` | GraspGen's server as `serve.sh` starts it: the requests of its protocol that would run code in it or stop it refused ([Trust](#trust)) |
+| `sam3_guard.py` | RATs' SAM3 server as `serve.sh` starts it: PNG images only ([Trust](#trust)) |
 | `task-info/` | What play and evaluation are, for the learner |
 
 ## Data splits
@@ -101,13 +102,25 @@ RATs runs its generated programs in its own process, which the actor confines: n
 row's output directory the only place it writes, no key. The vision services run outside that sandbox, as the user who
 starts `serve.sh`, and a row reaches the loopback ports of the ones its RATs config names (its `api_servers`): in play
 SAM3, Contact-GraspNet and PyRoki (8114, 8115, 8116), in evaluation SAM3, PyRoki and the grasp service (GraspGen's
-5556, or Contact-GraspNet's 8115 with `RATS_GRASP=graspnet`). What a program can do there is what their request
-protocols take: images and point clouds (JSON and base64 for RATs' own three, NumPy arrays without pickle), and for
-GraspGen msgpack, whose NumPy decoder unpickles an array of dtype object; `graspgen_guard.py` refuses that one request
-(RATs' client sends arrays of floats). `serve.sh` starts every service with a clean environment, so a service holds
-no key or token of the shell that started it. Both hold for the services `serve.sh` started: it leaves a port that
-already answers alone, and `launch.sh` checks only that each port answers, so stop a service started any other way
-first.
+5556, or Contact-GraspNet's 8115 with `RATS_GRASP=graspnet`). Every row also reaches 8114 and 8115, which RATs' policy
+quality checker probes (RATs' evaluation runs both); none reaches Molmo's 8122.
+
+What a program can do there is what their request protocols take, which `serve.sh` limits to what RATs' clients send:
+- SAM3 (base64 images): its decoder opens any format Pillow knows, and Pillow runs Ghostscript on an EPS image.
+  `serve.sh` starts it through `sam3_guard.py`, which decodes PNG only, of at most 4096 x 4096 pixels (RATs' clients
+  send PNG camera images).
+- Contact-GraspNet reads NumPy arrays with `np.load`, which refuses pickled ones; PyRoki takes numbers.
+- GraspGen (msgpack): its NumPy decoder unpickles an array of kind object, and builds one of an object type over the
+  request's bytes, whose elements GraspGen then reads as pointers; its server stops on a request of more than one
+  ZMQ frame. `serve.sh` starts it through `graspgen_guard.py`, which refuses every array whose type holds Python
+  objects (RATs' client sends arrays of floats) and answers a request in more than one frame as an error.
+
+`serve.sh` starts every service with a clean environment: no key or token of the shell that started it is in a
+service's environment (a service still reads what its user can read, which the guards keep requests from reaching).
+The guards and the clean environment hold for the services `serve.sh` started: it leaves a port that already answers
+alone, and `launch.sh` checks only that each port answers, so stop a service started any other way first. The actor
+checks that a row's services answer before it starts RATs and after the row: a row whose services do not is a failed
+run, not the method's result.
 
 ## Run
 

@@ -19,12 +19,14 @@ A row is one of two modes (examples/libero/rats/rows.py writes them):
 The sandbox shows RATs' checkout and venv read-only, less what no row may read (its git history, its runs, the skill
 libraries the authors learned, provider key files, and in play every LIBERO-PRO suite besides the original LIBERO
 ones and LIBERO-PRO's perturbation specs), writes only the row's RATs output directory, reaches no network but the
-model endpoint and the loopback ports of the vision services the row's RATs config names (its api_servers), and sees
-one GPU (none with `render: cpu`, which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes to an
-endpoint of this process (hermit.agent.base.endpoint, over one Direct call each, Layer 1) that sends it to the run's
-model with the provider's key, which the sandbox never holds, and counts its tokens and cost. The vision services run
-outside the sandbox (examples/libero/rats/serve.sh starts them, with no key in their environment); what RATs' process
-sends them is their request protocol (examples/libero/rats/README.md, "Trust").
+model endpoint and the loopback ports of the vision services the row's RATs config names (its api_servers) and of
+the ones RATs' policy quality checker probes (but Molmo's: UNRUN_SERVERS), and sees one GPU (none with `render: cpu`,
+which renders with Mesa's llvmpipe through EGL). Every model call of RATs goes to an endpoint of this process
+(hermit.agent.base.endpoint, over one Direct call each, Layer 1) that sends it to the run's model with the provider's
+key, which the sandbox never holds, and counts its tokens and cost. The vision services run outside the sandbox
+(examples/libero/rats/serve.sh starts them, with no key in their environment); what RATs' process sends them is their
+request protocol (examples/libero/rats/README.md, "Trust"). A row whose services (its config's) do not answer before
+it or after it is a failed run, not the method's result.
 
 Log: result.json (what each iteration returned), RATs' records of the iteration(s) it ran (iteration_<n>.json,
 final_summary.json, report.md), runner.log, the handed-back adapter/ (play) and sandbox/ (the sandbox's records);
@@ -37,6 +39,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import threading
@@ -89,10 +92,20 @@ TRIAL_TIMEOUT_S = 2 * 3600           # one exec trial: six attempts at most, abo
 # execution timeout (rats/config/default.yaml, 180 s; its policy self-check and its sub-agent workers run under it
 # too) is scaled by that, so that a program is not cut where a GPU runs it to the end
 CPU_TIMEOUT_SCALE = 11
-# The most program runs a trial or a play iteration makes (RATs' defaults): six attempts (run_rats.py
-# --max-retries 5), each a policy self-check, up to two self-repairs' self-checks (policy_self_check_max_repairs)
-# and the execution. A scaled execution timeout adds this many times its increase to the row's guard.
+# A trial's or a play iteration's program runs at RATs' defaults: six attempts (run_rats.py --max-retries 5), each a
+# policy self-check, up to two self-repairs' self-checks (policy_self_check_max_repairs) and the execution. A scaled
+# execution timeout adds this many times its increase to the row's guard: an estimate for a guard against a hung row
+# (the parallel sub-agents' runs overlap these; rats_args that change RATs' defaults change the count).
 PROGRAM_RUNS = 6 * 4
+# RATs' policy quality checker probes the servers of rats/config/default.yaml (`servers`: SAM3's 8114,
+# Contact-GraspNet's 8115, Molmo's 8122) when RATs' loop starts, and rejects a policy that names a primitive of one
+# that does not answer unless the API registers it, a rejection that uses up an attempt (policy_quality_checker.py,
+# lifelong_loop.py). RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the env config names
+# (docs/evaluation.md), and RATs' LIBERO setup no Molmo (docs/setup.md): a row reaches the probed servers but these,
+# so the checker finds them as it does there (an exec row of the GraspGen config, which names no 8115, then checks
+# the trained library's sample_grasp_pose as RATs' evaluation does). The checker only connects: these are forwarded,
+# not required.
+UNRUN_SERVERS = ("molmo",)
 
 
 class _Meter:
@@ -177,16 +190,44 @@ def held_out_suites(root: Path) -> list[Path]:
     return out
 
 
-def rats_execution_timeout(root: Path) -> int:
-    """RATs' configured policy execution timeout in seconds, as run_rats.py reads it: rats/config/default.yaml's
-    execution_timeout_seconds, 900 without it (the runner scales the same one)."""
+def rats_defaults(root: Path) -> dict:
+    """RATs' rats/config/default.yaml ({} without it)."""
     import yaml
     path = root / "rats" / "config" / "default.yaml"
     try:
         cfg = yaml.safe_load(path.read_text()) if path.is_file() else {}
     except (OSError, yaml.YAMLError):
         cfg = {}
-    return int((cfg if isinstance(cfg, dict) else {}).get("execution_timeout_seconds", 900))
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def rats_execution_timeout(root: Path) -> int:
+    """RATs' configured policy execution timeout in seconds, as run_rats.py reads it: rats/config/default.yaml's
+    execution_timeout_seconds, 900 without it (the runner scales the same one)."""
+    return int(rats_defaults(root).get("execution_timeout_seconds", 900))
+
+
+def probed_servers(root: Path) -> list[int]:
+    """The ports of the servers RATs' policy quality checker probes (rats/config/default.yaml's `servers`) that RATs'
+    LIBERO evaluation runs (all but UNRUN_SERVERS)."""
+    servers = rats_defaults(root).get("servers")
+    ports = set()
+    for name, server in (servers.items() if isinstance(servers, dict) else ()):
+        port = server.get("port") if isinstance(server, dict) else None
+        if name not in UNRUN_SERVERS and isinstance(port, int) and 0 < port < 65536:
+            ports.add(port)
+    return sorted(ports)
+
+
+def unanswered(ports) -> list[int]:
+    """The loopback ports among `ports` where no service accepts a connection."""
+    down = []
+    for port in ports:
+        try:
+            socket.create_connection(("127.0.0.1", int(port)), timeout=5).close()
+        except OSError:
+            down.append(int(port))
+    return down
 
 
 def copy_regular(src: Path, dst: Path, limit: int) -> int:
@@ -339,6 +380,17 @@ class RatsActor(Agent):
         for d in (log, out, home / "tmp"):
             d.mkdir(parents=True, exist_ok=True)
         args, shown, services = self._prepare(task, mode, adapter, root, out, scratch)
+        down = unanswered(services)
+        if down:
+            # every trial would fail for want of them: not the method's result but a failed run, before RATs starts
+            why = (f"the vision services on 127.0.0.1:{', '.join(map(str, down))} did not answer before the row "
+                   "(examples/libero/rats/serve.sh starts them): RATs was not started")
+            output = {"mode": mode, "error": why}
+            result = {"output": output, "error": why, "services_down": down}
+            (log / "result.json").write_text(json.dumps(result, indent=1))
+            shutil.rmtree(home, ignore_errors=True)
+            return RunOutput(output=output, log=log, cost_usd=0.0, tokens=None, wall_s=time.time() - started,
+                             extra={"rats": result, "session_failed": why})
         spec = self._model()
         rats_model, dialect = self._rats_model(spec)
         render = self._render()
@@ -366,7 +418,8 @@ class RatsActor(Agent):
                        "--timeout-scale", f"{scale:g}", *args]
             held, command, env = self._confine(command, mode=mode, root=root, python=python, env=env,
                                                writable=[out, home], readable=[*shown, *cache], home=home, gpu=gpu,
-                                               ports=[endpoint.port, *services], log=log)
+                                               ports=[endpoint.port, *sorted({*services, *probed_servers(root)})],
+                                               log=log)
             timeout = float(task.get("timeout_s") or p.get("timeout_s") or
                             (PLAY_TIMEOUT_S + extra if mode == "play" else
                              int(task.get("trials", 1)) * float(p.get("trial_timeout_s") or TRIAL_TIMEOUT_S + extra)))
@@ -394,6 +447,15 @@ class RatsActor(Agent):
         if output.get("error") and (output.get("iteration") is None if mode == "play" else not output.get("ran")):
             # Nothing of RATs' ran to an outcome: not the method's result but a failed run (an error in the records,
             # its cost and log kept)
+            extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
+        down = unanswered(services)
+        if down:
+            # a service that stopped answering during the row: the trials that needed it failed for want of it, not of
+            # the method, so the row is a failed run (a play iteration's hand-back is not applied)
+            why = (f"the vision services on 127.0.0.1:{', '.join(map(str, down))} did not answer after the row: "
+                   "a trial that needed them failed for want of them")
+            result["services_down"] = down
+            output["error"] = result["error"] = "; ".join(x for x in (output.get("error"), why) if x)
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         (log / "result.json").write_text(json.dumps(result, indent=1, default=str))
         return RunOutput(output=output, log=log, cost_usd=spent["cost_usd"], tokens=spent["tokens"] or None,

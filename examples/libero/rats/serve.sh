@@ -4,10 +4,12 @@
 # for play (and RATS_GRASP=graspnet evaluations), GraspGen (5556) for evaluation. A port already listening is left as
 # it is (another RATs run's services serve this one too).
 #
-# They run outside the RATs actor's sandbox, and RATs' programs inside it reach them (README.md, "Trust"): each starts
-# with a clean environment (the few variables below, never a key, a token or a secret of this shell's), and GraspGen
-# with graspgen_guard.py, which refuses the one request of its protocol that would run code (an object array, which
-# msgpack_numpy unpickles).
+# They run outside the RATs actor's sandbox, as the user who starts this script, and RATs' programs inside it reach
+# them (README.md, "Trust"). Each starts with a clean environment (the few variables below: no key, token or secret of
+# this shell's in it); SAM3 through sam3_guard.py, which decodes PNG only (Pillow would run Ghostscript on an EPS
+# image); GraspGen through graspgen_guard.py, which refuses an array of Python objects (msgpack_numpy would unpickle
+# it, or build it over the request's bytes) and answers a request of more than one frame as an error (it would stop
+# GraspGen's server).
 #
 #   RATS_ROOT=/path/to/RATs RATS_SERVER_GPU=1 ./serve.sh             # all four
 #   RATS_SERVICES="sam3 graspnet pyroki" ./serve.sh                  # some of them
@@ -15,7 +17,7 @@
 #
 # Variables: RATS_SERVER_GPU (the GPU their models load on; default 0), RATS_OUT (logs and pids under services/;
 # default runs/ here), HF_HOME (where SAM3's checkpoint is: facebook/sam3 on Hugging Face, gated; accept its terms,
-# then download it once with your token: the services get no token), GRASPGEN_ROOT, GRASPGEN_MODELS_DIR
+# then download it once with your token: no token is in the services' environment), GRASPGEN_ROOT, GRASPGEN_MODELS_DIR
 # (NVlabs/GraspGen with its .venv, and its GraspGenModels: by default beside RATS_ROOT; README.md). Besides these and
 # the ones each service is started with, a service sees PATH, HOME, USER, LANG, LC_ALL, TMPDIR, XDG_CACHE_HOME,
 # HF_HUB_OFFLINE, TORCH_HOME, ROBOT_DESCRIPTIONS_CACHE, CUDA_HOME, LD_LIBRARY_PATH and GRASPGEN_GRIPPER_CONFIG when
@@ -44,7 +46,7 @@ GRASPGEN_ROOT="${GRASPGEN_ROOT:-$(dirname "$RATS_ROOT")/GraspGen}"
 GRASPGEN_PYTHON="${GRASPGEN_PYTHON:-$GRASPGEN_ROOT/.venv/bin/python}"
 declare -A PORT=([sam3]=8114 [graspnet]=8115 [pyroki]=8116 [graspgen]=5556)
 declare -A CODE=(
-  [sam3]="from rats.serving.launch_sam3_server import main; main(device='cuda', port=8114, host='127.0.0.1')"
+  [sam3]="import runpy; runpy.run_path('$HERE/sam3_guard.py')['serve'](device='cuda', port=8114, host='127.0.0.1')"
   [graspnet]="from rats.serving.launch_contact_graspnet_server import main; main(device='cuda', port=8115, host='127.0.0.1')"
   [pyroki]="from rats.serving.launch_pyroki_server import main; main(robot='panda_description', target_link='panda_hand', port=8116, host='127.0.0.1')"
   [graspgen]="from rats.serving.launch_graspgen_server import main; main(port=5556, host='127.0.0.1', graspgen_root='$GRASPGEN_ROOT', python='$HERE/graspgen-python')"

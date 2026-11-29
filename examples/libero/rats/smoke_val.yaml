@@ -1,10 +1,10 @@
-# RATs on LIBERO, the smoke's validation: one validation trial (libero_spatial task 0, init state 43) with the
+# RATs on LIBERO, the smoke's validation: one validation trial (libero_spatial task 1, init state 43) with the
 # smoke run's library. Started by launch.sh: RATS_SMOKE=1 ./launch.sh val --adapter final
 data:
   tasks: tasks                      # written by launch.sh (rows.py)
   view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written
   train: splits/smoke_train.txt     # unused by eval
-  test: splits/smoke_val.txt        # libero_spatial task 0, init state 43
+  test: splits/smoke_val.txt        # libero_spatial task 1 (task 0 is play's bootstrap), init state 43
   step_size: 1
   shuffle: false
 task_info: task-info
