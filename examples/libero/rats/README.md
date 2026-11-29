@@ -33,8 +33,9 @@ states, not with the cap-harness seeds.
 | test_full | 80 exec rows | the six above, `libero_10_swap`, `libero_10_task` | 0-49 | 4,000 | `test_full.yaml` |
 
 No row is in two splits. Play never reads a test suite's BDDL files or init states, nor LIBERO-PRO's perturbation
-specs (the sandbox hides them), and a play row whose arguments turn on RATs' `--proposer-include-eval-task-context`
-(in any spelling RATs' parser takes), which would show the test tasks to the proposer, is refused. Play starts in its
+specs (the sandbox hides them). A play row whose arguments turn on RATs' `--proposer-include-eval-task-context`,
+which would show the test tasks to the proposer, or `--catalog`, which would play `libero_spatial`'s own tasks (the
+validation rows), is refused, in any spelling RATs' parser takes. Play starts in its
 bootstrap task, `libero_spatial` task 0, and falls back to it when an iteration's scene cannot be created before any
 was (as in RATs' own runs), so validation leaves that task out. Validation still shares LIBERO's objects and fixtures
 with the scenes play generates (RATs' catalog), so it serves the choice of a snapshot or a setting, not a held-out

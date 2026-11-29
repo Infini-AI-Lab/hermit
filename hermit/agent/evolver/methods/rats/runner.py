@@ -463,6 +463,9 @@ def row_settings(a, out: Path) -> dict:
         n = completed(out)
         want.update(explore=True, fixed_task=False, iterations=n + 1, skill_library=str(out / "skills.json"),
                     resume=str(out) if n else None, libero_suite=None, libero_task=None,
+                    # novel-task play: --catalog plays the bootstrap suite's own tasks (libero_spatial's, the
+                    # validation rows)
+                    catalog=False,
                     # the 60 LIBERO-PRO test tasks' descriptions in the proposer's prompt: never in play
                     proposer_include_eval_task_context=False)
     else:
