@@ -53,6 +53,7 @@ METHODS = {
     "rats": ["hermit/agent/evolver/methods/rats/*", "hermit/adapter/templates/rats/*", "examples/*/rats/*"],
     "rax": ["hermit/agent/evolver/methods/rax/*", "hermit/adapter/templates/rax/*", "examples/*/rax/*",
             "docs/methods/rax.md"],                    # its fidelity table names the vendored files the tests pin
+    "rho": ["hermit/agent/evolver/methods/rho/*", "hermit/adapter/templates/rho/*", "examples/*/rho/*"],
 }
 # group -> the other groups whose tests read its files (tests/core/test_selection.py finds a method's tests naming
 # another group's directory)

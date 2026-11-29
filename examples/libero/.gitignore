@@ -11,3 +11,6 @@ rax/splits/
 # CaP-Agent0's trial rows and splits, written by cap_agent0/tasks.sh at launch
 cap_agent0/tasks/
 cap_agent0/splits/
+# RHO's rows and splits, written by rho/tasks.sh at launch
+rho/tasks/
+rho/splits/

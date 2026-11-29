@@ -1,0 +1,54 @@
+# run.yaml with the mutator's model changed and nothing else: GPT-5.6-Luna at medium effort on the machine's own
+# ChatGPT login (`codex login`; no API key). Started by launch.sh: ASPIRE_CONFIG=run_luna.yaml ./launch.sh
+data:
+  tasks: tasks                      # RHO's rows (tasks.sh): instances, test rows, the mutator's simulator rows
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written as
+  train: splits/train.txt
+  val: splits/val.txt
+  test: splits/test.txt
+  step_size: 2                      # HELIX's minibatch: the Evolver names each step's two instances (next_tasks)
+  shuffle: false
+task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
+agent:                              # the deployed policy (S4): the repository bundled into one program, no model
+  name: hermit.agent.evolver.methods.rho.policy:run
+  concurrency: 4                    # instances judged at once (each one cap-harness episode on the host's simulator)
+  params: {max_steps: null}
+environment: {}                     # the policy reads the adapter only; the judge runs the program on the host
+judge:
+  path: ../../cap_harness/utils/benchmark/judge.py           # on the host: the bundled program on the row's seeds
+template: rho
+evolver:
+  name: rho
+  base: codex
+  model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
+  codex: {web_search: false}
+  params:
+    objective: objective.md
+    background: background.md
+    reaas:                          # the mutator's simulator: each training task on its training seeds only
+      engine: ../../cap_harness/utils/agent/task.py
+      rows: splits/reaas.jsonl
+      root: $ASPIRE_OUT/actor-logs  # where the simulator service (launch.sh) serves sessions
+      aspire_root: $ASPIRE_ROOT
+      aspire_docs: $ASPIRE_DOCS
+    minibatch_size: 2
+    batch_sampler: stratified       # num_sampled_groups/num_examples_per_group unset: 2 tasks, 1 instance each
+    frontier_type: instance
+    candidate_selection_strategy: pareto
+    acceptance_criterion: strict_improvement
+    val_stage_size: null
+    perfect_score_threshold: 1.0
+    max_generations: 31
+    max_turns: 150
+    rng_seed: 0
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rho-libero-luna
+  epochs: 1                         # 645 two-instance steps; the search stops after max_generations
+  allow_early_stop: true            # the Evolver's `stop` ends the run
+  call_timeout_min: 720             # a mutation session, then the child's minibatch and validation runs
+  budget: {usd: null, hours: 600}     # the login's plan has no price
+eval:
+  repeats: 1
