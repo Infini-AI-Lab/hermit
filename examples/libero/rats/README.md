@@ -82,9 +82,11 @@ uv sync --frozen --active --extra libero --extra contactgraspnet
   ```
 
   Without GraspGen, `RATS_GRASP=graspnet` evaluates on Contact-GraspNet (8115), a deviation from RATs' config.
-- **Molmo** (a vLLM-served pointing model on 8122) is not started, and no row reaches its port: RATs'
-  `docs/setup.md` lists it with the MolmoSpaces runtime and says the LIBERO-PRO workflows do not require it; the
-  LIBERO API then falls back to SAM3's text prompt (its log shows the failed requests).
+- **Molmo** (Molmo2-8B, a vLLM-served pointing model on 8122) is not started, and no row reaches its port, as in
+  RATs' LIBERO-PRO install (no `molmo` extra) and LIBERO configs. RATs' `scripts/start_servers.sh` does start it: a
+  deviation from that script. Without it, each object localization of the LIBERO API asks Molmo three times (3 s)
+  before SAM3's text prompt, and the failed requests it prints reach RATs' diagnoser, which may blame a perception
+  outage (`docs/methods/rats.md`, the Molmo row).
 - **Rendering**: an NVIDIA GPU with EGL. The actor shows RATs one GPU (`RATS_GPUS`, the N of `/dev/nvidia<N>`), at
   most `per_gpu` rows on each. On a host whose GPUs run other processes' CUDA work (on H200s that work silently
   invalidates a live EGL context's reads, and RATs stops on `get_real_depth_map`'s depth assertion),
