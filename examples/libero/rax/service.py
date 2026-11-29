@@ -97,10 +97,10 @@ def gemini_usd(state: dict) -> float:
 
 def spent(root: Path) -> bool:
     """Whether a RAX session has spent anything: an episode started (or charged in its parallel pool), a bundle
-    registered, a result, a submission."""
+    registered, a result, a submission, a Gemini call."""
     state, pool = _json(Path(root) / "state.json"), _json(Path(root) / "exploration" / "state.json")
     return bool(state.get("exploration_started") or state.get("bundles") or state.get("results")
-                or state.get("submission") or pool.get("episodes"))
+                or state.get("submission") or pool.get("episodes") or gemini_usd(state))
 
 
 class Ledger:
@@ -176,18 +176,19 @@ class Service:
 
     def _reap(self) -> None:
         """What a service before this one left open (it ended without stopping its sessions: killed, or its machine
-        restarted): each unfinished session's frontend, if still running, is stopped, and the session ended."""
-        for key, entry in list(self.ledger.data.items()):
-            if entry.get("finished"):
-                continue
-            pid = entry.get("frontend_pid")
-            if _is_frontend(pid, entry["root"]):
-                os.kill(int(pid), signal.SIGTERM)
-                deadline = time.monotonic() + STOP_SECONDS
-                while _is_frontend(pid, entry["root"]) and time.monotonic() < deadline:
-                    time.sleep(0.2)
-                if _is_frontend(pid, entry["root"]):
-                    os.kill(int(pid), signal.SIGKILL)
+        restarted): each unfinished session's frontend, if still running, is stopped (all at once, within STOP_SECONDS
+        in all: launch.sh waits that long for the service), and the session ended."""
+        left = [entry for entry in self.ledger.data.values() if not entry.get("finished")]
+        running = [(int(e["frontend_pid"]), e["root"]) for e in left if _is_frontend(e.get("frontend_pid"), e["root"])]
+        for pid, _ in running:
+            os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_SECONDS
+        while any(_is_frontend(pid, root) for pid, root in running) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        for pid, root in running:
+            if _is_frontend(pid, root):
+                os.kill(pid, signal.SIGKILL)
+        for entry in left:
             self._end(entry, None, abandoned=True)
 
     def _end(self, entry: dict, frontend: Frontend | None, **mark) -> dict:
@@ -392,7 +393,9 @@ class Service:
     def explored(self, body: dict) -> dict:
         """Whether a session's exploration is closed (its Stop hook asks), by RAX's launcher's rule on the session's
         directory (services/agent_formal/checkpoint.py exploration_closed: the marker RAX's frontend writes once
-        exploration is closed, or the submission), never by asking the frontend, which a long call can hold."""
+        exploration is closed, or the submission), never by asking the frontend, which a long call can hold. With
+        `relaunch` (the hook continues the session if it is open), also the note RAX's launcher adds to a run's prompt
+        (services/exploration/pool.py report_refunds: the episodes that ended uncharged, each told once)."""
         key = str(Path(str(body.get("workspace", ""))).resolve())
         with self.ledger.lock:
             entry = self.ledger.data.get(key)
@@ -401,7 +404,11 @@ class Service:
         from services.agent_formal.checkpoint import exploration_closed
         from services.controller.frontend import load_configuration
         config = load_configuration(Path(entry["root"]) / "configuration.json")
-        return {"ok": True, "closed": bool(exploration_closed(config))}
+        closed = bool(exploration_closed(config))
+        if closed or not body.get("relaunch"):
+            return {"ok": True, "closed": closed}
+        from services.exploration.pool import report_refunds
+        return {"ok": True, "closed": closed, "note": report_refunds(Path(config.root) / "exploration")}
 
     def lease_ended(self, key: str, session: str) -> None:
         """A lease's connection closed: the process that ran the session is gone. The session, if `collect` did not

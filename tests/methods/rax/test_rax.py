@@ -66,7 +66,17 @@ def tmp_path():
     path = Path(tempfile.mkdtemp(dir=base, prefix="rax-")).resolve()
     yield path
     if not os.environ.get("KEEP_TEST_DIRS"):
-        shutil.rmtree(path, ignore_errors=True)
+        _remove(path)
+
+
+def _remove(path: Path) -> None:
+    """A test's directory removed whole: a directory without its read bit (a service's run trees) is opened first."""
+    def opened(function, name, exc):
+        if isinstance(exc, PermissionError) and os.path.isdir(name) and not os.path.islink(name):
+            os.chmod(name, 0o700)
+            shutil.rmtree(name, ignore_errors=True)
+    shutil.rmtree(path, onexc=opened)
+    assert not path.exists(), f"{path} was left behind"
 
 
 @pytest.fixture(autouse=True)
@@ -353,6 +363,10 @@ def test_the_merge_tool_is_raxs_skill_library_merge(tmp_path):
         assert result["isError"] and json.loads(result["content"][0]["text"])["error"] == {
             "type": "ValueError", "operation": "skill_library_merge", "stage": "validation",
             "reason": "skill_library_merge takes message (one line)"}             # RAX's public_failure
+    result = rpc("tools/call", {"name": "skill_library_merge", "arguments": ["grasp-bowl"]})["result"]
+    assert json.loads(result["content"][0]["text"])["error"] == {
+        "type": "ValueError", "operation": "skill_library_merge", "stage": "request",
+        "reason": "Arguments must be an object"}                                 # RAX's frontend, before the tool
     add_skill(work / rax.LIBRARY_DIR, "grasp-bowl")
     commit(work / rax.LIBRARY_DIR, "grasp-bowl")
     result = rpc("tools/call", {"name": "skill_library_merge", "arguments": {"message": "grasp-bowl: draft"}})["result"]
@@ -426,11 +440,17 @@ def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_pat
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout) if done.stdout.strip() else None
 
+    note = ("Harness note: these exploration episodes ended without running to their own end, because the session "
+            "stopped or the episode worker failed: episode 2 (failed: worker died).")
+    service.refunds["notes"].append(note)                   # RAX's launcher's note, with the next prompt only
     try:
         for n, where in ((1, work), (2, work / "code" / "grasp"), (3, tmp_path)):   # wherever the agent cd'd to
-            assert hook(where) == {"decision": "block", "reason": H.CONTINUE_PROMPT}
+            assert hook(where) == {"decision": "block",
+                                   "reason": f"{H.CONTINUE_PROMPT}\n\n{note}" if n == 1 else H.CONTINUE_PROMPT}
             assert (mine / "relaunches").read_text().strip() == str(n)
+        assert service.refunds["asked"] == [service.made[0] / "exploration"] * 3     # only when it relaunches
         assert hook() is None                               # three relaunches: the turn ends
+        assert len(service.refunds["asked"]) == 3
         (mine / "relaunches").write_text("0\n")
         (service.made[0] / "exploration-complete.json").write_text("{}")      # RAX's frontend closed exploration
         assert hook() is None
@@ -553,11 +573,17 @@ def service(tmp_path, rax_root, monkeypatch):
         json.loads((config.root / "state.json").read_text()).get("submission"))
     frontend = ModuleType("services.controller.frontend")
     frontend.load_configuration = lambda path: SimpleNamespace(root=Path(path).parent)
+    refunds = {"notes": [], "asked": []}                    # RAX's report_refunds: each note told once
+    pool = ModuleType("services.exploration.pool")
+    pool.report_refunds = lambda root: refunds["asked"].append(Path(root)) or (
+        refunds["notes"].pop(0) if refunds["notes"] else "")
     for name, module in (("services", ModuleType("services")), ("services.mcp_contract", contract),
                          ("services.agent_formal", ModuleType("services.agent_formal")),
                          ("services.agent_formal.checkpoint", checkpoint),
                          ("services.controller", ModuleType("services.controller")),
-                         ("services.controller.frontend", frontend)):
+                         ("services.controller.frontend", frontend),
+                         ("services.exploration", ModuleType("services.exploration")),
+                         ("services.exploration.pool", pool)):
         monkeypatch.setitem(sys.modules, name, module)
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, "127.0.0.1,localhost")
@@ -567,6 +593,7 @@ def service(tmp_path, rax_root, monkeypatch):
     args.state.mkdir()
     rows = {row["id"]: row for group in _load("rax_rows", EXAMPLE / "rows.py").rows().values() for row in group}
     svc = S_.Service(args, rows)
+    svc.refunds = refunds
     svc.made, svc.frontends_started, svc.configured = [], [], []
     svc.state = {"exploration_started": 2, "results": [{"mode": "rehearsal"}, {"mode": "interactive"}],
                  "submission": {"bundle": "bundle-1", "sha256": "ab"}, "gemini_spend": {"reported": 1_500_000_000}}
@@ -852,6 +879,10 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
     _session_record(work, {"name": "s1", "repository": str(repository), "base": base})
     (work / "memory").mkdir()
     (work / "memory" / "PROGRESS.md").write_text("notes\n")
+    for store in ("code/controller/.git", "code/hidden.git"):            # git's own directories: not kept
+        (work / store / "objects" / "0c").mkdir(parents=True)
+        (work / store / "HEAD").write_text("ref: refs/heads/main\n")
+        (work / store / "objects" / "0c" / "7a89").write_bytes(b"x\x9c compressed")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]                          # a port nothing listens on
@@ -863,6 +894,7 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
     facts = A.collect({"id": TASK}, work, log, {})
     assert "finish_error" in facts and facts["session"] is None and facts["notes"]["files"] == 1
     assert facts["library"] == {"base": base, "head": base, "bundle": None, "error": None}
+    assert not (log / "session" / "code").exists()                       # nothing of the two git stores
 
     # a library the session broke (it can write all of <run>/rax): recorded, the session judged as any other
     def broken(*_):
@@ -1222,6 +1254,7 @@ def test_a_service_started_again_ends_what_the_last_one_left_open_and_two_never_
         assert data["/w/other"]["abandoned"] and data["/w/done"] == ledger["/w/done"]
         with pytest.raises(RuntimeError, match="another RAX service uses"):
             service.module.Service(args, service.rows)
+        again.stop()                                        # its run trees can be listed (and removed) again
         again.held.close()
     finally:
         left.kill()
@@ -1277,14 +1310,16 @@ def test_the_services_routes_refuse_with_their_reason_and_its_health_names_its_l
 
 
 def test_a_session_has_spent_something_once_any_of_raxs_records_says_so(tmp_path):
-    """An episode started, one charged in the parallel pool, a bundle, a result or a submission: no second session."""
+    """An episode started, one charged in the parallel pool, a bundle, a result, a submission or a Gemini call: no
+    second session."""
     S_ = _load("rax_service", EXAMPLE / "service.py")
     root = tmp_path / "session"
     (root / "exploration").mkdir(parents=True)
     assert S_.spent(root) is False and S_.spent(tmp_path / "nowhere") is False
     (root / "state.json").write_text(json.dumps({"exploration_started": 0, "bundles": {}, "results": []}))
     assert S_.spent(root) is False
-    for state in ({"exploration_started": 1}, {"bundles": {"b": {}}}, {"results": [{}]}, {"submission": {"b": 1}}):
+    for state in ({"exploration_started": 1}, {"bundles": {"b": {}}}, {"results": [{}]}, {"submission": {"b": 1}},
+                  {"gemini_spend": {"reported": 1000}}):
         (root / "state.json").write_text(json.dumps(state))
         assert S_.spent(root) is True, state
     (root / "state.json").write_text("{}")
