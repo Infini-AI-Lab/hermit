@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import shlex
 import shutil
 import socket
 import stat
@@ -148,9 +149,12 @@ def session(tmp: Path, adapter: Path, name: str, *, run: str = "run") -> tuple[P
 
 def test_the_vendored_files_are_raxs_own_at_the_pinned_commits():
     """RAX's library module and its continual-learning skill are RAX's (real/rainbow 36c926c) byte for byte, with
-    RAX's license and notice; the method page and the launcher name the commits."""
+    RAX's license and notice (from its main, db744f5: 36c926c has neither); the method page and the launcher name the
+    commits."""
     vendored = {"skill_library.py": "4a91f721cdcc32e1a0b1631733b3e0606d1d0e72796d5eb80da2a80f29ec7475",
-                "continual-learning.SKILL.md": "86151e017553648912b806ad95be62cf1a58532a7160a025f4b94ced3dc0588d"}
+                "continual-learning.SKILL.md": "86151e017553648912b806ad95be62cf1a58532a7160a025f4b94ced3dc0588d",
+                "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+                "NOTICE": "f1dbb9a9ad02acd1c975f986d4a324b8a6075eaa0152fcefcbd03b23a8ca03d0"}
     for name, digest in vendored.items():
         assert hashlib.sha256((METHOD / "upstream" / name).read_bytes()).hexdigest() == digest, name
     assert "Apache License" in (METHOD / "upstream" / "LICENSE").read_text()
@@ -272,6 +276,34 @@ def test_the_export_says_when_nothing_was_merged_and_refuses_a_main_off_the_base
     assert "no main branch" in L.export(repository, base, tmp_path / "log3")["error"]
 
 
+def test_the_export_holds_back_merges_that_carry_a_key_the_session_was_given(tmp_path, monkeypatch):
+    """A key's value in what a session merged (a file that a later commit removed, a merge's message) is in git's
+    compressed objects, where Hermit's redaction cannot scrub it: no bundle is made, and the record names the variable,
+    never its value. A key in none of the objects changes nothing."""
+    secret = "sk-test-" + "9" * 24
+    monkeypatch.setenv("RAX_TEST_API_KEY", secret)
+    adapter = seed(tmp_path)
+    repository, work, base = session(tmp_path, adapter, "s1")
+    clone = work / rax.LIBRARY_DIR
+    add_skill(clone, "grasp-bowl")
+    (clone / "skills" / "grasp-bowl" / "code" / "notes.py").write_text(f"KEY = '{secret}'\n")
+    commit(clone, "grasp-bowl with a key")
+    (clone / "skills" / "grasp-bowl" / "code" / "notes.py").unlink()     # gone from main's tree, kept in its history
+    commit(clone, "the key removed")
+    assert L.merge(repository, "s1", work, "grasp-bowl: draft")["merged"]
+    record = L.export(repository, base, tmp_path / "log")
+    assert record["bundle"] is None and "RAX_TEST_API_KEY" in record["error"] and secret not in json.dumps(record)
+    assert not (tmp_path / "log" / L.BUNDLE).exists()
+    repository, work, base = session(tmp_path, adapter, "s2", run="run2")
+    add_skill(work / rax.LIBRARY_DIR, "grasp-bowl")
+    commit(work / rax.LIBRARY_DIR, "grasp-bowl")
+    assert L.merge(repository, "s2", work, f"grasp-bowl, tried with {secret}")["merged"]     # in the merge's message
+    assert "RAX_TEST_API_KEY" in L.export(repository, base, tmp_path / "log2")["error"]
+    monkeypatch.delenv("RAX_TEST_API_KEY")
+    monkeypatch.setenv("RAX_TEST_TOKEN", "t" * 24)          # a key in none of the objects
+    assert L.export(repository, base, tmp_path / "log3")["bundle"] == L.BUNDLE
+
+
 def test_raxs_merge_answers_a_broken_skill_and_a_change_outside_the_library_with_its_problems(tmp_path):
     """RAX's merge refuses what its format forbids and says what to do; nothing reaches main."""
     adapter = seed(tmp_path)
@@ -311,8 +343,9 @@ def test_the_merge_tool_is_raxs_skill_library_merge(tmp_path):
     assert tool["inputSchema"]["additionalProperties"] is False
     for arguments in ({}, {"message": "  "}, {"message": "x", "force": True}):
         result = rpc("tools/call", {"name": "skill_library_merge", "arguments": arguments})["result"]
-        assert result["isError"] and json.loads(result["content"][0]["text"])["error"]["message"] == \
-            "skill_library_merge takes message (one line)"
+        assert result["isError"] and json.loads(result["content"][0]["text"])["error"] == {
+            "type": "ValueError", "operation": "skill_library_merge", "stage": "validation",
+            "reason": "skill_library_merge takes message (one line)"}             # RAX's public_failure
     add_skill(work / rax.LIBRARY_DIR, "grasp-bowl")
     commit(work / rax.LIBRARY_DIR, "grasp-bowl")
     result = rpc("tools/call", {"name": "skill_library_merge", "arguments": {"message": "grasp-bowl: draft"}})["result"]
@@ -324,6 +357,18 @@ def test_the_merge_tool_is_raxs_skill_library_merge(tmp_path):
     _session_record(work, {"name": name})                  # a session without the adapter has no library
     result = rpc("tools/call", {"name": "skill_library_merge", "arguments": {"message": "m"}})["result"]
     assert result["isError"] and "no skill library" in result["content"][0]["text"]
+    error = S.failure(_raised(RuntimeError(f"git fetch {repository}: token=abc123 at https://example.test/x")))
+    assert error["type"] == "RuntimeError" and error["stage"] == "validation"
+    assert str(repository.parent) not in error["reason"] and "libero-panda" in error["reason"]
+    assert "[redacted]" in error["reason"] and "[redacted URL]" in error["reason"]
+    assert "Traceback (innermost last):" in error["reason"]             # an unexpected error: where it came from
+
+
+def _raised(exc: BaseException) -> BaseException:
+    try:
+        raise exc
+    except BaseException as caught:
+        return caught
 
 
 def test_the_merge_tool_serves_on_stdio_as_the_sessions_mcp_configuration_starts_it(tmp_path):
@@ -352,7 +397,8 @@ def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_pat
     exploration, or the submission), the turn's end is blocked with RAX's continue prompt, at most three times (RAX's
     MAX_RELAUNCHES); once it is closed the turn ends. The hook never asks the frontend (a robot socket that takes the
     call and never answers, as RAX's frontend while a long call holds it, is not waited on), and a service that gives
-    no answer counts as open, as RAX counts a session state it cannot read."""
+    no answer counts as open, as RAX counts a session state it cannot read. It finds its files by the path it is given,
+    wherever it runs: Claude Code runs a hook in the shell's current directory, which follows the agent's `cd`."""
     service.state = {}                                      # nothing submitted yet
     work = _registration(tmp_path, f"{TASK}-0c0c0c0c", f"{TASK}-1d1d1d1d")
     reply = service.register({"workspace": str(work), "task": TASK})
@@ -363,16 +409,19 @@ def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_pat
     robot.bind(str(tmp_path / "r.sock"))
     robot.listen()
 
-    def hook():
-        done = subprocess.run([sys.executable, "-I", str(METHOD / "stop_hook.py")], input='{"hook_event_name":"Stop"}',
-                              capture_output=True, text=True, cwd=work, timeout=20,
-                              env={**os.environ, "RAX_MCP_SOCKET": str(tmp_path / "r.sock")})
+    installed = shlex.split(A.stop_hook(mine)["command"])  # as prepare installs it
+    assert installed == [sys.executable, "-I", str(METHOD / "stop_hook.py"), str(mine)]
+    (work / "code" / "grasp").mkdir(parents=True)
+
+    def hook(where=work):
+        done = subprocess.run(installed, input='{"hook_event_name":"Stop"}', capture_output=True, text=True,
+                              cwd=where, timeout=20, env={**os.environ, "RAX_MCP_SOCKET": str(tmp_path / "r.sock")})
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout) if done.stdout.strip() else None
 
     try:
-        for n in (1, 2, 3):
-            assert hook() == {"decision": "block", "reason": H.CONTINUE_PROMPT}
+        for n, where in ((1, work), (2, work / "code" / "grasp"), (3, tmp_path)):   # wherever the agent cd'd to
+            assert hook(where) == {"decision": "block", "reason": H.CONTINUE_PROMPT}
             assert (mine / "relaunches").read_text().strip() == str(n)
         assert hook() is None                               # three relaunches: the turn ends
         (mine / "relaunches").write_text("0\n")
@@ -386,6 +435,12 @@ def test_the_stop_hook_continues_an_open_exploration_at_most_three_times(tmp_pat
             A._post(service.url + "/explored", {"workspace": str(work), "session": "another"})
         (mine / H.HOOK_FILE).write_text(json.dumps({**asked, "url": "http://127.0.0.1:9"}))   # no service answers
         assert hook() == {"decision": "block", "reason": H.CONTINUE_PROMPT}
+        (mine / "relaunches").unlink()
+        (mine / "relaunches").mkdir()                        # a count it cannot keep: no relaunch it cannot bound
+        assert hook() is None
+        (mine / "relaunches").rmdir()
+        lost = subprocess.run(installed[:3], input="{}", capture_output=True, text=True, cwd=work, timeout=20)
+        assert lost.returncode == 0 and not lost.stdout.strip() and "<run>/rax" in lost.stderr   # no directory given
     finally:
         robot.close()
     assert "Your previous turn ended while exploration is still open" in H.CONTINUE_PROMPT
@@ -660,7 +715,8 @@ def test_a_rax_session_runs_on_the_frameworks_claude_code_agent_and_its_merges_r
     assert deny[:4] == ["WebFetch", "WebSearch", "Agent", "Task"] and "--strict-mcp-config" in saw["args"]
     assert f"Edit(/{work}/.claude/**)" in deny and f"Edit(/{work}/{A.CLAUDE_MCP})" in deny
     hook = saw["settings"]["hooks"]["Stop"][-1]["hooks"][0]
-    assert hook["command"].endswith("stop_hook.py") and " -I " in hook["command"]
+    assert shlex.split(hook["command"]) == [sys.executable, "-I", str(METHOD / "stop_hook.py"),
+                                            str(work.parent / "rax")]
     bridge = saw["servers"][A.MCP_SERVER]
     assert bridge["command"] == str(A.agent_python(rax_root))
     assert bridge["args"] == ["-I", str(rax_root / "harness" / "mcp_bridge.py"), str(socket_dir / "robot.sock")]
@@ -801,6 +857,17 @@ def test_collect_keeps_the_session_when_the_service_cannot_end_it(tmp_path, monk
     assert "finish_error" in facts and facts["session"] is None and facts["notes"]["files"] == 1
     assert facts["library"] == {"base": base, "head": base, "bundle": None, "error": None}
 
+    # a library the session broke (it can write all of <run>/rax): recorded, the session judged as any other
+    def broken(*_):
+        raise rax.LibraryError("git bundle create: fatal: inflate: data stream error")
+    monkeypatch.setattr(A.library, "export", broken)
+    facts = A.collect({"id": TASK}, work, log, {})
+    assert facts["library"]["bundle"] is None and "cannot be exported" in facts["library"]["error"]
+    assert json.loads((log / L.RECORD).read_text())["error"] == facts["library"]["error"]   # the Evolver's reason
+    (work.parent / "rax" / "session.json").write_text("{not json")
+    facts = A.collect({"id": TASK}, work, log, {})
+    assert "record cannot be read" in facts["library"]["error"] and facts["notes"]["files"] == 1
+
 
 # ---------- the Evolver ----------
 
@@ -873,6 +940,55 @@ def test_the_evolver_takes_in_the_steps_sessions_in_order_and_says_why_it_left_o
     assert spec(adapter)["passed"]
     assert M.main() == 0                                    # a step run again rebuilds its library: the same result
     assert json.loads((places["output"] / "step_result.json").read_text())["summary"].startswith("no change")
+
+
+def test_the_evolver_undoes_a_merge_that_leaves_no_library_and_goes_on_with_the_step(tmp_path, monkeypatch):
+    """RAX's merge checks the skills a branch changed, so it takes in a session that only deleted INDEX.md, or only put
+    a link straight under skills/. The adapter is the whole library tree (library_files): the Evolver undoes such a
+    merge with its reason, and the step's other sessions are still taken in. A git that times out is a reason too."""
+    adapter = seed(tmp_path)
+    step = tmp_path / "material" / "step_0001"
+    (step / "tasks").mkdir(parents=True)
+    ids = [f"train-libero_spatial_{n}" for n in range(3)]
+    for n, change in enumerate(("index", "link", "skill")):
+        repository, work, base = session(tmp_path, adapter, f"s{n}", run=f"run{n}")
+        clone = work / rax.LIBRARY_DIR
+        if change == "index":
+            (clone / "INDEX.md").unlink()
+        elif change == "link":
+            (clone / "skills" / "elsewhere").symlink_to("/etc")
+        else:
+            add_skill(clone, "grasp-bowl")
+        commit(clone, change)
+        assert L.merge(repository, f"s{n}", work, change)["merged"]    # RAX's merge takes each of them in
+        log = step / "trajectories" / _safe(ids[n])
+        record = {**L.export(repository, base, log), "name": f"s{n}"}
+        (log / L.RECORD).write_text(json.dumps(record))
+        (step / "tasks" / f"{_safe(ids[n])}.json").write_text(json.dumps(
+            {"id": ids[n], "trajectory": f"trajectories/{_safe(ids[n])}"}))
+    (step / "summary.json").write_text(json.dumps({"tasks": ids}))
+    (tmp_path / "material" / "current").symlink_to("step_0001")
+    places = {k: tmp_path / "ws" / k for k in ("scratch", "output")}
+    context = tmp_path / "context.json"
+    material = str(tmp_path / "material")
+    context.write_text(json.dumps({"workspace": {"adapter": str(adapter), "learning_material": material,
+                                                 **{k: str(v) for k, v in places.items()}}}))
+    monkeypatch.setenv("HA_CONTEXT", str(context))
+    assert M.main() == 0
+    sessions = json.loads((places["output"] / "step_result.json").read_text())["extra"]["sessions"]
+    assert sessions[0]["merged"] is False and "INDEX.md must be a file" in sessions[0]["reason"]
+    assert sessions[1]["merged"] is False and "links are not allowed" in sessions[1]["reason"]
+    assert sessions[2]["merged"] and sessions[2]["skills"] == ["grasp-bowl"]
+    assert (adapter / "INDEX.md").is_file() and not (adapter / "skills" / "elsewhere").is_symlink()
+    assert (adapter / "skills" / "grasp-bowl").is_dir() and spec(adapter)["passed"]
+
+    def slow(*_):
+        raise subprocess.TimeoutExpired(["git", "fetch"], 600)
+    monkeypatch.setattr(M.library, "take_in", slow)
+    built = tmp_path / "again" / L.ROBOT
+    first = L.build(seed(tmp_path, "original"), built)
+    reply = M.take_in(step, built, first, ids[2], {"trajectory": f"trajectories/{_safe(ids[2])}"})
+    assert reply["merged"] is False and reply["reason"].startswith("TimeoutExpired")
 
 
 def test_the_evolver_reads_no_log_outside_the_step(tmp_path, monkeypatch):
@@ -995,6 +1111,14 @@ def test_the_service_registers_only_a_rollouts_own_workspace_and_one_session_a_r
     assert service.frontends_started[1].stops == 1
     service.finish({"workspace": str(work)})                # ended once: its frontend is not stopped again
     assert service.frontends_started[1].stops == 1
+
+
+def test_the_run_trees_cannot_be_listed_while_the_service_runs_and_can_once_it_stops(service):
+    """While the service runs, its run trees' directory can be passed through, not listed (no session learns another's
+    tree); once it stops, it can be listed again, so a run's directory can be removed."""
+    assert stat.S_IMODE(service.trees.stat().st_mode) == 0o300
+    service.stop()
+    assert stat.S_IMODE(service.trees.stat().st_mode) == 0o700
 
 
 def test_a_service_started_again_ends_what_the_last_one_left_open_and_two_never_share_a_state(tmp_path, service):

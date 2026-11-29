@@ -9,10 +9,12 @@ both sides of a training step, as it does in RAX between sessions:
 - in the session: the agent's `skill_library_merge` tool is RAX's `merge` against that repository: the same format and
   evidence checks, the same replies, and later commits of the same session see what it merged;
 - after it (`collect`): `export` writes what the session merged (a git bundle of the repository's main past its first
-  commit) into the run's log, without running git in a repository the agent could write;
+  commit) into the run's log, without running git in a repository the agent could write, and none of it when it holds
+  the value of a key the session was given (`holds_key`: Hermit's redaction cannot reach a compressed object);
 - the Evolver (`merge.py`, in the evolver sandbox): `build` makes the same repository of the step's adapter, and RAX's
-  `merge` takes in each session's bundle on a branch of its own, checking every changed skill again; the merged tree
-  is the next adapter (`write_tree`).
+  `merge` takes in each session's bundle on a branch of its own, checking every changed skill again, and a merge whose
+  tree is no library this port can keep as an adapter (`library_files`) is undone; the merged tree is the next adapter
+  (`write_tree`).
 
 Every repository starts from one commit of the adapter's library files with a fixed author, date and file mode, so a
 session and the Evolver that start from the same adapter start from the same commit: RAX's merge base. Only the
@@ -192,10 +194,52 @@ def export(repository: Path, base: str, out: Path) -> dict:
         if not ancestor:
             record["error"] = "the library's main does not descend from the commit the session started from"
             return record
+        held = holds_key(bare, base, head)
+        if held:
+            record["error"] = (f"the session's merges hold the value of {held}, which git keeps compressed where "
+                               "Hermit's redaction cannot scrub it: none of them is exported")
+            return record
         Path(out).mkdir(parents=True, exist_ok=True)
         git("bundle", "create", "-q", str(Path(out).resolve() / BUNDLE), "main", f"^{base}", cwd=bare)
     record["bundle"] = BUNDLE
     return record
+
+
+def holds_key(repository: Path, base: str, head: str) -> str | None:
+    """The name of a key-like variable of this process (hermit.redact.key_values: the keys the session was given)
+    whose value is in one of the objects from `base` to `head` (their commits, trees and files, read one by one), or
+    None. Hermit scrubs key values out of the files a run keeps; a git object is compressed, out of its reach."""
+    from hermit.redact import key_values
+    values = key_values()
+    if not values:
+        return None
+    ids = git("rev-list", "--objects", "--no-object-names", head, f"^{base}", cwd=repository)
+    with tempfile.TemporaryFile() as given:
+        given.write(ids.encode())
+        given.seek(0)
+        reader = subprocess.Popen(["git", "cat-file", "--batch"], cwd=repository, stdin=given,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={**os.environ, **rax.GIT_ENV})
+        read_all = False
+        try:
+            while header := reader.stdout.readline():
+                parts = header.split()
+                if len(parts) != 3:
+                    raise rax.LibraryError(f"git cat-file: {header[:200]!r}")
+                content = reader.stdout.read(int(parts[2]))
+                reader.stdout.read(1)                       # the newline after each object
+                held = next((name for name, value in values.items() if value in content), None)
+                if held:
+                    return held
+            read_all = True
+        finally:
+            if not read_all:
+                reader.kill()
+            reader.stdout.close()
+            reader.wait()
+        if reader.returncode:
+            raise rax.LibraryError(f"git cat-file exited {reader.returncode}")
+    return None
 
 
 def take_in(repository: Path, bundle: Path, record: dict, name: str, message: str) -> dict:
@@ -211,7 +255,30 @@ def take_in(repository: Path, bundle: Path, record: dict, name: str, message: st
         fetched = git("rev-parse", f"refs/heads/session/{name}", cwd=clone).strip()
         if fetched != record.get("head"):
             return {"merged": False, "reason": f"the bundle's main is {fetched}, not the recorded {record.get('head')}"}
-        return merge(repository, name, workspace, message)
+        reply = merge(repository, name, workspace, message)
+        if reply.get("merged"):
+            # RAX's merge checks the skills a branch changed; the adapter is the whole tree (library_files): a merge
+            # that leaves no library (INDEX.md gone, a link) is undone, and the step goes on without it
+            try:
+                main_tree(repository, Path(scratch) / "merged")
+            except (rax.LibraryError, subprocess.SubprocessError, OSError) as exc:
+                git("reset", "-q", "--hard", str(reply["previous_main"]), cwd=repository)
+                return {"merged": False, "head": reply.get("head"),
+                        "reason": f"RAX's merge took it in, but the merged library is no adapter: {exc}"[:500]}
+        return reply
+
+
+def main_tree(repository: Path, into: Path) -> list[str]:
+    """The repository's main written out into `into` (a new directory); returns its library files (library_files,
+    which refuses a tree that is no library)."""
+    into = Path(into)
+    into.mkdir()
+    archive = subprocess.run(["git", "archive", "--format=tar", "main"], cwd=repository, capture_output=True,
+                             timeout=600, env={**os.environ, **rax.GIT_ENV})
+    if archive.returncode:
+        raise rax.LibraryError("git archive failed: " + archive.stderr.decode(errors="replace")[:300])
+    subprocess.run(["tar", "-x", "-C", str(into)], input=archive.stdout, check=True, timeout=600)
+    return library_files(into)
 
 
 def write_tree(repository: Path, adapter: Path) -> list[str]:
@@ -220,13 +287,7 @@ def write_tree(repository: Path, adapter: Path) -> list[str]:
     adapter = Path(adapter)
     with tempfile.TemporaryDirectory(prefix="rax-tree-") as scratch:
         tree = Path(scratch) / "tree"
-        tree.mkdir()
-        archive = subprocess.run(["git", "archive", "--format=tar", "main"], cwd=repository, capture_output=True,
-                                 timeout=600, env={**os.environ, **rax.GIT_ENV})
-        if archive.returncode:
-            raise rax.LibraryError("git archive failed: " + archive.stderr.decode(errors="replace")[:300])
-        subprocess.run(["tar", "-x", "-C", str(tree)], input=archive.stdout, check=True, timeout=600)
-        files = library_files(tree)
+        files = main_tree(repository, tree)
         if (adapter / SKILLS).is_symlink():
             (adapter / SKILLS).unlink()
         shutil.rmtree(adapter / SKILLS, ignore_errors=True)
