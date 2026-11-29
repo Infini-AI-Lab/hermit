@@ -46,8 +46,8 @@ a `.hermit/CARD.md`.
 
 ## Harbor benchmarks
 
-Five benchmarks of Harbor's registry and OfficeQA from Harbor's dataset repository, each with a baseline and, for the
-five, the method whose paper's protocol fits it, packaged so
+Six benchmarks of Harbor's registry and OfficeQA from Harbor's dataset repository, each with a baseline and, for the
+six, the method whose paper's protocol fits it, packaged so
 that any of their runs can be handed to someone with a Docker host. Each task runs in its own Harbor environment
 (`environment.harbor`): Harbor starts the task's container and verifies the agent's work with the task's tests; the
 agent is Hermit's ([Benchmarks](../docs/framework/task.md#benchmarks)). Each folder's README gives the protocol, the
@@ -60,6 +60,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | Folder | Tasks | Score | Baseline | Method, in its paper's protocol |
 |---|---|---|---|---|
 | [`terminal_bench_2_0/`](terminal_bench_2_0/) | 89 terminal tasks, an hour each | pass@1 of the tasks' tests | the CLI with no adapter, each task twice (rollouts #3 and #4) | [`ahe_adapter`](terminal_bench_2_0/ahe_adapter/): the AHE paper's own on this benchmark, ten iterations over each task twice (#1, #2), tested on #3 and #4 |
+| [`terminal_bench_2_1/`](terminal_bench_2_1/) | Terminal-Bench 2.0's 89 tasks, 29 of them fixed, each task's own time limit | pass@1 of the tasks' tests | the CLI with no adapter, each task twice (#3, #4) | [`ahe_adapter`](terminal_bench_2_1/ahe_adapter/) in Terminal-Bench 2.0's protocol, with each task's own time limit |
 | [`swebench_verified/`](swebench_verified/) | 500 GitHub issues | resolve rate | no adapter, each issue once | nothing trains: Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed (the AHE and RRSI papers' transfer test) |
 | [`algotune/`](algotune/) | 154 speedup tasks | harmonic mean of the speedups | no adapter, the 108 test tasks | [`skillopt`](algotune/skillopt/): SkillOpt's split 2:1:7, 4 epochs, its gate, slow update and meta skill |
 | [`terminal_bench_science/`](terminal_bench_science/) | 70 science workflows, 8 hours each | pass@1 | no adapter, each task twice (#3, #4) | Terminal-Bench 2.0's AHE adapter, frozen; [`ahe_adapter`](terminal_bench_science/ahe_adapter/) in Terminal-Bench 2.0's protocol |
@@ -88,7 +89,8 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 - Room. No task's environment starts while Docker's disk has less than 25 GB free (the benchmark files'
   `disk_gate_gb`); a task's image is built or pulled for it: Terminal-Bench 2.0's prebuilt images from Docker Hub, 120-150 GB in all, each removed
   after its rollouts and so pulled again at every AHE step (sign in with `docker login` for Docker Hub's pull limits, or
-  keep them where the disk holds them: [Terminal-Bench 2.0](terminal_bench_2_0/README.md#prepare)); SWE-bench's image of
+  keep them where the disk holds them: [Terminal-Bench 2.0](terminal_bench_2_0/README.md#prepare)); Terminal-Bench 2.1's,
+  21 GB compressed, handled the same way, 79 of them 2.0's with the same tags; SWE-bench's image of
   the issue, one for each of the 500, which stays in Docker's build cache (their size on disk is not measured here: this
   machine pulled three of them); AlgoTune's 8 GB, the same layers for every task. An AlgoTune container takes 8 CPUs and
   up to 64 GB, six at a time. No environment starts either while the host's `/tmp` has less than 1 GB free
@@ -138,6 +140,9 @@ table. An AHE run also sends back its best iteration's in-sample pass@1, numbers
 | Folder | Run | Command | Trials | A trial's limit |
 |---|---|---|---|---|
 | `terminal_bench_2_0` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 178 | 1 h |
+| | AHE's seed | `hermit eval --config ahe_adapter/run_<p>.yaml --adapter root`, after AHE's training | 178 | |
+| | AHE | `hermit train --config ahe_adapter/run_<p>.yaml`, then `hermit eval ... --adapter final` | at most 1,780 (more if resumed mid-step), then 178 | |
+| `terminal_bench_2_1` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 178 | the task's own: 10 min to 3 h 20 min, 15 min for most |
 | | AHE's seed | `hermit eval --config ahe_adapter/run_<p>.yaml --adapter root`, after AHE's training | 178 | |
 | | AHE | `hermit train --config ahe_adapter/run_<p>.yaml`, then `hermit eval ... --adapter final` | at most 1,780 (more if resumed mid-step), then 178 | |
 | `swebench_verified` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 500 | 50 min |
