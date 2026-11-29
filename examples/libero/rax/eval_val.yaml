@@ -1,0 +1,57 @@
+# Validation of RAX on LIBERO: run.yaml with the validation split as `hermit eval`'s test split (the forty tasks, each
+# scored on official LIBERO init states 43-49, exploration layouts 200-219), to choose among the training run's
+# checkpoints without the test split. launch.sh evaluates in the training run's tree, by its tags:
+#   RAX_CONFIG=eval_val.yaml ./launch.sh eval --adapter rax-libero/ckpt-step-20     (or rax-libero/final, root, none)
+# Its results go under rax-libero-val/eval/<adapter>/, apart from the test split's.
+data:
+  tasks: tasks                       # rows.py's task directories, each read as its row
+  view: rows.py:task_row
+  train: splits/train.txt
+  test: splits/val.txt               # the validation split
+  step_size: 1                       # one session a step: each starts from the library the last one left, as in RAX
+  shuffle: false                     # LIBERO's order: Spatial, Object, Goal, then Long
+task_info: task-info
+agent:
+  base: claude
+  concurrency: 1
+  model: {name: claude-opus-5-5, login: claude, effort: xhigh}   # the paper's agent
+  params:
+    prompt: hermit.agent.evolver.methods.rax.actor:prompt
+    prepare: hermit.agent.evolver.methods.rax.actor:prepare
+    answer: hermit.agent.evolver.methods.rax.actor:answer
+    collect: hermit.agent.evolver.methods.rax.actor:collect
+    rax_root: $RAX_ROOT              # RAX's checkout (launch.sh passes it expanded)
+  claude:
+    web_search: false                # RAX's agent works offline (its DENIED_TOOLS: WebFetch, WebSearch)
+    timeout_s: 172800                # Hermit's cap on a session (RAX sets none): 20 episodes and the work between
+    args: [--mcp-config, .rax-mcp.json, --strict-mcp-config]   # RAX's: only the session's servers (prepare writes them)
+    env:                             # RAX's Claude Code session (harness/claude_cli/auto_research.py agent_environment)
+      MCP_TOOL_TIMEOUT: "1728300000"         # a robot call (a rehearsal) may block for days: (CALL_SECONDS + 300) ms
+      BASH_MAX_TIMEOUT_MS: "1728000000"
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0"
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000"
+      ENABLE_PROMPT_CACHING_1H: "1"
+      CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 1h
+environment:                         # the task sandbox: RAX's agent Python, MCP bridge and start prompt, nothing else
+  read:
+    - $RAX_ROOT/runtime/envs/host
+    - $RAX_ROOT/harness/mcp_bridge.py
+    - $RAX_ROOT/auto_research_agent/START_PROMPT.md
+  env: [RAX_SERVICE_URL]             # the host's RAX service (launch.sh): its 127.0.0.1 port is forwarded
+judge:
+  path: judge.py                     # on the host: RAX's formal batch of the submitted bundle on the row's layouts
+template: rax
+evolver:
+  name: rax                          # RAX's merge of each session's skill-library merges; no learner model
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rax-libero-val
+  epochs: 1
+  save_freq: {steps: 10, epochs: 1}  # rax-libero/ckpt-step-10, -20, -30: the checkpoints eval_val.yaml compares
+  call_timeout_min: 60               # the Evolver's merge
+  budget: {usd: null, hours: 2000}
+eval:
+  repeats: 1

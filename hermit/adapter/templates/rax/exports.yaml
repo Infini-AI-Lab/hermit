@@ -1,0 +1,4 @@
+# What the acting agent receives: ADAPTER.md, where the library is in a session and RAX's two rules of using it. The
+# library's own files reach the session as its clone, skill-library/, and RAX's skill_library_merge tool is the
+# session's (the RAX task functions' prepare: hermit/agent/evolver/methods/rax/actor.py), as both are RAX's harness's.
+context: ADAPTER.md

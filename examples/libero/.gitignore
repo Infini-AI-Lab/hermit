@@ -2,3 +2,6 @@ runs/
 # ASPIRE's tasks and splits, written by aspire/tasks.sh at launch
 aspire/tasks/
 aspire/splits/
+# RAX's tasks and splits, written by rax/launch.sh (rax/rows.py)
+rax/tasks/
+rax/splits/

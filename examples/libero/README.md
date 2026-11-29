@@ -17,8 +17,10 @@ on held-out seeds by the task's own success check.
 | `utils/launch.sh` | Starts a method folder's run: the simulator service and hermit |
 | [`aspire/`](aspire/) | The ASPIRE method (its session's task functions, verifier and coordinator are ASPIRE's own; `tasks.sh` adds its verifiers to the tasks). `run.yaml` (Object, Spatial, Goal, Long: 40 tasks), `run_90.yaml` (LIBERO-90), `run_pro.yaml` (LIBERO-Pro: 80), `run_pro_long.yaml` (LIBERO-Long-Pro), `run_luna.yaml` (`run.yaml` on Luna), `run_sample_luna.yaml` (six of the forty on Luna, for a run of a day or two), `smoke*.yaml`, `launch.sh` |
 | [`prompt_only/`](prompt_only/) | The prompt-only template: one `ADAPTER.md` the built-in Codex Evolver revises after each task, with the method-neutral prompt. `run.yaml`, `run_pro.yaml`, `smoke.yaml`, `smoke_luna.yaml`, `launch.sh` |
+| [`rax/`](rax/) | The RAX method on RAX's own LIBERO-PRO backend, not on the engine below: a Claude Code exploration session per task with RAX's robot tools, scored by RAX's formal batch on LIBERO's fixed initial states or LIBERO-Pro's swap states; RAX's skill library as the adapter. `run.yaml` (train, 40 tasks), `eval_val.yaml`, `eval_official.yaml`, `smoke.yaml`, its own `launch.sh`; its README gives RAX's setup and the splits |
 
-The `*_luna.yaml` configs run GPT-5.6-Luna on the machine's ChatGPT login; the others GLM 5.3 Flash on Fireworks.
+The `*_luna.yaml` configs run GPT-5.6-Luna on the machine's ChatGPT login; the others GLM 5.3 Flash on Fireworks
+(`rax/` runs Claude Code on the machine's Claude login).
 
 ## The engine and the protocol
 
@@ -44,6 +46,11 @@ pinned commit ([NVlabs/ASPIRE#31](https://github.com/NVlabs/ASPIRE/pull/31) fixe
 pinned, the judge can score the held-out seeds 1-50 on them. ASPIRE notes that seeded scenes are not guaranteed
 distinct for every task: where a task's placement leaves little room, a held-out seed can give a development seed's
 layout.
+
+`rax/` is the exception: it runs on RAX's own backend (LIBERO's official environment in RAX's harness), explores
+seeded resets (`env.seed(1000 + i)`) and is scored on LIBERO's fixed initial states (official, or LIBERO-Pro's
+swap states), so its numbers are comparable with results on LIBERO's fixed states and not with this engine's
+seeded scenes. Its README states its splits.
 
 A method's number is measured the same way whatever its prompt: the workspace, `bin/sim`, the seeds, the scored
 program (`fix_code.py`) and the judge are the engine's, and nothing of a method is in them. ASPIRE's configs give the
@@ -87,3 +94,4 @@ ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_pro.yaml ./launch.sh      # LIBERO-Pro
 is a folder of configs beside these: `utils/agent/task.py` as its prompt and the engine's workspace, or its own (and a
 `tasks.sh` if it adds rows of its own, as ASPIRE's verifiers). Run one method folder at a time on a checkout and an
 `ASPIRE_OUT`: they share the task rows, the staged docs and the service's ledger, which each launch writes.
+`rax/` has its own launcher and variables (`RAX_ROOT`, `RAX_SIM_GPU`, ...), which its README describes.
