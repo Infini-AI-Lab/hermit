@@ -111,7 +111,12 @@ def test_the_bundler_refuses_what_the_harness_or_the_bundle_would(tmp_path):
         "def normalize(text):\n    return text\n": "which solver/common.py defines too",   # another module's name
         "def f(\n": "does not parse",
         "if True:\n    def mentions(i, w):\n        return False\n": "defines `mentions`",   # nested at top level
-        "for normalize in ('x',):\n    pass\n": "loops over `normalize`, which solver/common.py defines",
+        "for normalize in ('x',):\n    pass\n": "rebinds `normalize` (a loop's variable",
+        "try:\n    pass\nexcept ValueError as normalize:\n    pass\n": "rebinds `normalize` (a loop's variable",
+        "match 1:\n    case 1:\n        normalize = 2\n": "defines `normalize`, which solver/common.py",   # a case body
+        "match 1:\n    case normalize:\n        pass\n": "defines `normalize`, which solver/common.py",   # a capture
+        "if (normalize := 2):\n    pass\n": "defines `normalize`, which solver/common.py",               # `:=`
+        "x = [(normalize := v) for v in (1,)]\n": "defines `normalize`, which solver/common.py",   # a comprehension's
     }
     for source, expected in cases.items():
         adapter = seed(tmp_path, "case")
@@ -120,11 +125,17 @@ def test_the_bundler_refuses_what_the_harness_or_the_bundle_would(tmp_path):
         assert expected in found, (source, found)
         shutil.rmtree(adapter)
     adapter = seed(tmp_path, "shared")                     # what changes or rebinds a name defines nothing
+    shared = "try:\n    pass\nexcept ValueError as err:\n    pass\n"             # and handlers' names
     (adapter / "solver" / "tasks" / "registry.py").write_text("REGISTRY = {}\nCOUNT = 0\nfor name in ('a',):\n"
-                                                             "    pass\n")
+                                                             "    pass\n" + shared + "\n\ndef first(x):\n"
+                                                             "    return (y := x)\n")
     (adapter / "solver" / "tasks" / "zz_drawer.py").write_text("def drawer(task):\n    return {}\n\n\n"
                                                               "REGISTRY['drawer'] = drawer\nCOUNT += 1\n"
-                                                              "for name in ('b',):\n    pass\n")
+                                                              "for name in ('b',):\n    pass\n" + shared +
+                                                              "\n\ndef second(x):\n    return (y := x)\n")
+    deep = "TOTAL = " + " + ".join(["1"] * 3000) + "\n"     # nested 3,000 deep: the harness compiles it
+    (adapter / "solver" / "tasks" / "zz_total.py").write_text(deep)
+    compile(deep, "zz_total.py", "exec")
     assert problems(adapter) == [], problems(adapter)
     shutil.rmtree(adapter)
     adapter = seed(tmp_path, "entry")

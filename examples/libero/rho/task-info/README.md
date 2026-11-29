@@ -4,7 +4,8 @@ Each training and validation task is one instance: one task on one seed (`<suite
 own. It scores 1.0 when the task's own success check passes at the end of the episode, else 0.0. The policy is the
 adapter's `solver/` repository, bundled into one program and run once per episode with no model in the loop.
 
-A step's records (`learning_material/current/tasks/<id>.json`, one per instance of the step's minibatch) carry:
+A step's records (the learning material's `current/tasks/<id>.json`, at `/w/material/current/tasks/` in the
+evolver sandbox; one per instance of the step's minibatch) carry:
 
 - `judge.score`, the instance's success (1.0 or 0.0), and `judge.feedback`, the judge's summary;
 - `judge.extra.side_info`, the run's evidence: the feedback, whether the task was completed, and for the seed its

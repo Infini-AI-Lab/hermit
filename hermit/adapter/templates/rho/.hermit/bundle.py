@@ -97,7 +97,7 @@ def rule_problem(tree: ast.AST) -> str | None:
 
 def _module_scope(body: list[ast.stmt]):
     """The statements that run at a module's top level: its body and the bodies of its top-level `if`, `for`,
-    `while` and `try` blocks, never a function's."""
+    `while`, `try` and `match` blocks, never a function's."""
     for node in body:
         yield node
         if isinstance(node, (ast.If, ast.For, ast.While, ast.Try, ast.TryStar)):
@@ -105,6 +105,25 @@ def _module_scope(body: list[ast.stmt]):
                 yield from _module_scope(block)
             for handler in getattr(node, "handlers", []):
                 yield from _module_scope(handler.body)
+        elif isinstance(node, ast.Match):
+            for case in node.cases:
+                yield from _module_scope(case.body)
+
+
+def _evaluated_here(node: ast.AST):
+    """Every node under `node` that runs in its scope, in no particular order: all but a function's or a lambda's
+    body (a definition's decorators and defaults run where it is defined, and a comprehension's `:=` binds there
+    too). A loop, as `ast.walk`, so that no nesting is too deep for it."""
+    todo = [node]
+    while todo:
+        for child in ast.iter_child_nodes(todo.pop()):
+            if isinstance(child, (ast.FunctionDef, ast.Lambda)):
+                parts = [*getattr(child, "decorator_list", []), *child.args.defaults,
+                         *(d for d in child.args.kw_defaults if d is not None)]
+            else:
+                parts = [child]
+            yield from parts
+            todo += parts
 
 
 def _stored(target: ast.expr):
@@ -121,8 +140,9 @@ def _stored(target: ast.expr):
 
 def top_level(tree: ast.Module, rebound: bool = False) -> list[tuple[str, int]]:
     """The names a module defines at its top level (the program's globals), with their lines: its functions, the
-    names it assigns (`=`, or an annotation with a value) and its imports. With `rebound`, also the names it only
-    rebinds there: an augmented assignment's (`COUNT += 1`) and a loop's variables."""
+    names it assigns (`=`, an annotation with a value, `:=`, a `match` pattern's captures) and its imports. With
+    `rebound`, also the names it only rebinds there: an augmented assignment's (`COUNT += 1`) and a loop's
+    variables."""
     out = []
     for node in _module_scope(tree.body):
         if isinstance(node, ast.FunctionDef):
@@ -135,13 +155,23 @@ def top_level(tree: ast.Module, rebound: bool = False) -> list[tuple[str, int]]:
             out += [(name, node.lineno) for name in _stored(node.target)]
         elif isinstance(node, ast.Import):
             out += [(a.name, node.lineno) for a in node.names]
+    for node in _evaluated_here(tree):
+        if isinstance(node, ast.NamedExpr):
+            out += [(name, node.lineno) for name in _stored(node.target)]
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            out.append((node.name, node.lineno))
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            out.append((node.rest, node.lineno))
     return out
 
 
-def loop_names(tree: ast.Module) -> list[tuple[str, int]]:
-    """The names a module's top-level loops bind (their variables), with their lines: globals of the program too."""
-    return [(name, node.lineno) for node in _module_scope(tree.body) if isinstance(node, ast.For)
-            for name in _stored(node.target)]
+def rebound_names(tree: ast.Module) -> list[tuple[str, int]]:
+    """The names a module rebinds at its top level without defining them, with their lines: its loops' variables,
+    and its `except ... as` names (bound for the handler, then deleted)."""
+    out = [(name, node.lineno) for node in _module_scope(tree.body) if isinstance(node, ast.For)
+           for name in _stored(node.target)]
+    return out + [(node.name, node.lineno) for node in _evaluated_here(tree)
+                  if isinstance(node, ast.ExceptHandler) and node.name]
 
 
 def bound(tree: ast.AST) -> set[str]:
@@ -218,11 +248,12 @@ def problems(adapter: Path) -> list[tuple[str, str]]:
                 if (positional < 1 and not a.vararg) or required > 1 or kw_required:
                     out.append((path, f"{ENTRY}: `run` is called with the episode's task context alone, "
                                       "`run(get_task_context())`"))
-    for path, tree in trees:          # loops may share a variable, but not reuse a name another module defines
-        for name, line in loop_names(tree):
+    for path, tree in trees:          # modules may share a loop's variable, but not reuse a name another defines
+        for name, line in rebound_names(tree):
             if defined.get(name, path) != path:
-                out.append((path, f"{path}:{line} loops over `{name}`, which {defined[name]} defines: the modules "
-                                  "share one namespace, so the loop would silently replace it"))
+                out.append((path, f"{path}:{line} rebinds `{name}` (a loop's variable or an `except ... as` name), "
+                                  f"which {defined[name]} defines: the modules share one namespace, so it would "
+                                  "silently replace or delete it"))
     if not out and len(bundle_text(adapter).encode()) > MAX_PROGRAM_BYTES:
         out.append((REPOSITORY, f"the bundled program is larger than {MAX_PROGRAM_BYTES} bytes"))
     return out
