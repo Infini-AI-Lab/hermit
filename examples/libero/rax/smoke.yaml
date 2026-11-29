@@ -29,7 +29,7 @@ agent:
                                      # and RAX never starts a session again (docs/methods/rax.md)
     args: [--mcp-config, .rax-mcp.json, --strict-mcp-config]   # RAX's: only the session's servers (prepare writes them)
     env:                             # RAX's Claude Code session (harness/claude_cli/auto_research.py agent_environment)
-      MCP_TOOL_TIMEOUT: "1728300000"         # a robot call (a rehearsal) may block for days: (CALL_SECONDS + 300) ms
+      MCP_TOOL_TIMEOUT: "1728300000"         # a robot call (a rehearsal) may block for days: CALL_SECONDS + 300 s in ms
       BASH_MAX_TIMEOUT_MS: "1728000000"
       DISABLE_AUTOUPDATER: "1"
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0"

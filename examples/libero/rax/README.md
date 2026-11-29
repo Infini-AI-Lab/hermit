@@ -111,7 +111,9 @@ every session the empty library, its clone and the merge tool. Runs go to `RAX_O
 trainer's records, the sessions' logs (`actor-logs/`: the CLI's stream, the session's notes and code, its library
 bundle), the service's ledger and log (`rax-service/`, `rax-service.log`), and each session's run tree, its
 exploration's frames and traces (`rax-service/run-trees/<random>`, `run_tree` in its facts: the task sandbox shows the
-trees read-only and cannot list them). RAX's own session directories (its state, bundles and formal reports) stay
+trees read-only and cannot list them; the service makes their directory unlistable while it runs and listable again
+when it stops, so after a service that was killed, `chmod u+r "$RAX_OUT/rax-service/run-trees"` before removing a
+run). RAX's own session directories (its state, bundles and formal reports) stay
 under `$RAX_ROOT/runtime/auto-research/`, named in the ledger. One launch at a time on a `RAX_OUT`: its service holds
 a lock in `rax-service/`, and a service started after one that was killed first ends the sessions that one left
 open.

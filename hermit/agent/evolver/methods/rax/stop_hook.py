@@ -8,9 +8,13 @@ RAX's frontend writes once exploration is closed, or the submission), which the 
 directory on the host (POST /explored), never by asking the frontend, which a long call can keep busy. When the
 service gives no answer, exploration counts as open, as RAX's launcher counts a session state it cannot read. The RAX
 task functions' `prepare` installs it as the session's Stop hook (Claude Code's .claude/settings.json in the
-workspace) and writes what it asks with beside the workspace (<run>/rax/hook.json: the service's URL, the workspace,
-the service's name of the session); it keeps its count there too (<run>/rax/relaunches). Standard library only, run by
-the framework's Python in isolated mode (-I: nothing of the workspace is imported) in the session's workspace.
+workspace), with the run's RAX directory as its argument, and writes what it asks with there (<run>/rax/hook.json:
+the service's URL, the workspace, the service's name of the session); it keeps its count there too
+(<run>/rax/relaunches). The directory is named, never found from where the hook runs: Claude Code runs a hook in the
+shell's current directory, which follows the agent's `cd`. Standard library only, run by the framework's Python in
+isolated mode (-I: nothing of the current directory is imported):
+
+    <framework python> -I stop_hook.py <run>/rax
 """
 from __future__ import annotations
 
@@ -42,12 +46,16 @@ def closed(mine: Path, timeout: float = 30.0) -> bool:
     return bool(reply["closed"])
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
     try:
         json.load(sys.stdin)                       # the host's hook input: nothing in it is needed
     except ValueError:
         pass
-    mine = Path.cwd().resolve().parent / "rax"     # a hook runs where the session started: its workspace
+    if len(args) != 1 or not Path(args[0]).is_absolute():
+        print("rax stop hook: give the run's RAX directory (<run>/rax), as prepare installs it", file=sys.stderr)
+        return 0
+    mine = Path(args[0])
     count_file = mine / "relaunches"
     try:
         count = int(count_file.read_text().strip() or 0) if count_file.is_file() else 0
@@ -60,7 +68,12 @@ def main() -> int:
         print(f"rax stop hook: {type(exc).__name__}: {exc}", file=sys.stderr)
     if count >= MAX_RELAUNCHES:
         return 0
-    count_file.write_text(f"{count + 1}\n")
+    try:
+        count_file.write_text(f"{count + 1}\n")
+    except OSError as exc:                         # a relaunch it cannot count could be owed again and again
+        print(f"rax stop hook: the relaunch count cannot be kept ({type(exc).__name__}: {exc}): the turn ends",
+              file=sys.stderr)
+        return 0
     print(json.dumps({"decision": "block", "reason": CONTINUE_PROMPT}))
     return 0
 

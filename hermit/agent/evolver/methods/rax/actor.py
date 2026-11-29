@@ -215,10 +215,12 @@ def servers(rax: Path, work: Path, with_library: bool) -> dict:
     return out
 
 
-def stop_hook() -> dict:
-    """RAX's relaunch policy as the session's Stop hook (stop_hook.py), on the framework's Python in isolated mode."""
+def stop_hook(mine: Path) -> dict:
+    """RAX's relaunch policy as the session's Stop hook (stop_hook.py), on the framework's Python in isolated mode,
+    given the run's RAX directory (`own`) by its path: Claude Code runs a hook in the shell's current directory, which
+    follows the agent's `cd`."""
     return {"type": "command", "timeout": 60,
-            "command": f"{shlex.quote(sys.executable)} -I {shlex.quote(str(HERE / 'stop_hook.py'))}"}
+            "command": " ".join(shlex.quote(str(a)) for a in (sys.executable, "-I", HERE / "stop_hook.py", mine))}
 
 
 def permissions(work: Path, subagents: int) -> dict:
@@ -258,7 +260,7 @@ def wire_claude(work: Path, rax: Path, env: dict, with_library: bool, subagents:
     value.setdefault("env", {}).update(env)
     deny = value.setdefault("permissions", {}).setdefault("deny", [])
     deny += [r for r in permissions(work, subagents)["deny"] if r not in deny]
-    value.setdefault("hooks", {}).setdefault("Stop", []).append({"hooks": [stop_hook()]})
+    value.setdefault("hooks", {}).setdefault("Stop", []).append({"hooks": [stop_hook(own(work))]})
     settings.unlink(missing_ok=True)
     settings.write_text(json.dumps(value, indent=2) + "\n")
 
@@ -381,12 +383,29 @@ def collect(task: dict, work: Path, log: Path, params: dict) -> dict:
                                                                  "exploration_used", "exploration_budget",
                                                                  "gemini_usd", "run_tree")},
              **({"finish_error": reply["finish_error"]} if "finish_error" in reply else {})}
-    record_path = own(work) / "session.json"
-    record = json.loads(record_path.read_text()) if record_path.is_file() else {}
-    if record.get("repository") and record.get("base"):
-        exported = library.export(Path(record["repository"]), record["base"], log)
+    # The session could write all of <run>/rax and its notes: what it left there that cannot be read is recorded, and
+    # the session is judged as any other (the Evolver takes in no export with an error).
+    try:
+        record_path = own(work) / "session.json"
+        record = json.loads(record_path.read_text()) if record_path.is_file() else {}
+    except (OSError, ValueError) as exc:
+        record = {"error": f"the session's record cannot be read: {type(exc).__name__}: {exc}"[:500]}
+    exported = None
+    if record.get("error"):
+        exported = {"base": None, "head": None, "bundle": None, "error": record["error"]}
+    elif record.get("repository") and record.get("base"):
+        try:
+            exported = library.export(Path(record["repository"]), record["base"], log)
+        except Exception as exc:                            # noqa: BLE001 - a repository the agent broke
+            (log / library.BUNDLE).unlink(missing_ok=True)
+            exported = {"base": record["base"], "head": None, "bundle": None,
+                        "error": f"the library cannot be exported: {type(exc).__name__}: {exc}"[:500]}
+    if exported is not None:
         exported["name"] = record.get("name")
         (log / library.RECORD).write_text(json.dumps(exported, indent=1) + "\n")
         facts["library"] = {k: exported.get(k) for k in ("base", "head", "bundle", "error")}
-    facts["notes"] = _keep_notes(work, log)
+    try:
+        facts["notes"] = _keep_notes(work, log)
+    except OSError as exc:
+        facts["notes"] = {"error": f"{type(exc).__name__}: {exc}"[:500]}
     return facts

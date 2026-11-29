@@ -415,15 +415,22 @@ class Service:
             self._end(entry, frontend, abandoned=True)
 
     def stop(self) -> None:
-        """The service's end (launch.sh's trap): every session still open is ended."""
+        """The service's end (launch.sh's trap): every session still open is ended, and the run trees' directory can be
+        listed again (a run is removed with `rm -rf`; a service started on the same state hides it again)."""
         with self.ledger.lock:
             open_ = [(self.ledger.data.get(k), f) for k, f in self.frontends.items()]
             self.frontends.clear()
-        for entry, frontend in open_:
-            if entry is not None:
-                self._end(entry, frontend)
-            else:
-                frontend.stop()
+        try:
+            for entry, frontend in open_:
+                if entry is not None:
+                    self._end(entry, frontend)
+                else:
+                    frontend.stop()
+        finally:
+            try:
+                self.trees.chmod(0o700)
+            except OSError:                                 # removed under it: nothing to show again
+                pass
 
 
 def handler(service: Service):

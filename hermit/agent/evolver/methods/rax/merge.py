@@ -2,15 +2,18 @@
 adapter is changed in place and output/step_result.json says what was taken in.
 
 For each task of the step (learning_material/current, in the step's order): the export record `collect` wrote into the
-run's log (library.json) and its bundle; RAX's merge of the bundle's main into the step's library (library.take_in).
-The step's library is rebuilt from the adapter first (library.build): the commit each session started from, unless
-the adapter changed since (a session that started elsewhere is not taken in)."""
+run's log (library.json) and its bundle; RAX's merge of the bundle's main into the step's library (library.take_in,
+which undoes a merge that leaves no library). A session whose merges cannot be read or taken in is recorded with the
+reason, and the step goes on without it. The step's library is rebuilt from the adapter first (library.build): the
+commit each session started from, unless the adapter changed since (a session that started elsewhere is not taken
+in)."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 from hermit.agent.evolver.methods.rax import library
@@ -52,8 +55,8 @@ def take_in(step: Path, repository: Path, base: str, task_id: str, record: dict)
     name = str(exported.get("name") or task_id)
     try:
         reply = library.take_in(repository, bundle, exported, name, f"the merges of task {task_id}'s session")
-    except (library.rax.LibraryError, ValueError, OSError) as exc:
-        return {"task": task_id, "merged": False, "reason": str(exc)[:500]}
+    except (library.rax.LibraryError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {"task": task_id, "merged": False, "reason": f"{type(exc).__name__}: {exc}"[:500]}
     keep = ("merged", "reason", "problems", "conflicts", "skills", "changed_files", "head", "library_main")
     return {"task": task_id, **{k: reply[k] for k in keep if k in reply}}
 
