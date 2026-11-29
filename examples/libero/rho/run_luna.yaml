@@ -7,7 +7,7 @@ data:
   val: splits/val.txt
   test: splits/test.txt
   step_size: 2                      # HELIX's minibatch: the Evolver names each step's two instances (next_tasks)
-  shuffle: false
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
 task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
 agent:                              # the deployed policy (S4): the repository bundled into one program, no model
   name: hermit.agent.evolver.methods.rho.policy:run

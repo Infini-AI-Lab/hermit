@@ -107,21 +107,41 @@ def _module_scope(body: list[ast.stmt]):
                 yield from _module_scope(handler.body)
 
 
-def top_level(tree: ast.Module) -> list[tuple[str, int]]:
-    """The names a module defines at its top level (the program's globals), with their lines."""
+def _stored(target: ast.expr):
+    """The names an assignment target binds: a name, or those of a tuple or list it unpacks. The object of a
+    subscript or an attribute (`REGISTRY[key] = ...`) is changed, not bound."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _stored(item)
+    elif isinstance(target, ast.Starred):
+        yield from _stored(target.value)
+
+
+def top_level(tree: ast.Module, rebound: bool = False) -> list[tuple[str, int]]:
+    """The names a module defines at its top level (the program's globals), with their lines: its functions, the
+    names it assigns (`=`, or an annotation with a value) and its imports. With `rebound`, also the names it only
+    rebinds there: an augmented assignment's (`COUNT += 1`) and a loop's variables."""
     out = []
     for node in _module_scope(tree.body):
         if isinstance(node, ast.FunctionDef):
             out.append((node.name, node.lineno))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                for name in ast.walk(target):
-                    if isinstance(name, ast.Name):
-                        out.append((name.id, node.lineno))
+        elif isinstance(node, ast.Assign):
+            out += [(name, node.lineno) for target in node.targets for name in _stored(target)]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            out += [(name, node.lineno) for name in _stored(node.target)]
+        elif rebound and isinstance(node, (ast.AugAssign, ast.For)):
+            out += [(name, node.lineno) for name in _stored(node.target)]
         elif isinstance(node, ast.Import):
             out += [(a.name, node.lineno) for a in node.names]
     return out
+
+
+def loop_names(tree: ast.Module) -> list[tuple[str, int]]:
+    """The names a module's top-level loops bind (their variables), with their lines: globals of the program too."""
+    return [(name, node.lineno) for node in _module_scope(tree.body) if isinstance(node, ast.For)
+            for name in _stored(node.target)]
 
 
 def bound(tree: ast.AST) -> set[str]:
@@ -198,6 +218,11 @@ def problems(adapter: Path) -> list[tuple[str, str]]:
                 if (positional < 1 and not a.vararg) or required > 1 or kw_required:
                     out.append((path, f"{ENTRY}: `run` is called with the episode's task context alone, "
                                       "`run(get_task_context())`"))
+    for path, tree in trees:          # loops may share a variable, but not reuse a name another module defines
+        for name, line in loop_names(tree):
+            if defined.get(name, path) != path:
+                out.append((path, f"{path}:{line} loops over `{name}`, which {defined[name]} defines: the modules "
+                                  "share one namespace, so the loop would silently replace it"))
     if not out and len(bundle_text(adapter).encode()) > MAX_PROGRAM_BYTES:
         out.append((REPOSITORY, f"the bundled program is larger than {MAX_PROGRAM_BYTES} bytes"))
     return out
@@ -216,7 +241,7 @@ def warnings(adapter: Path) -> list[tuple[str, str]]:
             out.append((path, f"{path} uses {', '.join(used)}, which the harness does not give a program (its "
                               f"builtins: {', '.join(sorted(SAFE_BUILTINS))}): the program stops with a NameError "
                               "wherever one is evaluated"))
-        for name, line in top_level(tree):
+        for name, line in top_level(tree, rebound=True):
             if name == "result":
                 out.append((path, f"{path}:{line} assigns `result` at the top level: the bundle's entry line "
                                   "replaces it with what run(task) returns"))
