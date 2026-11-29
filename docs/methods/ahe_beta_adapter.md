@@ -121,12 +121,20 @@ records (its session, the persona, its private checks, AHE-Beta's full outcome) 
 
 ## Result
 
-No experiment of the paper's has run yet. The runs so far check the route end to end on real models: the channel's
-smoke, AHE-Beta's simulator on one seed, and four U8 seeds over two rounds with one Codex Evolver step, whose ratings
-(4, 3, 3, 3, then 2, 3, 3, 4) four sessions a round cannot tell apart; and AHE-Beta's own pipeline once on four U4
-seeds with the paper's team models (GLM-5.3, its developers Claude Code), which delivered four requirements, bound them
-and ran the next round's sessions on them (ratings 4, 1, 2, 1, then 1, 2, 1, 2): no matched evaluation of either
-([validation](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/ahe_beta_adapter#validation)).
+The first evaluation is on OfficeQA with GPT-5.6-Luna in every role, AHE-Beta's schedule on the 50 training questions
+(five rounds that learn, a sixth observed) and one pass over the 172 test questions without a user
+([record](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/ahe_beta_adapter#first-evaluation)):
+
+| Evaluation | No adapter | Starting adapter | Final adapter | Final − starting (paired) |
+|---|---|---|---|---|
+| `examples/officeqa`, exact match (2026-11-27) | 0.308 | 0.366 | 0.471 | +10.5 points, SE 3.4 |
+| `examples/officeqa_harbor`, the OfficeQA paper's scorer at 0.0% (2026-11-28) | 0.576 | 0.622 | 0.605 | −1.7 points, SE 3.0 |
+
+The first run's gain is the answer's form (22 of its 27 gained questions already held the reference's value), and its
+users' ratings did not move, because AHE-Beta's terminal review at `43b165f` reads an 80-character preview of each
+reply. The second run fixed that in a local copy of AHE-Beta: the rating then follows a correct answer, but neither
+it (3.50 in round 1, 3.46 in round 6) nor the test score rose. No experiment of the paper's has run: its tasks are
+coding, optimization, analysis and tool use, and its held-out suite is not packaged.
 
 ## What it is not
 

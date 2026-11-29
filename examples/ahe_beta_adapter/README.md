@@ -317,6 +317,46 @@ reaches the acting agent anyway fails for good (`user_failed`, final).
 | Runtime | E2B sandboxes, AHE-Beta's controller | each task's Harbor environment (local Docker by default), Hermit's Trainer | |
 | Not ported | the held-out evaluation suite, its evaluation persona, the human A/B study | | |
 
+## First evaluation
+
+OfficeQA, 2026-11-27 and 2026-11-28, every model GPT-5.6-Luna on a ChatGPT login (the actor and the Codex Evolver
+at medium effort, the user at low), AHE-Beta's schedule: the 50 training questions as one cohort, five rounds that
+learn and a sixth observed, the 15 personas of `u32-mixed-e2b.json`, concurrency 8. The training signal is the users'
+ratings alone: no expected answer or scorer is in a session. The starting adapter is this example's template (one
+line of `ADAPTER.md`), a deviation from the row's SkillOpt initial skill, since an adapter of another template does
+not carry the user channel. Each test is one pass over the 172 test questions with no simulated user (standard error
+about 3.7 points). Neither is the paper's experiment (its tasks are coding, optimization, analysis and tool use; it
+has no question answering).
+
+| Run | No adapter | Starting adapter | Final adapter | Final − starting (paired) |
+|---|---|---|---|---|
+| `examples/officeqa`, the GPT-5.6-Luna column's evaluation (`skillopt/run_codex_luna.yaml`'s agent, image `officeqa-codex:0.164.0`, exact match); this branch at `11e2cdb`, AHE-Beta `43b165f`; training sessions in Harbor environments with Codex 0.170.0, every session with a simulated user | 0.308 (the column's cell) | 0.366 (63) | 0.471 (81) | +10.5 points, SE 3.4; 27 gained, 9 lost |
+| `examples/officeqa_harbor` (`baseline/codex.yaml`'s agent and verifier, Codex 0.164.0 of `officeqa-corpus-codex:0.164.0`, the OfficeQA paper's scorer at 0.0%, `harbor-datasets` `37db108`); `main` at `899597b` with this branch merged; training and test in the same Harbor environments; 40 questions with a simulated user and 10 direct (the 25:7 of the paper's 32 tasks); AHE-Beta `43b165f` with the two fixes below | 0.576 (99) | 0.622 (107) | 0.605 (104) | −1.7 points, SE 3.0; 12 gained, 15 lost |
+
+- **First run: the gain is the answer's form.** 22 of the 27 gained questions already held the reference's value
+  under the starting adapter; answers holding the value at all went from 123 to 115. The users' mean rating did not
+  move over the rounds (2.98, 2.88, 2.94, 2.84, 2.96, 3.00) and was not related to a correct answer (2.76 for exact
+  answers, 3.00 for the others). Its cause is in AHE-Beta at `43b165f`: the terminal review (the rating and the
+  issue) reads the session's history, in which a reply is its first line cut to 80 characters
+  (`user/sim/loop.py`), so a persona that accepted a complete answer rates "final answer not delivered". One
+  question whose text holds CRLF failed in every round (`integrations/hermit/session.py` compares the host's
+  instruction with the scenario's after `rstrip("\n")` only). Training: 2 h 34 min, 127.4 M rollout and 4.4 M
+  learner tokens.
+- **Second run: both fixed in a local copy of AHE-Beta** (the review reads each reply whole; line endings compared
+  as text mode reads them; neither is in `43b165f`). The rating then follows the answer: of the
+  sessions with a user, 68% of those rated 4 are right at the scorer's 1% threshold, 53% of 3, 26% of 2, 25% of 1.
+  It did not rise with training: 3.50, 3.50, 3.38, 3.56, 3.50, 3.46 over the six rounds (round 6 − round 1: −0.04,
+  SE 0.13), and the training questions scored right offline stayed at 32 of 50 for five rounds. A direct session's
+  review has no reference to check: 59 of 60 rated 4. On the test, at the scorer's 1% threshold: 0.686, 0.733,
+  0.680; on the 93 OfficeQA Pro questions: 0.409, 0.452, 0.452. The no-adapter cell reproduces the example's
+  baseline (0.581). All 300 sessions were rated and no test question errored. Training: 2 h 17 min, 194.6 M rollout
+  and 3.3 M learner tokens; the final `ADAPTER.md` is 12,163 characters.
+- **Reading.** The integration runs a whole AHE-Beta schedule on a Harbor benchmark with no failure. On OfficeQA it
+  shows no effect beyond the answer's form: where the scorer tolerates the form, the final adapter is within one
+  pass's noise of the starting one (starting − no adapter: +4.7 points, SE 3.4, between two near-identical settings).
+- **Not packaged.** The cohort builder for OfficeQA (question, persona and interaction per session, in the format
+  `prepare.py` reads) and the per-session records stay outside the repository.
+
 ## Validation
 
 Run on 2026-11-24 to 2026-11-26 with Hermit at this branch, Harbor 0.25.0 (local Docker), Codex 0.170.0 (the static
@@ -332,4 +372,5 @@ they are not the paper's experiment and measure no effect.
 | A mini cohort of four u8 seeds (`010-pivot-product-revenue`, `superset-goal-discovery`, `pylint-dev__astroid-2240`, `sqlfluff-subagent-review`, their u8 personas) and two rounds, a 2,400 s task budget: `hermit train` (round 1, the template's seed adapter, then one Codex Evolver step), `hermit eval --adapter final` (round 2) | rollouts with AHE-Beta's users, the learner reading only the users' verdicts and transcripts (no persona: checked in the material; the cohort had no session without interaction, whose verdict `utils/ahe_user.py` maps apart, unit-tested), an adapter change, the change's rollouts | round 1 ratings 4, 3, 3, 3 (mean 3.25); round 2 ratings 2, 3, 3, 4 (mean 3.0): no difference that four sessions could show. The learner's change: `ADAPTER.md` asks for an initial action, evidence-backed progress updates, prompt answers to status requests and identifiable reviewer findings, from the users' complaints (waits without visible progress, having to prompt for progress, merged reviewer results); it names no task. 2.45 M actor tokens in round 1, 3.04 M in round 2, 0.39 M for the learner |
 
 Not run: the paper's cohorts (U8, U16, U32 over six rounds), its held-out evaluation on Harbor-index, more than one
-round of AHE-Beta's own delivery Evolver, and any task with a companion container.
+round of AHE-Beta's own delivery Evolver, and any task with a companion container. The first evaluation above is on
+OfficeQA, not on the paper's tasks.
