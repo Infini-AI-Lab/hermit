@@ -105,7 +105,7 @@ PROGRAM_RUNS = 6 * 4
 # Contact-GraspNet's 8115, PyRoki's 8116, Molmo's 8122) when RATs' loop starts, and rejects a policy that names a
 # primitive of one that does not answer unless the API registers it, a rejection that uses up an attempt
 # (policy_quality_checker.py, lifelong_loop.py). RATs' evaluation runs SAM3, Contact-GraspNet and PyRoki whatever the
-# env config names (docs/evaluation.md), and RATs' LIBERO setup no Molmo (docs/setup.md): a row reaches the probed
+# env config names (docs/evaluation.md), and no LIBERO config of RATs' starts Molmo: a row reaches the probed
 # servers but these, and needs them to answer as it needs its config's (an exec row of the GraspGen config, which
 # names no 8115, then has the trained library's sample_grasp_pose checked as RATs' evaluation has it, not rejected
 # for a server that is not there).

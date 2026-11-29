@@ -1028,7 +1028,7 @@ def test_the_actor_renders_with_mesa_on_the_cpu_only_when_told(tmp_path):
 def test_the_sandbox_reaches_only_the_services_the_rows_rats_config_names(tmp_path):
     """The vision services' ports a row's sandbox reaches: those its RATs env config starts (api_servers), so a play
     row never reaches GraspGen's and no row Molmo's, and those of the servers RATs' policy quality checker probes,
-    but Molmo's (RATs' LIBERO setup runs none); agent.params.service_ports names others."""
+    but Molmo's (no LIBERO config of RATs' starts it); agent.params.service_ports names others."""
     root = fake_rats(tmp_path / "RATs")
     actor = A.RatsActor({}, tmp_path)
     assert actor._services(A.PLAY_CONFIG, root) == sorted([SAM3, GRASPNET, PYROKI])
