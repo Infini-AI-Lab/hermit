@@ -79,7 +79,11 @@ uv sync --frozen --active --extra libero --extra contactgraspnet
   MolmoSpaces runtime and says the LIBERO-PRO workflows do not require it; the LIBERO API then falls back to SAM3's
   text prompt (its log shows the failed requests).
 - **Rendering**: an NVIDIA GPU with EGL. The actor shows RATs one GPU (`RATS_GPUS`, the N of `/dev/nvidia<N>`), at
-  most `per_gpu` rows on each.
+  most `per_gpu` rows on each. On a host whose GPUs run other processes' CUDA work (on H200s that work silently
+  invalidates a live EGL context's reads, and RATs stops on `get_real_depth_map`'s depth assertion),
+  `RATS_RENDER=cpu` renders with Mesa's llvmpipe through EGL instead (`agent.params.render: cpu`; Mesa's EGL,
+  `/usr/share/glvnd/egl_vendor.d/50_mesa.json`): no GPU, the same physics, slower frames, images that differ by
+  renderer noise.
 
 ## Run
 
@@ -94,6 +98,7 @@ RATS_GPUS=1,3 ./launch.sh train                            # 50 play iterations
 RATS_GPUS=1,3 ./launch.sh val --adapter rats-libero/ckpt-step-20   # a snapshot on the validation split
 RATS_GPUS=1,3 ./launch.sh test --adapter final             # Table 1 on the final library
 RATS_GPUS=1,3 ./launch.sh test --adapter none              # the no-library baseline (the paper's No Play)
+RATS_RENDER=cpu ./launch.sh test --adapter final           # rendered with Mesa on the CPU: no GPU
 ./serve.sh stop
 ```
 
