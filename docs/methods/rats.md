@@ -304,6 +304,23 @@ which only Gemini 3.1 Pro has; RATs gives the request up after its 200 s all the
 | Isolation | none: RATs runs in its checkout with the network | the actor's sandbox: read-only checkout, no network but the endpoint and the row's services, one GPU, no key, the authors' libraries and key files hidden, the test suites and LIBERO-PRO's perturbation specs hidden in play | the framework's rules for a run's code |
 | Not ported | MolmoSpaces, the real robot, the plug-in mode | — | scope |
 
+## Result
+
+The first evaluation is on LIBERO with GLM 5.3 Flash in every RATs role, reduced in size: 10 play iterations, then
+one trial of tasks 0-4 of each of Table 1's six suites (30 trials) for the final library and for the no-library
+condition ([record](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/rats#first-evaluation)):
+
+| Evaluation | `none` | `final` | Final − none (paired) |
+|---|---|---|---|
+| LIBERO-PRO, Table 1's suites, tasks 0-4, init state 0, LIBERO's own check (2026-11-29 and 30) | 0.167 | 0.133 | −3.3 points, SE 7.6 |
+
+The final library does not act at test: nine of its ten skills call a primitive of play's full API that the test's
+reduced API lacks, so they raise a `NameError` or return a failure (RATs' own pairing of its play and LIBERO-PRO
+configs, see Evaluation), and RATs' quality checker rejected more programs (34 against 14), most of them calling the
+library's verifying skills. Molmo, which no LIBERO config of RATs' starts, shaped the library: RATs' diagnoser read its
+failed requests as a perception outage in 22 of 28 play diagnoses, and two of the skills guard against that outage. No
+experiment of the paper's size has run (50 play iterations, 600 trials, its model).
+
 ## What it is not
 
 The final library is what RATs' play produced; nothing selects it on held-out data. Validation and test scores are

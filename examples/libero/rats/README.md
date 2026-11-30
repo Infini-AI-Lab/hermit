@@ -159,3 +159,54 @@ of `rows.py`, written once and shared by the runs started with it), the Trainer'
 directories (`rats/`: videos, generated BDDL, attempt artifacts). Each row calls the model many times (RATs' roles:
 proposer, environment creator, planner, policy writer, verifiers, diagnoser, feedback generator, curators); its
 tokens and cost are in its record.
+
+## First evaluation
+
+2026-11-29 and 30, the [reproduction guide](../../../docs/developer/reproducing-a-method.md)'s first-evaluation row:
+GLM 5.3 Flash (`fireworks/accounts/fireworks/models/glm-5p3-flash`) in every RATs role at effort medium (RATs' own is
+low), reduced in size with `RATS_ROWS_ARGS="--play 10 --tasks 0-4 --test-states 0-0"`: 10 play iterations
+(`train.yaml`, concurrency 1), then one trial of tasks 0-4 of each of Table 1's six suites in init state 0 (30
+trials, `test.yaml`, concurrency 4) for the final library and for `--adapter none`. RATs at `1fd2ef5` (with its
+LIBERO and LIBERO-PRO), rendering on the CPU (`RATS_RENDER=cpu`), no Molmo. Play and `none` ran at this branch's
+"scale RATs' execution timeout" (`ddad5a1`), `final` at "correct the docs on Molmo" (`a43afa7`), which the rebase onto
+`main`'s `84afde7` made `50f84c2` and `45dcc6e` with no change to this example; both evaluations ran on the same rows
+(diffed). The four services ran as `serve.sh` started them at "score test trials on LIBERO's own check" (`ab4c26d`),
+before the SAM3 guard and the GraspGen guard's extension, neither of which changes what RATs' own requests get.
+
+| Condition | Success | Errors | Spending | Time |
+|---|---|---|---|---|
+| `none`: the reduced API's primitives, no learned skill (the paper's No Play) | 0.167 (5 of 30), SE 0.068 | 0 | $3.59, 17.4 M tokens | 10.3 h |
+| `final`: the library after 10 play iterations | 0.133 (4 of 30), SE 0.062 | 0 | $3.33, 16.6 M tokens | 7.5 h |
+
+Paired per trial, final − none: −3.3 points, SE 7.6; final better on 2 trials, none on 3, 25 tied (exact sign test
+p = 1.0). By suite (none, final): `goal_swap` 1, 1; `goal_task` 0, 1; `object_swap` 0, 1; `object_task` 3, 1;
+`spatial_swap` 0, 0; `spatial_task` 1, 0. Training: $1.23, 6.0 M tokens, 15.1 h. These are not the paper's numbers
+(another model, 10 of 50 play iterations, 30 of 600 trials), and at 30 trials a difference under about 15 points (two
+standard errors) is not told from noise.
+
+- **The final library does not act at test.** Nine of its ten skills call, directly or through
+  `localize_with_health_gate`, a primitive of play's full API that the test's reduced API lacks (`get_object_pose`,
+  `sample_grasp_pose`, `get_object_3d_points_and_masks_from_language`): RATs' own pairing of its play and LIBERO-PRO
+  configs ([the method page](../../../docs/methods/rats.md#evaluation)). RATs' planner chose learned skills in 25 of
+  the 30 final rows. In 16, a program raised a `NameError` on `get_object_pose` (in
+  `place_held_object_and_verify_seated` or `grasp_bar_handle_and_pull`); `grasp_lift_and_verify` and
+  `localize_with_health_gate` catch the error and return a failure without moving the arm. One of the four successes
+  calls a learned skill (`grasp_lift_and_verify`), and its program grasped through its own fallback, the reduced API's
+  `plan_grasp`.
+- **More programs were rejected.** RATs' quality checker rejected 34 programs in the final rows, and every attempt of
+  3 rows: 29 for a release gated on a post-grasp check, 25 of which call the library's `verify_object_on_surface`
+  (23 also `grasp_lift_and_verify`). In the `none` rows it rejected 14 (3 for that gate), and no row lost every attempt.
+- **Play.** 1 of 10 iterations succeeded (iteration 9, the milk carton on the plate). The checker rejected all six
+  attempts of iterations 1, 5 and 10 (a release gated on a VLM check, `while True`). The library holds ten
+  experimental skills: nine written by RATs' skill proposer from failures, and `verify_object_on_surface`, extracted
+  from iteration 9's success.
+- **Molmo's absence shaped the library.** Without Molmo, each localization of the LIBERO API prints Molmo's failed
+  requests before SAM3's text prompt, and RATs' diagnoser read them as a perception outage in 22 of 28 play diagnoses
+  (11 of 129 in the final rows, 18 of 150 in `none`'s). The skill proposer wrote `localize_with_health_gate` for that
+  outage, and `perception_guarded`, which probes Molmo's port before the call it wraps and returns `None` when the port
+  is closed: without Molmo, every call it wraps fails. SAM3, Contact-GraspNet and PyRoki answered every request;
+  GraspGen failed 12 (10 in `none`'s rows, 2 in final's), in its own outlier removal and inference on point clouds of
+  too few points, and kept serving.
+- **No row was cut.** No program reached RATs' execution timeout (1,980 s on the CPU; the longest self-check or
+  execution took 1,407 s), and no row reached the actor's guard (12 h per play row and 4 h per test trial at
+  `ddad5a1`, 14 h at `a43afa7`; the longest play row took 3.4 h, the longest test row 3.1 h).
