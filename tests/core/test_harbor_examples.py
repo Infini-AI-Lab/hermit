@@ -30,7 +30,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 IN_SAMPLE = ["terminal_bench_2_0", "terminal_bench_science"]
 SKILLOPT_SPLIT = ["algotune", "labbench"]
 METHODS = {"terminal_bench_2_0": "ahe_adapter", "terminal_bench_science": "ahe_adapter", "algotune": "skillopt",
-           "labbench": "skillopt", "swebench_verified": None, "officeqa_harbor": None}
+           "labbench": "skillopt", "swebench_verified": None, "swebench_pro_v2": None, "officeqa_harbor": None}
 PROFILES = {"codex": {"cli": "codex", "model": "gpt-5.6-luna", "login": "chatgpt"},
             "claude": {"cli": "claude", "model": "claude-haiku-5-5", "login": "claude"}}
 LEARNS_ON = {"ahe_adapter": ("../utils/rows/train.txt", None),            # (data.train, data.val) of a method's run

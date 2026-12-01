@@ -1,0 +1,34 @@
+# SWE-bench Pro V2, the baseline: Claude Code with no adapter on all 642 tasks, once each, each task's own 3,000 s,
+# no web search. Claude Code runs Claude Haiku 5.5 at medium effort on a Claude subscription (`claude setup-token`, the
+# token exported as CLAUDE_CODE_OAUTH_TOKEN; no API key) in each task's container. The same config tests an adapter
+# trained elsewhere, frozen (the transfer protocol of ../README.md):
+#
+#   hermit eval --config examples/swebench_pro_v2/baseline/claude.yaml --adapter none
+#   hermit eval --config examples/swebench_pro_v2/baseline/claude.yaml --adapter <an adapter directory>
+#
+# The resolve rate is the pass_at_1 of `python -m hermit.harbor.report` on the eval's folder
+# (runs/claude-baseline/eval/none/ beside this file; eval/<its name>/ for an adapter directory), over the trials that
+# are the agent's result; the summary's mean_score counts an infra trial as 0.
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/smoke.txt     # placeholder, as template and evolver are: hermit eval reads it, trains nothing
+  test: ../utils/splits/test.txt       # the 642 tasks
+agent:
+  base: claude                         # Claude Code in each task's own Harbor environment, installed there by Harbor
+  concurrency: 8
+  model: {name: claude-haiku-5-5, login: claude, effort: medium}  # the subscription's plan, shared
+  claude: {web_search: false}           # the CLI's web search off
+environment:
+  harbor:                            # each task in its own Harbor environment, verified by Harbor's verifier
+    benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares
+    jobs_dir: ~/.cache/hermit/harbor/jobs/swebpro-claude  # the Claude Code configs' environments (each task's trial)
+judge:
+  path: ../utils/judge.py              # Harbor's verifier's reward; a change never collected is no score (utils/judge.py)
+template: prompt-only@1.0              # placeholder (see data.train)
+task_info: ../utils/task-info          # what hermit check asks of a training config
+evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config
+trainer:
+  run_name: claude-baseline
+  output_dir: runs
+eval:
+  repeats: 1
