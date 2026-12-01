@@ -1,0 +1,26 @@
+# DeepSWE in Harbor's environments: the environment.harbor settings every config of this example shares
+# (environment.harbor.benchmark; a config's own settings override these), and the task set (the dataset: block, which
+# `python -m hermit.harbor.dataset prepare` reads). One rollout is one task in its own Harbor environment: Harbor pulls
+# the task's prebuilt image (the repository at the task's base commit in /app, public.ecr.aws/d3j8x8q7/swe-bench-202605),
+# the acting agent works there with no network but its model's and commits its work, and once it stopped its commits
+# are collected as model.patch (patches.py leaves Hermit's deployment of the adapter out) and graded in a container of
+# their own (the task's verifier image: the same image with the hidden tests), with no network: 1 if every test the
+# change must make pass passes and none it must keep passing breaks, else 0. The acting agent, its model and its
+# sign-in are each config's.
+dataset:
+  ref: datacurve/deep-swe-1-1@1         # DeepSWE v1.1 on the Harbor hub: 113 tasks of 91 repositories (Python 34,
+                                       # TypeScript 35, Go 34, JavaScript 5, Rust 5); revision 1, the hub's latest
+  split: in_sample                     # every task is a test task: DeepSWE is held-out evaluation data, nothing
+                                       # trains here
+  smoke:                               # two small tasks, rows <task>#0 (splits/smoke.txt): Python and Go
+    - mashumaro-flattened-dataclass-fields
+    - tengo-callable-instance-isolation
+  patch: patches.py:exclude_deployment  # Hermit's deployment of the adapter not in the graded commits
+  image_sizes: true                    # image_sizes.json: each task image's size, for the disk gate
+tasks_dir: tasks                       # the 113 task directories (prepare's link, outside the checkout)
+agent_timeout_sec: null                # each task's own limit (5,400 s for every task)
+docker_cleanup: rmi_task_image         # a task's image is removed after its rollout: the 113 images are about 111 GB
+                                       # compressed (0.75-2.5 GB each)
+image_sizes: image_sizes.json          # the disk gate keeps room for the images still to be pulled
+disk_gate_gb: 25                       # no environment starts with less than this free on Docker's data root
+disk_gate_wait_s: 21600
