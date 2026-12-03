@@ -46,7 +46,8 @@ a `.hermit/CARD.md`.
 
 ## Harbor benchmarks
 
-Five benchmarks of Harbor's registry and OfficeQA from Harbor's dataset repository, each with a baseline and, for the
+Five benchmarks of Harbor's registry, DeepSWE from the Harbor hub and OfficeQA from Harbor's dataset repository, each
+with a baseline and, for the
 five, the method whose paper's protocol fits it, packaged so
 that any of their runs can be handed to someone with a Docker host. Each task runs in its own Harbor environment
 (`environment.harbor`): Harbor starts the task's container and verifies the agent's work with the task's tests; the
@@ -63,6 +64,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | [`swebench_verified/`](swebench_verified/) | 500 GitHub issues | resolve rate | no adapter, each issue once | nothing trains: Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed (the AHE and RRSI papers' transfer test) |
 | [`algotune/`](algotune/) | 154 speedup tasks | harmonic mean of the speedups | no adapter, the 108 test tasks | [`skillopt`](algotune/skillopt/): SkillOpt's split 2:1:7, 4 epochs, its gate, slow update and meta skill |
 | [`terminal_bench_science/`](terminal_bench_science/) | 70 science workflows, 8 hours each | pass@1 | no adapter, each task twice (#3, #4) | Terminal-Bench 2.0's AHE adapter, frozen; [`ahe_adapter`](terminal_bench_science/ahe_adapter/) in Terminal-Bench 2.0's protocol |
+| [`deepswe/`](deepswe/) | 113 long-horizon engineering tasks of DeepSWE v1.1 (Python, TypeScript, Go, JavaScript, Rust), 90 min each; the agent's commits graded in a verifier container of their own | pass@1 | no adapter, each task once | nothing trains (held-out evaluation data): Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed, as for SWE-bench Verified |
 | [`labbench/`](labbench/) | 181 FigQA figure questions | accuracy | no adapter, the 127 test questions | [`skillopt`](labbench/skillopt/), as for AlgoTune |
 | [`officeqa_harbor/`](officeqa_harbor/) | 246 questions about U.S. Treasury Bulletins, in the OfficeQA paper's evaluation | the OfficeQA scorer at a 0.0% relative error | Codex with no adapter (50 train, 24 validation, 172 test): the 2026-11-25 run scored 58.1% on all 172 test questions and 43.0% on its 93 OfficeQA Pro questions, before the verifier update for interrupted turns | none yet |
 
@@ -83,14 +85,16 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
   environment (or a config mounts one of this machine's and names it as `agent.<cli>.bin`); a method run also needs it
   on this machine, where its learners run. The sign-in reaches the CLI in each task's environment (Codex's sign-in
   file, taken back and removed before the verifier; Claude Code's token by name, then on a descriptor), where the
-  session's commands run and, in these task sets but OfficeQA's, reach the public network: a command that read it could send it out.
+  session's commands run and, in these task sets but OfficeQA's and DeepSWE's (whose agents reach only the model's
+  hosts), reach the public network: a command that read it could send it out.
   Run them on a sign-in you accept that risk for.
 - Room. No task's environment starts while Docker's disk has less than 25 GB free (the benchmark files'
   `disk_gate_gb`); a task's image is built or pulled for it: Terminal-Bench 2.0's prebuilt images from Docker Hub, 120-150 GB in all, each removed
   after its rollouts and so pulled again at every AHE step (sign in with `docker login` for Docker Hub's pull limits, or
   keep them where the disk holds them: [Terminal-Bench 2.0](terminal_bench_2_0/README.md#prepare)); SWE-bench's image of
   the issue, one for each of the 500, which stays in Docker's build cache (their size on disk is not measured here: this
-  machine pulled three of them); AlgoTune's 8 GB, the same layers for every task. An AlgoTune container takes 8 CPUs and
+  machine pulled three of them); DeepSWE's prebuilt image of each task from Amazon ECR, about 111 GB compressed for the
+  113, each removed after its task; AlgoTune's 8 GB, the same layers for every task. An AlgoTune container takes 8 CPUs and
   up to 64 GB, six at a time. No environment starts either while the host's `/tmp` has less than 1 GB free
   (`tmp_gate_gb`). Each gate holds a task up to six hours (`disk_gate_wait_s`), one after the other (so up to twelve),
   then the task's run fails as not the agent's result.
@@ -143,6 +147,9 @@ table. An AHE run also sends back its best iteration's in-sample pass@1, numbers
 | `swebench_verified` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 500 | 50 min |
 | | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 500 | |
 | | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 500 | |
+| `deepswe` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 113 | 90 min |
+| | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 113 | |
+| | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 113 | |
 | `algotune` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 108 | 1 h, and the timing |
 | | the empty skill | `hermit eval --config skillopt/run_<p>.yaml --adapter root`, after SkillOpt's training | 108 | |
 | | SkillOpt | `hermit train --config skillopt/run_<p>.yaml`, then `hermit eval ... --adapter final` | at most 364 (more if resumed mid-step), then 108 | |
@@ -160,7 +167,8 @@ again in a fresh environment when the provider could not serve its session (`env
 n-th after n x `busy_wait_s`, 120 s, not counted in `infra_retries`) or its login's plan refused it (once the plan
 allows, not counted), and a row's tokens are all its runs'. Before a long
 training, its method's `smoke_<p>.yaml` checks the task set, the CLI in the containers and the method's learners
-together. SWE-bench Verified trains nothing and has no smoke config: its baseline config runs its 2 smoke tasks apart
+together. SWE-bench Verified trains nothing and has no smoke config (nor does DeepSWE, the same with `deepswe`): its baseline
+config runs its 2 smoke tasks apart
 from the baseline's run and trials, as the methods' smokes run apart from theirs, with
 
 ```bash
