@@ -1,0 +1,45 @@
+# RATs Exec on LIBERO-PRO with Contact-GraspNet in place of GraspGen: Playful-RATs/RATs
+# env_configs/libero/rats_libero_pro_nonpriv.yaml at 1fd2ef5 with two changes, its API
+# FrankaLiberoGraspGenApiReducedSkillLibrary -> FrankaLiberoApiReducedSkillLibrary (the same reduced skill-library
+# API, registered by RATs with its default grasp backend, Contact-GraspNet: rats/integrations/__init__.py) and its
+# GraspGen server -> Contact-GraspNet's (port 8115), the servers RATs' docs/evaluation.md lists for this evaluation.
+# For a machine without GraspGen (NVlabs/GraspGen, which RATs does not install): agent.params.exec_config.
+# Upstream is licensed under Apache-2.0 (hermit/adapter/templates/rats/.hermit/UPSTREAM_LICENSE).
+env:
+  _target_: rats.envs.tasks.franka.franka_libero_env.FrankaLiberoCodeEnv
+  cfg:
+    _target_: rats.envs.tasks.base.CodeExecEnvConfig
+    low_level:
+      _target_: rats.envs.simulators.libero.FrankaLiberoEnv
+      suite_name: libero_object_swap
+      task_id: 0
+      max_steps: 8000
+      control_freq: 20
+    privileged: false
+    apis:
+      - FrankaLiberoApiReducedSkillLibrary
+    prompt: |
+      You are controlling a Franka Emika robot with API described below.
+      Goal: pick up the alphabet soup and place it in the basket
+      You may write python code comments for reasoning but ONLY write the executable Python code and do not write it in code fences.
+      After this code executes, you will be able to get a new observation of the environment and write new code to complete the task if needed.
+      The functions (APIs) below are already imported to the environment. If you want to use numpy, you need to import it explicitly.
+
+api_servers:
+  - _target_: rats.serving.launch_pyroki_server.main
+    port: 8116
+    host: 127.0.0.1
+    robot: panda_description
+    target_link: panda_hand
+
+  - _target_: rats.serving.launch_contact_graspnet_server.main
+    port: 8115
+    host: 127.0.0.1
+
+  - _target_: rats.serving.launch_sam3_server.main
+    device: cuda
+    port: 8114
+    host: 127.0.0.1
+
+record_video: true
+output_dir: ./outputs/rats_libero_pro_nonpriv

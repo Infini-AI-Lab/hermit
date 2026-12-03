@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# GraspGen's interpreter as RATs' GraspGen launcher calls it (serve.sh passes python=<this file>): GraspGen's venv
+# Python running the server script through graspgen_guard.py, which refuses the requests msgpack_numpy would unpickle.
+set -euo pipefail
+exec "${HERMIT_GRASPGEN_PYTHON:?set HERMIT_GRASPGEN_PYTHON to the GraspGen venv Python (serve.sh does)}" \
+  "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/graspgen_guard.py" "$@"

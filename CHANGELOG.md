@@ -152,6 +152,15 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   cohort into a run whose learner never reads a persona. AHE-Beta's own demand and delivery Evolver (Gitea,
   OpenAgents) is in `delivery/`: its controller and worker run in the run's sandbox; run end to end once (a U4 round
   on the paper's models, its delivery bound for the next round), not evaluated.
+- RATs ([Playful Agentic Robot Learning, arXiv:2606.19419](https://arxiv.org/abs/2606.19419)): the `rats` template
+  (RATs' skill library and its play state, with a check of the library's records and code), the RATs actor
+  (`hermit.agent.evolver.methods.rats.actor:RatsActor`), which runs RATs' own `scripts/run_rats.py` on one row in
+  RATs' Python environment, in a bubblewrap sandbox of its own, its model calls metered on the host, and the `rats`
+  Evolver, which checks and applies the library and state a play iteration hands back. `examples/libero/rats/`:
+  play as training (50 iterations), the original LIBERO as validation (less play's bootstrap task, init states
+  43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
+  all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
+  with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%

@@ -1,0 +1,12 @@
+description: >-
+  RATs (Playful Agentic Robot Learning, arXiv:2606.19419; Playful-RATs/RATs) on the `rats` template. One training step
+  is one play iteration of RATs' own loop, run by the RATs actor (hermit.agent.evolver.methods.rats.actor, class
+  RatsActor) on a copy of the adapter - the task proposer, the environment creator, the execution team and the memory
+  team's updates (skills extracted from a success, reliability tiers, the failure memory and its lessons, the curators
+  every five iterations, the skill proposer) as RATs interleaves them. This Evolver checks the library and play-time
+  state the iteration handed back and makes them the adapter; RATs has no validation step and no snapshot selection,
+  so the final adapter is the library after the last iteration. Evaluation runs RATs Exec with the library frozen
+  (exec rows).
+class: evolver.py:RatsEvolver
+needs: []
+params: {}
