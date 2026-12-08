@@ -986,7 +986,8 @@ def task_environments(config, *, log=None):
         drop.extend(model_keys)
     if params.get("backend") in ("claude", "claude-code") or d["agent"].get("name") in ("claude-code", "claude"):
         drop += [*CLAUDE_BILLING, *CLAUDE_INHERITED, "CLAUDE_FORCE_OAUTH"]
-    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop)
+    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop,
+                                      task_image_skills=freehand)
     # what the agent needs installed before its phase (Agent.installs), which Harbor's setup installs: a built-in
     # agent's (a task's own class is not loaded on this machine; one in Harbor's environment brings what it needs)
     from hermit.agent.acting.agent import builtin

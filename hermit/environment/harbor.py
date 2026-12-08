@@ -159,8 +159,9 @@ class HarborEnvironments:
     """The run's Harbor environments: one for each task, sharing the settings, the disk gate's room for pulls and the
     image cleanup's lock."""
 
-    def __init__(self, settings: dict, *, base: Path, allowed_hosts=(), log=None, drop_env=()):
+    def __init__(self, settings: dict, *, base: Path, allowed_hosts=(), log=None, drop_env=(), task_image_skills=False):
         self.settings, self.base = settings_of(settings, base)
+        self.task_image_skills = task_image_skills
         s = self.settings
         if not s.get("tasks_dir"):
             raise ValueError("environment.harbor.tasks_dir is required (the task directories)")
@@ -324,6 +325,7 @@ class HarborEnvironments:
                  "override_setup_timeout_sec": float(s.get("setup_timeout_sec") or SETUP_TIMEOUT_S),
                  "extra_allowed_hosts": list(self.allowed_hosts) or None}
         return {"op": "start", "task_dir": str(task_dir), "trials_dir": str(trials_dir), "trial_name": name,
+                **({"task_image_skills": True} if self.task_image_skills else {}),
                 "agent": {k: v for k, v in agent.items() if v is not None}, "environment": self.environment_config(),
                 "verifier": {k: v for k, v in (s.get("verifier") or {}).items() if v is not None},
                 "trial": {k: float(s[k]) for k in MULTIPLIERS if s.get(k) is not None},

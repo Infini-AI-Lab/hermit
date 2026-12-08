@@ -12,6 +12,7 @@ from hermit.agent.base.records import price_usage
 from hermit.agent.base.trajectory import FREEHAND_STREAM, events, freehand_steps
 from hermit.agent.model.backends import Binding, problems_of
 from hermit.agent.model.usage import Usage
+from hermit.environment.harbor import EnvironmentUnavailable
 from hermit.redact import redact_text
 
 
@@ -41,6 +42,7 @@ def runtime_files() -> tuple[Path, str]:
 def usage_of(stream: list[dict], model: dict) -> list[Usage]:
     calls = []
     pending = set()
+    rejected = False
     name = model.get("ref") or model["model"]
     for event in stream:
         kind, request = event.get("kind"), event.get("request")
@@ -48,12 +50,15 @@ def usage_of(stream: list[dict], model: dict) -> list[Usage]:
             pending.add(request)
         elif kind == "request_failed" and not event.get("unreported"):
             pending.discard(request)
+            rejected = True
         elif kind == "model_call":
             pending.discard(request)
             inp, out = event["input_tokens"], event["output_tokens"]
             calls.append(Usage(name, inp, event["cached_tokens"], out, calls=1, unreported_calls=int(not (inp or out))))
     if pending:
         calls.append(Usage(name, calls=len(pending), unreported_calls=len(pending)))
+    if rejected and not calls:
+        return [Usage(name, calls=0, cost_usd=0.0)]
     price_usage(calls, model)
     return calls
 
@@ -109,11 +114,25 @@ class Freehand(BaseAgent):
         log = Path(self.settings["log"]) if self.settings.get("log") else (
             Path(tempfile.mkdtemp(prefix="hermit-freehand-log-")) / FREEHAND_STREAM)
         log.parent.mkdir(parents=True, exist_ok=True)
-        raw = redact_text(proc.output)
+        raw = proc.output
+        if proc.timed_out:
+            # Harbor's client deadline can discard buffered stdout. tee has already written complete events to
+            # the task's agent log. Read it as the task user before the verifier starts.
+            try:
+                kept = environment.exec(["python3", "-I", f"{remote}/run.py", "--read-stream",
+                                         f"/logs/agent/{FREEHAND_STREAM}"], timeout=30)
+                if kept.code == 0 and kept.output:
+                    raw = kept.output
+            except EnvironmentUnavailable:
+                pass
+        raw = redact_text(raw)
         if key:
             raw = raw.replace(key, "<MODEL_KEY>")
         log.write_text(raw, encoding="utf-8")
         stream = events(log)
+        if proc.timed_out and not stream:
+            log.unlink()  # Keep Harbor's live log when Hermit has only a timeout diagnostic to publish.
+            log = None
         finish = next((e for e in reversed(stream) if e.get("kind") == "finish"), {})
         status = finish.get("status")
         reply = str(finish.get("summary") or "")

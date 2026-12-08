@@ -2,8 +2,10 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
+import stat
 import sys
 
 
@@ -73,4 +75,10 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--read-stream"]:
+        fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                shutil.copyfileobj(source, sys.stdout.buffer)
+        sys.exit(0)
     sys.exit(main())

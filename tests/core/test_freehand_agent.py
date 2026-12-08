@@ -183,6 +183,43 @@ def test_a_refused_connection_before_delivery_records_zero_model_calls_and_cost(
     assert out.api_speed["model_calls"] == out.tokens == 0 and out.cost_usd == 0.0
 
 
+@pytest.mark.parametrize("retained", ["file", "absent", "link"])
+def test_a_client_timeout_recovers_only_the_regular_live_stream(tmp_path, monkeypatch, retained):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
+    live = tmp_path / FREEHAND_STREAM
+    prefix = [{"kind": "request_started", "request": 1},
+              {"kind": "model_call", "request": 1, "input_tokens": 12, "cached_tokens": 4, "output_tokens": 3},
+              {"kind": "request_started", "request": 2}]
+    data = "".join(json.dumps(event) + "\n" for event in prefix)
+    if retained == "file":
+        live.write_text(data)
+    elif retained == "link":
+        outside = tmp_path / "outside"
+        outside.write_text(data)
+        live.symlink_to(outside)
+
+    class ClientTimeout(TaskEnvironment):
+        def exec(self, command, **kwargs):
+            if command == ["id", "-un"]:
+                return super().exec(command)
+            if kwargs.get("stream"):
+                return ExecResult(-1, "RuntimeError: Command timed out", timed_out=True)
+            assert command == ["python3", "-I", self.target + "/run.py", "--read-stream", f"/logs/agent/{FREEHAND_STREAM}"]
+            run = subprocess.run([sys.executable, "-I", str(self.session / "run.py"), "--read-stream", str(live)],
+                                 capture_output=True, text=True, timeout=5)
+            return ExecResult(run.returncode, run.stdout + run.stderr)
+
+    agent = agent_at("http://127.0.0.1:1/v1", tmp_path)
+    out = agent.run({}, None, ClientTimeout(tmp_path))
+    assert out.extra["timed_out"] and out.cost_usd is None
+    if retained == "file":
+        assert out.api_speed["model_calls"] == 2 and out.tokens == 15
+        assert (out.log / FREEHAND_STREAM).read_text() == data
+    else:
+        assert out.tokens is None and not (out.log / FREEHAND_STREAM).exists()
+
+
 @pytest.mark.parametrize(("limits", "reason"), [({"max_turns": 1}, "stopped_max_turns"),
                                                 ({"max_cost_usd": 0.000001}, "stopped_max_cost")])
 def test_the_configured_budget_stops_the_loop_after_the_context_tool_receives_the_public_task(tmp_path, monkeypatch,
@@ -217,6 +254,7 @@ def test_the_harbor_driver_has_no_model_key_and_a_container_cannot_use_the_hosts
     cfg.data["environment"]["harbor"]["jobs_dir"] = str(tmp_path / "jobs")
     envs = task_environments(cfg)
     assert "FIREWORKS_API_KEY" in envs.drop_env
+    assert envs.start_request(tmp_path, tmp_path, "test")["task_image_skills"]
     cfg.data["agent"]["params"]["model"]["base_url"] = "http://127.0.0.1:8000/v1"
     with pytest.raises(ValueError, match="loopback"):
         task_environments(cfg)

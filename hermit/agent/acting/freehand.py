@@ -75,5 +75,5 @@ class FreehandAgent(Agent):
                 extra.update(infra="model_provider_failed", exception_message=detail)
             else:
                 extra["session_failed"] = detail
-        return RunOutput({"answer": result.reply}, log=log.parent, cost_usd=usage.cost(0.0), tokens=usage.tokens(0),
+        return RunOutput({"answer": result.reply}, log=log.parent, cost_usd=usage.cost(), tokens=usage.tokens(),
                          api_speed={"model_calls": usage.calls()}, wall_s=time.monotonic() - started, extra=extra)

@@ -3,10 +3,10 @@ library only (never hermit), and speaks JSON lines on its stdin and stdout.
 
     <harbor venv>/bin/python -I harbor_driver.py        # hermit.environment.harbor starts it, one per task
 
-Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check (a task's skills or MCP servers, a
-Windows container: refused for this bridge), the environment's start (the prebuilt image pulled or the Dockerfile
-built, its build timeout and multiplier, the healthcheck), the agent's setup (under Harbor's setup timeout, the
-baseline network policy, the agent user), the agent phase (the task's agent network policy, its user, its timeout),
+Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check, the environment's start (the
+prebuilt image pulled or the Dockerfile built, its build timeout and multiplier, the healthcheck), the agent's setup
+(under Harbor's setup timeout, the baseline network policy, the agent user), the agent phase (the task's agent network
+policy, its user, its timeout),
 the verifier (`[verifier] environment_mode` shared or separate, the tests uploaded only now, its timeout), the
 environment's stop, result.json and the scrub of the trial's files.
 The agent in it is HermitBridge, a Harbor agent with no logic of its own (an external agent, as Harbor calls one):
@@ -58,6 +58,7 @@ import traceback
 import uuid
 
 from harbor.agents.base import BaseAgent
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
 from harbor.models.agent.name import AgentName
 from harbor.models.task.verifier_mode import resolve_task_verifier_mode
@@ -386,6 +387,11 @@ class HermitBridge(BaseAgent):
         await DRIVER.phase(instruction, environment)
 
 
+class TaskImageSkillsBridge(HermitBridge):
+    """The agent reads a task image's skills in place with its shell. No agent-level skills are injected."""
+    capabilities = AgentCapabilities(skills=True)
+
+
 class Driver:
     def __init__(self, out):
         self.out = out
@@ -424,8 +430,9 @@ class Driver:
             raise RuntimeError("the trial is already started")
         agent = {k: v for k, v in (req.get("agent") or {}).items() if k in AGENT_FIELDS and v is not None}
         fields = {k: v for k, v in (req.get("trial") or {}).items() if k in TRIAL_FIELDS and v is not None}
+        bridge = f"{MODULE}:TaskImageSkillsBridge" if req.get("task_image_skills") else BRIDGE
         config = TrialConfig(task=TaskConfig(path=Path(req["task_dir"])), trial_name=req["trial_name"],
-                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=BRIDGE, **agent),
+                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=bridge, **agent),
                              environment=EnvironmentConfig(**(req.get("environment") or {})),
                              verifier=VerifierConfig(**(req.get("verifier") or {})), job_id=uuid.uuid4(), **fields)
         try:
