@@ -46,7 +46,7 @@ def usage_of(stream: list[dict], model: dict) -> list[Usage]:
         kind, request = event.get("kind"), event.get("request")
         if kind == "request_started":
             pending.add(request)
-        elif kind == "request_failed":
+        elif kind == "request_failed" and not event.get("unreported"):
             pending.discard(request)
         elif kind == "model_call":
             pending.discard(request)

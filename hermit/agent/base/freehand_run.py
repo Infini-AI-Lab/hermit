@@ -41,7 +41,11 @@ def main():
         def _outcome(self, ok, **fields):
             super()._outcome(ok, **fields)
             if not ok:
-                emit("request_failed", {"request": self._req})
+                status = fields.get("status")
+                rejected = isinstance(status, int) and 400 <= status < 500
+                before_connect = fields.get("error_type") in ("ConnectionRefusedError", "gaierror",
+                                                              "SSLCertVerificationError")
+                emit("request_failed", {"request": self._req, "unreported": not (rejected or before_connect)})
 
         def failure_text(self, exc):
             emit("provider_error", {"status": exc.status, "code": exc.code})

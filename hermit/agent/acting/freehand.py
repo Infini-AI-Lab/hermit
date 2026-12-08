@@ -61,11 +61,15 @@ class FreehandAgent(Agent):
             error, detail = result.extra["error"], result.extra["detail"]
             status = error.get("status")
             code = str(error.get("code") or "")
-            if (status in (401, 402) or code in ("insufficient_quota", "billing_hard_limit_reached")
-                    or BILLING_REFUSED.search(detail) or QUOTA_SAID.search(detail)
-                    or result.finish_reason == "stopped_usage_limit"):
+            if code in ("content_policy_violation", "context_length_exceeded"):
+                extra["session_failed"] = detail
+            elif (status in (401, 402) or code in ("insufficient_quota", "quota_exceeded", "usage_limit_reached",
+                                                   "billing_hard_limit_reached", "invalid_api_key", "authentication_error")
+                  or BILLING_REFUSED.search(detail) or QUOTA_SAID.search(detail)
+                  or result.finish_reason == "stopped_usage_limit"):
                 raise LoginFailed(f"Freehand: {detail}")
-            if status in (403, 404) or (status in (400, 422) and CONFIG_REFUSED.search(f"{code} {detail}")):
+            elif (status in (403, 404) or code in ("model_not_found", "permission_error")
+                  or (status in (400, 422) and CONFIG_REFUSED.search(f"{code} {detail}"))):
                 extra.update(infra="model_rejected", infra_final=True, exception_message=detail)
             elif status in (0, 200, 408, 409, 429) or (status is not None and status >= 500):
                 extra.update(infra="model_provider_failed", exception_message=detail)

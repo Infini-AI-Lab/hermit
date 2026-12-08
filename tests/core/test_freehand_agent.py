@@ -62,7 +62,7 @@ def endpoint(replies):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append((self.path, self.headers.get("Authorization"), body))
             status, data = replies[len(received) - 1]
-            response = json.dumps(data).encode()
+            response = data if isinstance(data, bytes) else json.dumps(data).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(response)))
@@ -132,6 +132,8 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
 @pytest.mark.parametrize(("status", "code", "outcome"), [
     (401, "invalid_api_key", "halt"), (404, "model_not_found", "model_rejected"),
     (429, "billing_hard_limit_reached", "halt"), (400, "content_policy_violation", "session_failed"),
+    (429, "quota_exceeded", "halt"), (429, "usage_limit_reached", "halt"),
+    (403, "content_policy_violation", "session_failed"),
 ])
 def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, status, code, outcome):
     pytest.importorskip("freehand", reason="requires the freehand extra")
@@ -154,6 +156,17 @@ def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, 
 def test_freehand_requires_the_tasks_own_environment(tmp_path):
     with pytest.raises(Unsupported):
         make("freehand").run("hello", environment=tmp_path)
+
+
+def test_an_unreadable_success_followed_by_a_retry_keeps_the_first_calls_cost_unknown(tmp_path, monkeypatch):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
+    reply = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Done."}}],
+             "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+    with endpoint([(200, b"{"), (200, reply)]) as (url, requests):
+        out = agent_at(url, tmp_path).run({}, None, TaskEnvironment(tmp_path))
+    assert len(requests) == out.api_speed["model_calls"] == 2
+    assert out.output == {"answer": "Done."} and out.tokens == 12 and out.cost_usd is None
 
 
 @pytest.mark.parametrize(("limits", "reason"), [({"max_turns": 1}, "stopped_max_turns"),
