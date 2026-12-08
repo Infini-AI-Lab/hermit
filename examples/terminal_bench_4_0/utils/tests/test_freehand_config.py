@@ -22,6 +22,7 @@ def test_the_freehand_baseline_covers_62_distinct_release_tasks_in_each_of_five_
     assert len(lock["tasks"]) == 66 and len(ids) == len(set(ids)) == 62
     assert set(ids) == set(lock["tasks"]) - excluded
     assert config.data["eval"]["repeats"] == 5 and config.data["agent"]["name"] == "freehand"
+    assert config.data["agent"]["params"]["workdir"] == "/app"
     model = config.data["agent"]["params"]["model"]
     assert model["ref"] == "fireworks/accounts/fireworks/models/deepseek-v4p1-flash"
     assert model["extra_body"]["reasoning_effort"] == "high"

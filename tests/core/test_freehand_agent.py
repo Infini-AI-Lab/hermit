@@ -90,10 +90,13 @@ def agent_at(url, tmp_path, **settings):
     return load_agent("freehand", {"model": model, **settings}, tmp_path)
 
 
-def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usage(tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom_workdir", [False, True], ids=["task-workspace", "benchmark-workdir"])
+def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usage(tmp_path, monkeypatch, custom_workdir):
     pytest.importorskip("freehand", reason="requires the freehand extra")
     monkeypatch.setenv("FREEHAND_TEST_KEY", "unit-secret-value")
     task = TaskEnvironment(tmp_path)
+    workdir = task.workspace / "benchmark" if custom_workdir else task.workspace
+    settings = {"workdir": str(workdir)} if custom_workdir else {}
     command = 'test -z "$FREEHAND_TEST_KEY$FREEHAND_MODEL_KEY$HERMIT_FREEHAND_KEY_FD" && echo private-env-ok | tee marker'
     tool = {"id": "call1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
     final = "Marker\u2028written."
@@ -103,7 +106,7 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
                       "usage": {"prompt_tokens": 12, "prompt_tokens_details": {"cached_tokens": 4},
                                 "completion_tokens": 3}}) for reason, message in turns]
     with endpoint(replies) as (url, requests):
-        agent = agent_at(url, tmp_path)
+        agent = agent_at(url, tmp_path, **settings)
         out = agent.run({}, None, task)
     assert len(requests) == 2
     path, auth, first = requests[0]
@@ -113,7 +116,8 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
     assert [tool["function"]["name"] for tool in first["tools"]] == ["bash"]
     assert str(task.session / "transcript.json") in first["messages"][0]["content"]
     assert task.instruction in str(first["messages"][1]["content"])
-    assert (task.workspace / "marker").read_text() == "private-env-ok\n"
+    assert f"cwd: {workdir} " in str(first["messages"][1]["content"])
+    assert (workdir / "marker").read_text() == "private-env-ok\n"
     assert out.output == {"answer": final}
     assert out.extra["finish_reason"] == "done" and out.api_speed["model_calls"] == 2
     assert out.tokens == 30 and out.cost_usd == pytest.approx(38 / 1_000_000)
@@ -157,6 +161,14 @@ def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, 
 def test_freehand_requires_the_tasks_own_environment(tmp_path):
     with pytest.raises(Unsupported):
         make("freehand").run("hello", environment=tmp_path)
+
+
+def test_freehand_rejects_a_relative_bash_workdir_before_launch(tmp_path, monkeypatch):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "unit-secret-value")
+    agent = agent_at("http://127.0.0.1:1", tmp_path, workdir="relative")
+    with pytest.raises(ValueError, match="absolute path in the task container"):
+        agent.run({}, None, TaskEnvironment(tmp_path))
 
 
 def test_an_unreadable_success_followed_by_a_retry_keeps_the_first_calls_cost_unknown(tmp_path, monkeypatch):

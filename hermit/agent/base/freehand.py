@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
 import uuid
@@ -16,7 +16,7 @@ from hermit.environment.harbor import EnvironmentUnavailable
 from hermit.redact import redact_text
 
 
-RUNTIME_SETTINGS = {"max_turns", "max_cost_usd", "bash_timeout_s", "tool_output_max_chars", "image_max_bytes",
+RUNTIME_SETTINGS = {"workdir", "max_turns", "max_cost_usd", "bash_timeout_s", "tool_output_max_chars", "image_max_bytes",
                     "status_line", "retry_budget_s", "request_max_retries", "stream_max_retries"}
 
 
@@ -88,12 +88,15 @@ class Freehand(BaseAgent):
             "pricing_per_token": {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5},
             **{key: self.settings[key] for key in RUNTIME_SETTINGS if key in self.settings},
         }
+        workdir = config["workdir"]
+        if not isinstance(workdir, str) or not PurePosixPath(workdir).is_absolute():
+            raise ValueError("Freehand workdir must be an absolute path in the task container")
         if binding.backend.max_output_tokens is not None:
             config["max_output_tokens"] = binding.backend.max_output_tokens
         user = environment.exec(["id", "-un"])
         if user.code:
             raise RuntimeError("Freehand could not determine the task user")
-        instruction = (f"<environment>\ncwd: {environment.workspace} (the task's container; you are "
+        instruction = (f"<environment>\ncwd: {workdir} (the task's container; you are "
                        f"{user.output.strip()})\n</environment>\n\n{prompt.strip()}\n")
         with tempfile.TemporaryDirectory(prefix="hermit-freehand-") as tmp:
             dest = Path(tmp)

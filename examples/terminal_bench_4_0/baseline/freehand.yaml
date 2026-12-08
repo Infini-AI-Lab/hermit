@@ -6,6 +6,7 @@ data:
 agent:
   base: freehand
   model: {ref: fireworks/accounts/fireworks/models/deepseek-v4p1-flash, effort: high}
+  params: {workdir: /app}
   concurrency: 4
 environment:
   harbor:
