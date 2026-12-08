@@ -142,6 +142,8 @@ class Freehand(BaseAgent):
         error = next((e for e in reversed(stream) if e.get("kind") == "provider_error"), {})
         if not status and not proc.timed_out:
             status, reply = "interrupted", f"Freehand exited {proc.code} without a finish event"
+        session_started = any(event.get("kind") in ("model_call", "tool_end", "assistant") for event in stream)
         return Result(reply=reply if status == "done" else "", trajectory=freehand_steps(stream),
                       usage=usage_of(stream, self.model), exit_code=proc.code, timed_out=proc.timed_out,
-                      log=log, finish_reason=status, extra={"error": error, "detail": reply if status != "done" else ""})
+                      log=log, finish_reason=status, extra={"error": error, "detail": reply if status != "done" else "",
+                                                            "session_started": session_started})

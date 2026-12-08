@@ -1,7 +1,7 @@
 """Freehand 0.1.3 through the acting agent, its real bash runtime and a loopback chat server.
 A temporary directory stands in for the Harbor task filesystem and receives the same credential descriptor.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,6 +11,8 @@ import socket
 import subprocess
 import sys
 from threading import Thread
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,6 +163,42 @@ def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, 
 def test_freehand_requires_the_tasks_own_environment(tmp_path):
     with pytest.raises(Unsupported):
         make("freehand").run("hello", environment=tmp_path)
+
+
+@pytest.mark.parametrize("progress", ["startup", "request_started", "model_call", "tool_end"])
+def test_an_exit_without_a_finish_event_verifies_a_started_session(tmp_path, monkeypatch, progress):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    from hermit.task import Task
+    from hermit.trainer.rollout import environment_rollout
+
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "unit-secret-value")
+    events = {"startup": [], "request_started": [{"kind": "request_started", "request": 1}],
+              "model_call": [{"kind": "model_call", "request": 1, "input_tokens": 12, "cached_tokens": 0,
+                              "output_tokens": 3}], "tool_end": [{"kind": "tool_end", "name": "bash"}]}
+
+    class ExitedEnvironment(TaskEnvironment):
+        verified = False
+
+        def exec(self, command, **kwargs):
+            if not kwargs.get("stream"):
+                return super().exec(command, **kwargs)
+            return ExecResult(143, "".join(json.dumps(event) + "\n" for event in events[progress]))
+
+        def verify(self, *, agent_logs):
+            self.verified = True
+            return {"status": "ok", "reward": 1.0, "rewards": {"reward": 1.0}, "passed": True}
+
+    env = ExitedEnvironment(tmp_path)
+    owner = SimpleNamespace(infra_retries=0, infra_wait_s=0, task_dir=lambda task: tmp_path,
+                            session=lambda *args: nullcontext(env))
+    task = Task(id="interrupted", public={"id": "interrupted", "harbor_task": "interrupted"})
+    agent = agent_at("http://127.0.0.1:1/v1", tmp_path)
+    out = environment_rollout(task, task.given(), None, agent.run, owner, time.time())
+    if progress in ("model_call", "tool_end"):
+        assert env.verified and out.extra["verified"]["reward"] == 1.0
+        assert out.extra["status"] == "agent_error" and "unscored" not in out.extra
+    else:
+        assert not env.verified and out.extra["unscored"] == "session_failed"
 
 
 def test_freehand_rejects_a_relative_bash_workdir_before_launch(tmp_path, monkeypatch):
