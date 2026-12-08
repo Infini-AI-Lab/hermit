@@ -1956,15 +1956,21 @@ def test_the_driver_stops_unblocked_kills_cancelled_clients_and_keeps_a_verdict_
             await asyncio.wait_for(d.stop(), 5)          # a live trial (a start watchdog): cancelled, nothing raised
             out.append(live.cancelled())
             d.run_task = None
+            started = asyncio.get_running_loop().create_future()
             async def waits():
                 p = await asyncio.create_subprocess_exec("sleep", "30", stdout=asyncio.subprocess.PIPE)
-                held.append(p)
+                started.set_result(p)
                 await p.communicate()
-            held = []
-            t = asyncio.create_task(waits()); await asyncio.sleep(0.3); t.cancel()
+            t = asyncio.create_task(waits())
+            child = await asyncio.wait_for(started, 10)
+            t.cancel()
             await asyncio.gather(t, return_exceptions=True)
-            await asyncio.sleep(0.2)
-            out.append(held[0].returncode is not None)
+            try:
+                out.append(await asyncio.wait_for(child.wait(), 5) is not None)
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
             class Failing:
                 async def ensure_system_dependencies(self, env, packages): raise RuntimeError("mirror down")
             d.installs, d.repaired = [{{"packages": ["python3"]}}], True
