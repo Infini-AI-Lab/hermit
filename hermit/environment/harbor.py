@@ -245,8 +245,8 @@ class HarborEnvironments:
 
     def task_dir(self, task) -> Path:
         """A directory task's private path, or the original Harbor name of an indexed task under tasks_dir."""
-        private = getattr(task, "private", None) or {}
         public = getattr(task, "public", task)
+        private = getattr(task, "private", None) or public.get("_private") or {}
         if private.get("task_dir"):
             return Path(private["task_dir"])
         name = private.get("harbor_task") or public.get("harbor_task")

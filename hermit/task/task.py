@@ -57,7 +57,7 @@ class Task:
         harbor_task = self.public.get("harbor_task")
         if harbor_task and harbor_task != public.get("harbor_task") and not private.get("task_dir"):
             # A projected index still runs the original task, even if its public view uses another name.
-            private = {"harbor_task": harbor_task, **private}
+            private = {**private, "harbor_task": private.get("harbor_task") or harbor_task}
         return Task(self.id, public, private)
 
     def row(self) -> dict:

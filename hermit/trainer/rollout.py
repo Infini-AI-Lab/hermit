@@ -134,8 +134,7 @@ def _infra_output(task: Task, cause: str, message: str, started: float, *, ran: 
     cost = spent.cost_usd if spent is not None else (None if ran else 0.0)
     tokens = spent.tokens if spent is not None else (None if ran else 0)
     calls = (spent.api_speed or {}).get("model_calls") if spent is not None else (None if ran else 0)
-    return RunOutput(output={"harbor_task": task.private.get("harbor_task") or task.public.get("harbor_task"),
-                             "reward": None, "status": "infra",
+    return RunOutput(output={"harbor_task": task.public.get("harbor_task"), "reward": None, "status": "infra",
                              "failure_cause": cause},
                      log=spent.log if spent is not None else None,
                      cost_usd=cost, tokens=tokens, wall_s=round(time.time() - started, 1),

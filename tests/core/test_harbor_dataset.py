@@ -16,6 +16,7 @@ from hermit.common import load_callable
 from hermit.environment.harbor import HarborEnvironments
 from hermit.harbor import dataset
 from hermit.task.benchmark import Benchmark
+from hermit.trainer.rollout import _infra_output
 
 
 # What a download leaves in its data directory: the set's directory and the record of its source.
@@ -99,7 +100,7 @@ def test_a_public_view_keeps_the_original_harbor_task_for_verification(tmp_path,
           + (f"    public['harbor_task'] = {display!r}\n" if display else "") + "    return public\n")
     view = load_callable("fields.py:project", manifest.parent)
     legacy = tmp_path / "legacy.jsonl"
-    dataset.write_jsonl(dataset.index(source), legacy)
+    dataset.write_jsonl([{**row, "_private": {"harbor_task": None}} for row in dataset.index(source)], legacy)
     dataset.prepare(manifest)
     prepared = manifest.parent / "tasks.jsonl"
     environments = HarborEnvironments({"harbor": sys.executable, "tasks_dir": str(source)}, base=tmp_path)
@@ -107,6 +108,9 @@ def test_a_public_view_keeps_the_original_harbor_task_for_verification(tmp_path,
                  Benchmark.load(prepared).tasks["first"], Benchmark.load(prepared, view=view).tasks["first#0"]):
         assert task.given().get("harbor_task") == display
         assert environments.task_dir(task) == first
+        assert environments.task_dir(task.row()) == first
+        failure = _infra_output(task, "host_failed", "setup failed", 0, ran=False)
+        assert failure.output["harbor_task"] == display
 
 
 def manifest(size_a: int, size_b: int) -> str:
