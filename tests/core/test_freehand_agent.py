@@ -217,7 +217,7 @@ def test_a_client_timeout_recovers_only_the_regular_live_stream(tmp_path, monkey
         assert out.api_speed["model_calls"] == 2 and out.tokens == 15
         assert (out.log / FREEHAND_STREAM).read_text() == data
     else:
-        assert out.tokens is None and not (out.log / FREEHAND_STREAM).exists()
+        assert out.tokens is None and out.api_speed is None and not (out.log / FREEHAND_STREAM).exists()
 
 
 @pytest.mark.parametrize(("limits", "reason"), [({"max_turns": 1}, "stopped_max_turns"),

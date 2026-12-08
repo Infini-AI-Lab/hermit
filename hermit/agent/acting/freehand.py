@@ -76,4 +76,5 @@ class FreehandAgent(Agent):
             else:
                 extra["session_failed"] = detail
         return RunOutput({"answer": result.reply}, log=log.parent, cost_usd=usage.cost(), tokens=usage.tokens(),
-                         api_speed={"model_calls": usage.calls()}, wall_s=time.monotonic() - started, extra=extra)
+                         api_speed=None if usage.empty else {"model_calls": usage.calls()},
+                         wall_s=time.monotonic() - started, extra=extra)
