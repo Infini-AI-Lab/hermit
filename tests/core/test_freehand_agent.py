@@ -251,7 +251,8 @@ def test_the_harbor_driver_has_no_model_key_and_a_container_cannot_use_the_hosts
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-only")
     path = Path(__file__).resolve().parents[2] / "examples/terminal_bench_4_0/baseline/freehand.yaml"
     cfg = Config.load(path)
-    cfg.data["environment"]["harbor"]["jobs_dir"] = str(tmp_path / "jobs")
+    # Construct the driver configuration without starting Harbor or requiring a separate installation.
+    cfg.data["environment"]["harbor"].update(harbor=sys.executable, jobs_dir=str(tmp_path / "jobs"))
     envs = task_environments(cfg)
     assert "FIREWORKS_API_KEY" in envs.drop_env
     assert envs.start_request(tmp_path, tmp_path, "test")["task_image_skills"]
