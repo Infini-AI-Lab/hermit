@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from threading import Thread
@@ -167,6 +168,19 @@ def test_an_unreadable_success_followed_by_a_retry_keeps_the_first_calls_cost_un
         out = agent_at(url, tmp_path).run({}, None, TaskEnvironment(tmp_path))
     assert len(requests) == out.api_speed["model_calls"] == 2
     assert out.output == {"answer": "Done."} and out.tokens == 12 and out.cost_usd is None
+
+
+def test_a_refused_connection_before_delivery_records_zero_model_calls_and_cost(tmp_path, monkeypatch):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
+    # Reserving a port without listening makes connect fail before an HTTP request can be delivered.
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{port.getsockname()[1]}/v1"
+        out = agent_at(url, tmp_path, retry_budget_s=0, request_max_retries=0,
+                       stream_max_retries=0).run({}, None, TaskEnvironment(tmp_path))
+    assert out.extra["infra"] == "model_provider_failed"
+    assert out.api_speed["model_calls"] == out.tokens == 0 and out.cost_usd == 0.0
 
 
 @pytest.mark.parametrize(("limits", "reason"), [({"max_turns": 1}, "stopped_max_turns"),

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import sys
 
@@ -43,8 +44,10 @@ def main():
             if not ok:
                 status = fields.get("status")
                 rejected = isinstance(status, int) and 400 <= status < 500
-                before_connect = fields.get("error_type") in ("ConnectionRefusedError", "gaierror",
-                                                              "SSLCertVerificationError")
+                # urllib wraps socket and TLS failures in URLError. Freehand calls this hook inside its except block.
+                exc = sys.exc_info()[1]
+                cause = getattr(exc, "reason", exc)
+                before_connect = isinstance(cause, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError))
                 emit("request_failed", {"request": self._req, "unreported": not (rejected or before_connect)})
 
         def failure_text(self, exc):
