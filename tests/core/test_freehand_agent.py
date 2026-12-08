@@ -140,7 +140,8 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
     (401, "invalid_api_key", "halt"), (404, "model_not_found", "model_rejected"),
     (429, "billing_hard_limit_reached", "halt"), (400, "content_policy_violation", "session_failed"),
     (429, "quota_exceeded", "halt"), (429, "usage_limit_reached", "halt"),
-    (403, "content_policy_violation", "session_failed"),
+    (403, "content_policy_violation", "session_failed"), (503, "overloaded", "model_provider_failed"),
+    (429, "subscription_sharing_usage_limit_exceeded", "halt"),
 ])
 def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, status, code, outcome):
     pytest.importorskip("freehand", reason="requires the freehand extra")
@@ -156,8 +157,54 @@ def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, 
             if outcome == "session_failed":
                 assert out.extra.get("session_failed") and "infra" not in out.extra
             else:
-                assert out.extra["infra"] == outcome and out.extra["infra_final"]
+                assert out.extra["infra"] == outcome
+                assert bool(out.extra.get("infra_final")) == (outcome == "model_rejected")
     assert len(requests) == 1
+
+
+def marker_rollout(agent, env):
+    from hermit.task import Task
+    from hermit.trainer.rollout import environment_rollout
+
+    task = Task(id="marker", public={"id": "marker", "harbor_task": "marker"})
+    owner = SimpleNamespace(infra_retries=0, infra_wait_s=0, busy_retries=0, task_dir=lambda task: env.workspace,
+                            session=lambda *args: nullcontext(env))
+    return environment_rollout(task, task.given(), None, agent.run, owner, time.time())
+
+
+@pytest.mark.parametrize(("status", "code", "marker"), [
+    (503, "overloaded", "correct"), (404, "model_not_found", "wrong"), (401, "invalid_api_key", "correct"),
+    (402, "insufficient_quota", "wrong"), (429, "usage_limit_reached", "correct"),
+    (429, "subscription_sharing_usage_limit_exceeded", "wrong"),
+])
+def test_a_later_provider_error_verifies_the_work_and_keeps_its_usage(tmp_path, monkeypatch, status, code, marker):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
+
+    class MarkerEnvironment(TaskEnvironment):
+        def verify(self, *, agent_logs):
+            reward = float((self.workspace / "marker").read_text() == "correct")
+            return {"status": "ok", "reward": reward, "rewards": {"reward": reward}, "passed": bool(reward)}
+
+    tool = {"id": "c1", "type": "function",
+            "function": {"name": "bash", "arguments": json.dumps({"command": f"printf {marker} > marker"})}}
+    first = {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [tool]}}],
+             "usage": {"prompt_tokens": 12, "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens": 3}}
+    with endpoint([(200, first), (status, {"error": {"code": code, "message": "rejected"}})]) as (url, requests):
+        agent = agent_at(url, tmp_path, retry_budget_s=0, request_max_retries=0, stream_max_retries=0)
+        out = marker_rollout(agent, MarkerEnvironment(tmp_path))
+
+    assert len(requests) == 2 and "unscored" not in out.extra
+    assert out.extra["verified"]["reward"] == float(marker == "correct")
+    expected_finish = "stopped_usage_limit" if code == "subscription_sharing_usage_limit_exceeded" else "error"
+    assert out.extra["finish_reason"] == expected_finish
+    assert out.extra["status"] == "agent_error" and out.tokens == 15
+    if status == 503:
+        assert out.api_speed["model_calls"] == 2 and out.cost_usd is None
+    else:
+        assert out.api_speed["model_calls"] == 1 and out.cost_usd == pytest.approx(19 / 1_000_000)
+    known = agent.usage_of(out.log)[0]
+    assert (known.input_tokens, known.cached_input_tokens, known.output_tokens) == (12, 4, 3)
 
 
 def test_freehand_requires_the_tasks_own_environment(tmp_path):
@@ -168,9 +215,6 @@ def test_freehand_requires_the_tasks_own_environment(tmp_path):
 @pytest.mark.parametrize("progress", ["startup", "request_started", "model_call", "tool_end"])
 def test_an_exit_without_a_finish_event_verifies_a_started_session(tmp_path, monkeypatch, progress):
     pytest.importorskip("freehand", reason="requires the freehand extra")
-    from hermit.task import Task
-    from hermit.trainer.rollout import environment_rollout
-
     monkeypatch.setenv("FREEHAND_TEST_KEY", "unit-secret-value")
     events = {"startup": [], "request_started": [{"kind": "request_started", "request": 1}],
               "model_call": [{"kind": "model_call", "request": 1, "input_tokens": 12, "cached_tokens": 0,
@@ -189,11 +233,8 @@ def test_an_exit_without_a_finish_event_verifies_a_started_session(tmp_path, mon
             return {"status": "ok", "reward": 1.0, "rewards": {"reward": 1.0}, "passed": True}
 
     env = ExitedEnvironment(tmp_path)
-    owner = SimpleNamespace(infra_retries=0, infra_wait_s=0, task_dir=lambda task: tmp_path,
-                            session=lambda *args: nullcontext(env))
-    task = Task(id="interrupted", public={"id": "interrupted", "harbor_task": "interrupted"})
     agent = agent_at("http://127.0.0.1:1/v1", tmp_path)
-    out = environment_rollout(task, task.given(), None, agent.run, owner, time.time())
+    out = marker_rollout(agent, env)
     if progress in ("model_call", "tool_end"):
         assert env.verified and out.extra["verified"]["reward"] == 1.0
         assert out.extra["status"] == "agent_error" and "unscored" not in out.extra

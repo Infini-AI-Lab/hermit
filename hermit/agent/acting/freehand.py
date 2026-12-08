@@ -55,12 +55,12 @@ class FreehandAgent(Agent):
         extra = {"exit_code": result.exit_code, "timed_out": result.timed_out, "finish_reason": result.finish_reason}
         if context_record is not None:
             extra["context_tool"] = context_record
-        if result.finish_reason == "interrupted":
-            # Freehand's published Harbor adapter verifies the workspace after the running agent exits.
-            if result.extra["session_started"]:
-                extra["session_failed"] = result.extra["detail"]
-            else:
-                extra.update(infra="session_failed", exception_message=result.extra["detail"])
+        if (result.finish_reason in ("interrupted", "error", "stopped_usage_limit")
+                and result.extra.get("session_started")):
+            # The released Harbor adapter verifies the work even when a later request or the process fails.
+            extra["session_failed"] = result.extra["detail"]
+        elif result.finish_reason == "interrupted":
+            extra.update(infra="session_failed", exception_message=result.extra["detail"])
         elif result.finish_reason in ("error", "stopped_usage_limit"):
             error, detail = result.extra["error"], result.extra["detail"]
             status = error.get("status")
