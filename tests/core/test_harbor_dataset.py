@@ -7,11 +7,15 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 import pytest
 import yaml
 
+from hermit.common import load_callable
+from hermit.environment.harbor import HarborEnvironments
 from hermit.harbor import dataset
+from hermit.task.benchmark import Benchmark
 
 
 # What a download leaves in its data directory: the set's directory and the record of its source.
@@ -81,6 +85,28 @@ def benchmark(root: Path, **block) -> Path:
     spec = {"ref": "demo@1.0", "data": str(root / "data"), "split": {"train": 2, "val": 1, "test": "rest", "seed": 0},
             "smoke": ["beta"], **block}
     return write(utils / "benchmark.yaml", yaml.safe_dump({"tasks_dir": "tasks", "dataset": spec}))
+
+
+@pytest.mark.parametrize("display", [None, "second"])
+def test_a_public_view_keeps_the_original_harbor_task_for_verification(tmp_path, display):
+    source = tmp_path / "data"
+    first = make_task(source, "first")
+    make_task(source, "second")
+    manifest = benchmark(tmp_path, view="fields.py:project", split="in_sample", smoke=["first"])
+    write(manifest.parent / "fields.py",
+          "def project(row):\n"
+          "    public = {'id': row['id'], 'instruction': row['instruction']}\n"
+          + (f"    public['harbor_task'] = {display!r}\n" if display else "") + "    return public\n")
+    view = load_callable("fields.py:project", manifest.parent)
+    legacy = tmp_path / "legacy.jsonl"
+    dataset.write_jsonl(dataset.index(source), legacy)
+    dataset.prepare(manifest)
+    prepared = manifest.parent / "tasks.jsonl"
+    environments = HarborEnvironments({"harbor": sys.executable, "tasks_dir": str(source)}, base=tmp_path)
+    for task in (Benchmark.load(source, view=view).tasks["first"], Benchmark.load(legacy, view=view).tasks["first"],
+                 Benchmark.load(prepared).tasks["first"], Benchmark.load(prepared, view=view).tasks["first#0"]):
+        assert task.given().get("harbor_task") == display
+        assert environments.task_dir(task) == first
 
 
 def manifest(size_a: int, size_b: int) -> str:

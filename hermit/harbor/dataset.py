@@ -637,7 +637,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     public_rows = rows + smoke
     if block.get("view"):
         view = load_callable(str(block["view"]), here)
-        public_rows = [{"id": row["id"], **Task.from_row(row).with_view(view).given()} for row in public_rows]
+        public_rows = [{"id": row["id"], **Task.from_row(row).with_view(view).row()} for row in public_rows]
     lock = lock_of(tasks, source=source)
     ids = [r["id"] for r in rows]
     parts = {"all": ids, "smoke": [r["id"] for r in smoke]}

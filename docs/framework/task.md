@@ -475,7 +475,10 @@ A task row (`tasks.jsonl`, written by `python -m hermit.harbor.dataset index <ta
 [--rollouts k]`) names its directory as `harbor_task`, so a benchmark's split files apply with one rollout a task;
 `k` rollouts of a task are `k` rows (`<task>#<k>`). A directory of task directories as `data.tasks` works too.
 
-A benchmark can set `dataset.view` in its manifest to write only its public fields to the prepared JSONL, including smoke rows. The release files and their content hashes stay intact. Use the same idempotent `data.view` to read an index prepared by an earlier version.
+A benchmark can set `dataset.view` in its manifest to select the public fields written to the prepared JSONL,
+including smoke rows. If the view hides or renames `harbor_task`, Hermit keeps the original directory name for the
+runner in `_private.harbor_task`. The release files retain their content hashes. Set the same idempotent `data.view`
+to read an index prepared by an earlier version.
 
 **Packaging a benchmark.** `python -m hermit.harbor.dataset prepare utils/benchmark.yaml` makes an example's data from
 the `dataset:` block of its benchmark file: the registry's tasks (`ref: <name>@<version>`, downloaded under

@@ -244,13 +244,12 @@ class HarborEnvironments:
         return os.path.abspath(value) if "/" in value else value
 
     def task_dir(self, task) -> Path:
-        """A task's directory: its private half's (a directory task), else its row's `harbor_task` under
-        tasks_dir."""
+        """A directory task's private path, or the original Harbor name of an indexed task under tasks_dir."""
         private = getattr(task, "private", None) or {}
         public = getattr(task, "public", task)
         if private.get("task_dir"):
             return Path(private["task_dir"])
-        name = public.get("harbor_task")
+        name = private.get("harbor_task") or public.get("harbor_task")
         if not name:
             raise ValueError(f"task {public.get('id')!r} names no Harbor task directory (harbor_task)")
         return self.tasks_dir / str(name)

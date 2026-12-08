@@ -53,7 +53,12 @@ class Task:
         if "id" in public and public["id"] != self.public.get("id", self.id):
             raise ValueError(f"data.view gave the task {self.id!r} the id {public['id']!r}: "
                              "a view keeps each task's id, or gives none")
-        return Task(self.id, public, self.private)
+        private = self.private
+        harbor_task = self.public.get("harbor_task")
+        if harbor_task and harbor_task != public.get("harbor_task") and not private.get("task_dir"):
+            # A projected index still runs the original task, even if its public view uses another name.
+            private = {"harbor_task": harbor_task, **private}
+        return Task(self.id, public, private)
 
     def row(self) -> dict:
         """The task as a row again, what a judge is called with: the public half and, if any, the private one under
