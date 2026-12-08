@@ -973,6 +973,41 @@ def _driver_function(name: str, **space):
     return space[name]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Harbor's Linux process group cleanup reads /proc")
+def test_a_hard_cancel_stops_the_foreground_bash_group_before_verification(tmp_path):
+    """Freehand 0.1.3 starts its bash tool with setsid. Killing only the harness leaves that command running."""
+    import contextlib
+    import shlex
+    import signal
+    import time
+
+    prefix = str(tmp_path / "pid-")
+    runner = _driver_function("track_bash_groups", TOKEN="hermit-mark-", PIDS=prefix, shlex=shlex)
+    cleanup = _driver_function("kill_groups", TOKEN="hermit-mark-", PIDS=prefix)
+    child = tmp_path / "foreground"
+    bash_command = f"echo $$ > {shlex.quote(str(child))}; exec sleep 45"
+    program = f"import subprocess; subprocess.run(['bash', '-lc', {bash_command!r}], start_new_session=True)"
+    command = runner(shlex.join([sys.executable, "-c", program]), "test")
+    harness = subprocess.Popen(["bash", "-c", command], start_new_session=True, env={**os.environ, "TMPDIR": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 8
+        while not (child.exists() and child.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pid = int(child.read_text())
+        os.killpg(harness.pid, signal.SIGKILL)
+        harness.wait(timeout=5)
+        subprocess.run(["sh", "-c", cleanup(f"{prefix}test-*")], check=True, timeout=8)
+        stat = Path(f"/proc/{pid}/stat")
+        assert not stat.exists() or stat.read_text().rsplit(") ", 1)[1].split()[0] in ("Z", "X")
+    finally:
+        if harness.poll() is None:
+            os.killpg(harness.pid, signal.SIGKILL)
+            harness.wait(timeout=5)
+        if child.exists() and child.read_text().strip():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(child.read_text()), signal.SIGKILL)
+
+
 def test_the_agents_logs_are_copied_for_the_verifier_never_through_a_link_left_there(tmp_path):
     """safe_copy: a link the agent put in /logs/agent, a folder it shares with this machine, is replaced, never written
     through, and so is one it puts there while the copy runs (a background process of the agent's): a file where the

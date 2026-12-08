@@ -43,3 +43,9 @@ Table 7 reports five rounds on 63 validated tasks. The release contains 63 CPU t
 | Metric | For each round report passes out of 62, along with the number of scored, failed and infrastructure trials. For five complete rounds report the arithmetic mean and sample standard deviation of the five percentage scores. |
 
 The authors report **23.8% ± 6.3 percentage points** for Freehand with DeepSeek V4.1 Flash. Their per-round scores were 22.2%, 15.9%, 30.2%, 30.2% and 20.6%. The hosted model and different denominator limit direct comparison. [Paper, Table 7](https://arxiv.org/abs/2612.02442) · [Pinned Freehand release](https://github.com/microsoft/FreeHand/tree/76605265a2a4e86ded91e1491f138fb24df7fad2) · [Run configuration](baseline/freehand.yaml)
+
+## Recorded Hermit result
+
+The December 7, 2026 no-adapter smoke on `session-window-debug#0` received an official reward of **0**. Hermit recorded one scored trial, zero infrastructure errors, 42 model calls and 3,163,304 input-plus-output tokens. The smoke took 582.7 seconds including setup and verification, with estimated cost $0.182 at the configured backend rates. The five-round benchmark uses separate trials.
+
+Hermit stages Freehand under a per-trial temporary path, which the released system prompt uses for its editable transcript. The provider runs inside the pinned task image with its credential supplied on a descriptor. This trusts the task image's Python and TLS stack. The released tasks allow public agent networking. Harbor makes the configured model host available under its usual rules and collects task artifacts for a separate verifier after the agent phase.

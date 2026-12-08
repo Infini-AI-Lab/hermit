@@ -15,6 +15,10 @@ from hermit.agent.model.usage import Usage
 from hermit.redact import redact_text
 
 
+RUNTIME_SETTINGS = {"max_turns", "max_cost_usd", "bash_timeout_s", "tool_output_max_chars", "image_max_bytes",
+                    "status_line", "retry_budget_s", "request_max_retries", "stream_max_retries"}
+
+
 def binding_for(model: dict | None) -> Binding:
     if not isinstance(model, dict) or not model.get("base_url") or not model.get("model"):
         raise ValueError("Freehand requires agent.model with a chat-completions backend")
@@ -36,11 +40,20 @@ def runtime_files() -> tuple[Path, str]:
 
 def usage_of(stream: list[dict], model: dict) -> list[Usage]:
     calls = []
+    pending = set()
+    name = model.get("ref") or model["model"]
     for event in stream:
-        if event.get("kind") == "model_call":
+        kind, request = event.get("kind"), event.get("request")
+        if kind == "request_started":
+            pending.add(request)
+        elif kind == "request_failed":
+            pending.discard(request)
+        elif kind == "model_call":
+            pending.discard(request)
             inp, out = event["input_tokens"], event["output_tokens"]
-            calls.append(Usage(model.get("ref") or model["model"], inp, event["cached_tokens"], out,
-                               calls=1, unreported_calls=int(not (inp or out))))
+            calls.append(Usage(name, inp, event["cached_tokens"], out, calls=1, unreported_calls=int(not (inp or out))))
+    if pending:
+        calls.append(Usage(name, calls=len(pending), unreported_calls=len(pending)))
     price_usage(calls, model)
     return calls
 
@@ -54,6 +67,9 @@ class Freehand(BaseAgent):
         if not isinstance(prompt, str) or tools or roles or session is not None:
             raise Unsupported("Freehand takes a text instruction for a new single-bash session")
         binding = binding_for(self.model)
+        unknown = self.settings.keys() - RUNTIME_SETTINGS - {"log"}
+        if unknown:
+            raise ValueError(f"unsupported Freehand settings: {sorted(unknown)}")
         package, ca_bundle = runtime_files()
         remote = f"/tmp/hermit-freehand-{uuid.uuid4().hex}"
         extra = dict(binding.extra_body)
@@ -65,6 +81,7 @@ class Freehand(BaseAgent):
             "api_key_env": "FREEHAND_MODEL_KEY", "auth": "api_key", "workdir": str(environment.workspace),
             "stream": False, "prompt_cache_key": False, "context_window": binding.backend.context_window,
             "pricing_per_token": {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5},
+            **{key: self.settings[key] for key in RUNTIME_SETTINGS if key in self.settings},
         }
         if binding.backend.max_output_tokens is not None:
             config["max_output_tokens"] = binding.backend.max_output_tokens
@@ -87,7 +104,7 @@ class Freehand(BaseAgent):
         env = {"FREEHAND_SESSION": remote}
         if key:
             env["FREEHAND_MODEL_KEY"] = key
-        proc = environment.exec(["python3", "-I", f"{remote}/run.py"], env=env, stream=FREEHAND_STREAM,
+        proc = environment.exec(["python3", "-I", f"{remote}/run.py"], env=env, stream=FREEHAND_STREAM, track_bash_groups=True,
                                 by_fd={"FREEHAND_MODEL_KEY": "HERMIT_FREEHAND_KEY_FD"} if key else {})
         log = Path(self.settings["log"]) if self.settings.get("log") else (
             Path(tempfile.mkdtemp(prefix="hermit-freehand-log-")) / FREEHAND_STREAM)

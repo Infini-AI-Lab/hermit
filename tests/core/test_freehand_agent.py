@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import pytest
 from hermit.agent.acting.agent import load_agent
 from hermit.agent.base.interface import LoginFailed, make
 from hermit.agent.base.trajectory import FREEHAND_STREAM, log_steps
+from hermit.agent.model.usage import Ledger
+from hermit.config import Config
 from hermit.environment.base import ExecResult, Unsupported
 
 
@@ -31,11 +34,11 @@ class TaskEnvironment:
         shutil.copytree(source, self.session)
         self.target = target
 
-    def exec(self, command, *, env=None, stream=None, by_fd=None):
+    def exec(self, command, *, env=None, stream=None, by_fd=None, track_bash_groups=False):
         if command == ["id", "-un"]:
             return ExecResult(0, "test-user\n")
         assert command == ["python3", "-I", self.target + "/run.py"]
-        assert stream == FREEHAND_STREAM
+        assert stream == FREEHAND_STREAM and track_bash_groups
         assert env["FREEHAND_SESSION"] == self.target
         (secret_name, descriptor_name), = by_fd.items()
         read_fd, write_fd = os.pipe()
@@ -79,11 +82,11 @@ def endpoint(replies):
             thread.join()
 
 
-def agent_at(url, tmp_path):
+def agent_at(url, tmp_path, **settings):
     model = {"base_url": url, "model": "accounts/fireworks/models/deepseek-v4p1-flash",
              "api_key_env": "FREEHAND_TEST_KEY", "extra_body": {"reasoning_effort": "high"},
              "price": {"input": 1, "cached_input": 0.5, "output": 3}}
-    return load_agent("freehand", {"model": model}, tmp_path)
+    return load_agent("freehand", {"model": model, **settings}, tmp_path)
 
 
 def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usage(tmp_path, monkeypatch):
@@ -92,8 +95,9 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
     task = TaskEnvironment(tmp_path)
     command = 'test -z "$FREEHAND_TEST_KEY$FREEHAND_MODEL_KEY$HERMIT_FREEHAND_KEY_FD" && echo private-env-ok | tee marker'
     tool = {"id": "call1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+    final = "Marker\u2028written."
     turns = [("tool_calls", {"role": "assistant", "content": "", "tool_calls": [tool]}),
-             ("stop", {"role": "assistant", "content": "Marker written."})]
+             ("stop", {"role": "assistant", "content": final})]
     replies = [(200, {"choices": [{"finish_reason": reason, "message": message}],
                       "usage": {"prompt_tokens": 12, "prompt_tokens_details": {"cached_tokens": 4},
                                 "completion_tokens": 3}}) for reason, message in turns]
@@ -109,32 +113,83 @@ def test_a_freehand_turn_runs_bash_in_the_task_and_records_the_bound_models_usag
     assert str(task.session / "transcript.json") in first["messages"][0]["content"]
     assert task.instruction in str(first["messages"][1]["content"])
     assert (task.workspace / "marker").read_text() == "private-env-ok\n"
-    assert out.output == {"answer": "Marker written."}
+    assert out.output == {"answer": final}
     assert out.extra["finish_reason"] == "done" and out.api_speed["model_calls"] == 2
     assert out.tokens == 30 and out.cost_usd == pytest.approx(38 / 1_000_000)
     steps = log_steps(out.log)
     assert any(s.command == command and "private-env-ok" in s.output for s in steps)
-    assert steps[-1].text == "Marker written."
+    assert steps[-1].text == final
     assert len(agent.usage_of(out.log)) == 2
     assert "unit-secret-value" not in (out.log / FREEHAND_STREAM).read_text()
+    # The prefix Harbor retains if it ends the phase after request two started and before the provider answered.
+    lines = (out.log / FREEHAND_STREAM).read_text().splitlines()
+    last_start = max(i for i, line in enumerate(lines) if json.loads(line)["kind"] == "request_started")
+    (tmp_path / FREEHAND_STREAM).write_text("\n".join(lines[:last_start + 1]) + "\n")
+    interrupted = Ledger().add(agent.usage_of(tmp_path))
+    assert interrupted.calls() == 2 and interrupted.cost() is None and interrupted.tokens() == 15
 
 
-@pytest.mark.parametrize("status", [401, 404])
-def test_a_provider_rejection_ends_the_session_with_its_infrastructure_cause(tmp_path, monkeypatch, status):
+@pytest.mark.parametrize(("status", "code", "outcome"), [
+    (401, "invalid_api_key", "halt"), (404, "model_not_found", "model_rejected"),
+    (429, "billing_hard_limit_reached", "halt"), (400, "content_policy_violation", "session_failed"),
+])
+def test_a_provider_rejection_is_classified_by_its_cause(tmp_path, monkeypatch, status, code, outcome):
     pytest.importorskip("freehand", reason="requires the freehand extra")
     monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
     task = TaskEnvironment(tmp_path)
-    with endpoint([(status, {"error": {"message": "rejected"}})]) as (url, requests):
-        agent = agent_at(url, tmp_path)
-        if status == 401:
+    with endpoint([(status, {"error": {"message": "rejected", "code": code}})]) as (url, requests):
+        agent = agent_at(url, tmp_path, request_max_retries=0, stream_max_retries=0)
+        if outcome == "halt":
             with pytest.raises(LoginFailed):
                 agent.run({}, None, task)
         else:
             out = agent.run({}, None, task)
-            assert out.extra["infra"] == "model_rejected" and out.extra["infra_final"]
+            if outcome == "session_failed":
+                assert out.extra.get("session_failed") and "infra" not in out.extra
+            else:
+                assert out.extra["infra"] == outcome and out.extra["infra_final"]
     assert len(requests) == 1
 
 
 def test_freehand_requires_the_tasks_own_environment(tmp_path):
     with pytest.raises(Unsupported):
         make("freehand").run("hello", environment=tmp_path)
+
+
+@pytest.mark.parametrize(("limits", "reason"), [({"max_turns": 1}, "stopped_max_turns"),
+                                                ({"max_cost_usd": 0.000001}, "stopped_max_cost")])
+def test_the_configured_budget_stops_the_loop_after_the_context_tool_receives_the_public_task(tmp_path, monkeypatch,
+                                                                                              limits, reason):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "test-only")
+    task = TaskEnvironment(tmp_path)
+    call = {"id": "first", "type": "function", "function": {"name": "bash", "arguments": '{"command":"true"}'}}
+    reply = {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [call]}}],
+             "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+    adapter = tmp_path / "adapter"
+    (adapter / ".hermit").mkdir(parents=True)
+    (adapter / ".hermit/adapter.yaml").write_text(
+        "template: {id: unit-context, version: '1', contract: '2'}\nplugin-portable: false\n"
+        "structure: {learnable: [], fixed: [exports.yaml, context.py]}\n")
+    (adapter / "context.py").write_text("def render(query, task):\n    return {'text': 'Context for ' + task['instruction']}\n")
+    (adapter / "exports.yaml").write_text(
+        "context_tool: render\ntools:\n  - name: render\n    description: Render task context\n"
+        "    entrypoint: context.py:render\n    input_schema: {type: object}\n    output_schema: {type: object}\n")
+    with endpoint([(200, reply)]) as (url, requests):
+        out = agent_at(url, tmp_path, **limits).run({"id": "minimal"}, adapter, task)
+    assert len(requests) == 1 and out.extra["finish_reason"] == reason
+    assert "Context for " + task.instruction in str(requests[0][2]["messages"][1])
+
+
+def test_the_harbor_driver_has_no_model_key_and_a_container_cannot_use_the_hosts_loopback(tmp_path, monkeypatch):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    from hermit.isolate import task_environments
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-only")
+    path = Path(__file__).resolve().parents[2] / "examples/terminal_bench_4_0/baseline/freehand.yaml"
+    cfg = Config.load(path)
+    cfg.data["environment"]["harbor"]["jobs_dir"] = str(tmp_path / "jobs")
+    envs = task_environments(cfg)
+    assert "FIREWORKS_API_KEY" in envs.drop_env
+    cfg.data["agent"]["params"]["model"]["base_url"] = "http://127.0.0.1:8000/v1"
+    with pytest.raises(ValueError, match="loopback"):
+        task_environments(cfg)

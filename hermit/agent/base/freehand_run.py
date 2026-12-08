@@ -12,7 +12,8 @@ def main():
     from agent import Agent
 
     paths = ssl.get_default_verify_paths()
-    if not paths.cafile and not paths.capath and not os.environ.get("SSL_CERT_FILE"):
+    if (not os.environ.get("SSL_CERT_FILE") and not os.environ.get("SSL_CERT_DIR") and not paths.cafile
+            and not (paths.capath and any(Path(paths.capath).glob("*.0")))):
         # Some benchmark images ship Python/OpenSSL without a system trust store.
         os.environ["SSL_CERT_FILE"] = str(root / "ca-bundle.pem")
 
@@ -23,7 +24,7 @@ def main():
             key = f.read().rstrip("\n")
 
     def emit(kind, fields):
-        line = json.dumps({"kind": kind, **fields}, ensure_ascii=False)
+        line = json.dumps({"kind": kind, **fields})
         print(line.replace(key, "<MODEL_KEY>") if key else line, flush=True)
 
     class RecordedAgent(Agent):
@@ -32,6 +33,15 @@ def main():
         def credentials(self, force_refresh=False):
             # Freehand loads its provider configuration once. Only its HTTP client needs the descriptor's value.
             return (key, "api_key") if key else (None, "none")
+
+        def sending(self, body, key, cache_points=None):
+            super().sending(body, key, cache_points)
+            emit("request_started", {"request": self._req})
+
+        def _outcome(self, ok, **fields):
+            super()._outcome(ok, **fields)
+            if not ok:
+                emit("request_failed", {"request": self._req})
 
         def failure_text(self, exc):
             emit("provider_error", {"status": exc.status, "code": exc.code})

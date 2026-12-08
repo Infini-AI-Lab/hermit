@@ -111,6 +111,32 @@ TOKEN = "hermit-mark-"                  # each agent command's own word on its c
 PIDS = "/tmp/hermit-pid-"               # where each running command's process group leader is written (the runner's)
 
 
+def track_bash_groups(command: str, mark: str) -> str:
+    """Register the foreground bash groups a harness creates with setsid. Keep its native per-tool timeout and
+    leave services from completed commands alone. The registered leader keeps its unique token in argv until the
+    original bash finishes. The model's shell receives its original PATH and arguments."""
+    guard = f'''file={PIDS}${{0#{TOKEN}}}
+printf '%s\\n' "$$" > "$file" || exit 1
+if [ "$PPID" != "$HERMIT_BASH_PARENT_PID" ] || ! kill -0 "$PPID" 2>/dev/null; then exit 1; fi
+unset HERMIT_BASH_PARENT_PID
+"$@"
+rc=$?
+rm -f -- "$file"
+exit "$rc"'''
+    shim = f'''#!/bin/sh
+PATH=${{PATH#*:}}
+export PATH
+real=$(command -v bash) || exit 127
+exec "$real" -c {shlex.quote(guard)} "{TOKEN}{mark}-$$" "$real" "$@"'''
+    return f'''bin=$(mktemp -d "${{TMPDIR:-/tmp}}/hermit-bash-XXXXXXXX") || exit 1
+printf '%s\\n' {shlex.quote(shim)} > "$bin/bash" && chmod 700 "$bin/bash" || exit 1
+( export PATH="$bin:$PATH" HERMIT_BASH_PARENT_PID="$BASHPID"; exec {command} )
+rc=$?
+rm -f -- "$bin/bash"
+rmdir -- "$bin"
+exit "$rc"'''
+
+
 def kill_groups(pattern: str) -> str:
     """A shell line (run as root) that kills the process group of each agent command whose pid file `pattern`
     matches, as the runner's _stop_session killed a session's (each command runs under setsid: its group holds what
@@ -123,7 +149,8 @@ def kill_groups(pattern: str) -> str:
             "c=$(tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null); "
             "case \"$c\" in *\"$t-$m\"*) kill -KILL -$p 2>/dev/null; groups=\"$groups $p\"; "
             "files=\"$files $f\";; *) rm -f -- \"$f\";; esac; done; "
-            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do l=$(cat $s 2>/dev/null) || continue; "
+            "[ -n \"$groups\" ] || exit 0; "
+            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do IFS= read -r l 2>/dev/null < \"$s\" || continue; "
             "l=${l##*) }; set -- $l; for g in $groups; do [ \"$3\" = \"$g\" ] && [ \"$1\" != Z ] && [ \"$1\" != X ] "
             "&& left=1; done; done; if [ -z \"$left\" ]; then for f in $files; do rm -f -- \"$f\"; done; exit 0; fi; "
             "sleep 0.2; n=$((n+1)); done; exit 1")   # a group not confirmed gone keeps its file: tried again
@@ -377,6 +404,7 @@ class Driver:
         self.workdir: str | None = None                # the workspace there (the agent phase's working directory)
         self.has_timeout: bool | None = None
         self.mark = uuid.uuid4().hex                   # this environment's: each command's pid file starts with it
+        self.tracks_bash_groups = False
         self.agent_ops: set = set()                    # the agent's operations in flight
         self.transfers = asyncio.Lock()                # a transfer at a time, never beside the phase's end
         self.secrets: set = set()                      # the credentials the agent's commands were given (scrubbed)
@@ -588,7 +616,11 @@ class Driver:
             await asyncio.gather(*self.agent_ops, return_exceptions=True)
         async with self.transfers:
             try:
-                killed = await self.env.exec(kill_groups(f"{PIDS}{self.mark}-*"), cwd="/", user="root")
+                cleanup = kill_groups(f"{PIDS}{self.mark}-*")
+                if self.tracks_bash_groups:
+                    # A tool can register while the first sweep stops its parent. Sweep again after the parent is gone.
+                    cleanup = f"( {cleanup} ) && ( {cleanup} )"
+                killed = await self.env.exec(cleanup, cwd="/", user="root")
                 failed = None if killed.return_code == 0 else "an agent command's process group could not be ended"
             except Exception as exc:                     # noqa: BLE001 - the credentials removed all the same
                 failed = f"an agent command's process group could not be ended: {type(exc).__name__}: {exc}"
@@ -725,8 +757,12 @@ class Driver:
 
     async def exec(self, req: dict) -> dict:
         self._note_secrets(req)
-        return await self._run_command(req, str(req["command"]), req.get("timeout_sec"), req.get("user", None),
-                                       f"{self.mark}-{uuid.uuid4().hex[:8]}")
+        mark = f"{self.mark}-{uuid.uuid4().hex[:8]}"
+        command = str(req["command"])
+        if req.get("track_bash_groups"):
+            self.tracks_bash_groups = True
+            command = track_bash_groups(command, mark)
+        return await self._run_command(req, command, req.get("timeout_sec"), req.get("user"), mark)
 
     async def _run_command(self, req: dict, command: str, timeout, user, mark: str) -> dict:
         """The command under setsid in a process group of its own (the runner's launch), its leader's pid in a file

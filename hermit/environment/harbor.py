@@ -676,11 +676,14 @@ class HarborEnvironment(Environment):
         return PurePosixPath(self.workspace, *parts)
 
     def exec(self, command, *, cwd=None, env=None, timeout=None, stdin=None, user=None, by_fd=None,
-             stream: str | None = None, secret_env=()) -> ExecResult:
+             stream: str | None = None, secret_env=(), track_bash_groups=False) -> ExecResult:
         """A command in the task's main container (Environment.exec). `by_fd` ({a variable of `env`: the variable that
         names its descriptor}): each such secret reaches the command on a descriptor instead, out of every process's
         environment there (the driver's container_prologue). `stream`, a log name: the command's output is kept as it
-        runs, and is the agent log of that name should the phase end while it runs (a CLI's stream)."""
+        runs, and is the agent log of that name should the phase end while it runs (a CLI's stream).
+        `track_bash_groups` registers bash tools a single executable starts in new process groups for phase cleanup."""
+        if track_bash_groups and isinstance(command, str):
+            raise ValueError("tracking bash groups requires an executable and its argument list")
         if self.limits.readable or self.limits.hidden or self.limits.network is not None:
             raise Unsupported("a Harbor environment is the task's own: it takes no readable mounts, hidden paths or "
                               "network limits of Hermit's (the task's task.toml says what it reaches)")
@@ -692,6 +695,7 @@ class HarborEnvironment(Environment):
         reply = self._operate("exec", None if timeout is None else float(timeout) + 300, command=line,
                               cwd=str(self.path(cwd or "")), env={str(k): str(v) for k, v in (env or {}).items()},
                               timeout_sec=timeout, stdin=stdin, user=user, by_fd=dict(by_fd or {}),
+                              **({"track_bash_groups": True} if track_bash_groups else {}),
                               **({"stream": str(stream)} if stream else {}),
                               **({"secret_env": [str(n) for n in secret_env]} if secret_env else {}))
         return ExecResult(code=int(reply.get("code", -1)), output=str(reply.get("output") or ""),

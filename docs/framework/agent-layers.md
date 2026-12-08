@@ -63,6 +63,8 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 
 Freehand takes a chat-completions backend through `agent.model`. Its acting agent accepts static adapter context and a context tool. Freehand's own bash tool works in the task's workspace. Install the `freehand` extra in Hermit's environment. The task image needs bash and Python 3.9 or newer.
 
+Set native limits under `agent.freehand`. Supported keys are `max_turns`, `max_cost_usd`, `bash_timeout_s`, `tool_output_max_chars`, `image_max_bytes`, `status_line`, `retry_budget_s`, `request_max_retries` and `stream_max_retries`. Freehand applies `max_cost_usd` using its benchmark status-line prices. Hermit accounts for reported tokens using the model binding's prices. A request interrupted before the provider returns usage leaves the total cost unknown.
+
 API, the only one Layer 3 sees:
 
 ```text
