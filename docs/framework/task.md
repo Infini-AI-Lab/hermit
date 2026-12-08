@@ -290,7 +290,7 @@ tasks/<task>/
 
 Each task's row (its public half, what the agent is handed) holds the instruction, its settings and its metadata, and
 `harbor_task`, the directory's name; where its directory and tests are is its private half, which only the judge
-reads. `data.view: <file.py>:<function>` turns each row into the row the task set's agents and learners read instead
+reads. `data.view: <file.py>:<function>` also works with existing JSONL indexes. It turns each row into the row the task set's agents and learners read instead
 (a benchmark moved from a `tasks.jsonl` to task directories keeps its prompts and its learning material so); what a
 task asks of its environment is checked either way. A benchmark's `prepare.py` writes each task with
 `hermit.task.directory.write_task(<dir>, instruction, metadata={...}, environment={"network_mode": ...})`, whose
@@ -474,6 +474,8 @@ from the trial's files after the trial.
 A task row (`tasks.jsonl`, written by `python -m hermit.harbor.dataset index <tasks dir> --out tasks.jsonl
 [--rollouts k]`) names its directory as `harbor_task`, so a benchmark's split files apply with one rollout a task;
 `k` rollouts of a task are `k` rows (`<task>#<k>`). A directory of task directories as `data.tasks` works too.
+
+A benchmark can set `dataset.view` in its manifest to write only its public fields to the prepared JSONL, including smoke rows. The release files and their content hashes stay intact. Use the same idempotent `data.view` to read an index prepared by an earlier version.
 
 **Packaging a benchmark.** `python -m hermit.harbor.dataset prepare utils/benchmark.yaml` makes an example's data from
 the `dataset:` block of its benchmark file: the registry's tasks (`ref: <name>@<version>`, downloaded under

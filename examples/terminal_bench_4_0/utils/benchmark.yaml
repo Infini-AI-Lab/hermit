@@ -1,5 +1,6 @@
 dataset:
   ref: terminal-bench/terminal-bench@4.0.0
+  view: fields.py:public_task
   smoke: [session-window-debug]
   image_sizes: true
 tasks_dir: tasks

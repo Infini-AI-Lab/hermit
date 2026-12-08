@@ -28,7 +28,7 @@ hermit eval --config baseline/freehand.yaml --adapter none
 python -m hermit.harbor.report baseline/runs/freehand-deepseek-v41-flash/eval/none
 ```
 
-The prepared release has 66 task directories with content digests in `utils/dataset.lock`. Task rows expose public instructions and metadata. Harbor owns the tests, starts the verifier after the agent phase and applies each task's CPU, memory and network settings. The config keeps the task-defined build, verifier and eight-hour agent timeouts. Hermit reserves the last 60 seconds of the agent phase for returning the session. Its default setup allowance is 1,200 seconds. The Docker disk gate accounts for the size of each pinned main image. Some tasks also pull large verifier and service images. [Benchmark configuration](utils/benchmark.yaml)
+The prepared release has 66 task directories with content digests in `utils/dataset.lock`. Prepared task rows expose the instruction, task identity and environment settings. The same view applies when loading an older index. Author metadata, including solution and verifier explanations, stays in the original locked task directories. Harbor owns the tests, starts the verifier after the agent phase and applies each task's CPU, memory and network settings. The config keeps the task-defined build, verifier and eight-hour agent timeouts. Hermit reserves the last 60 seconds of the agent phase for returning the session. Its default setup allowance is 1,200 seconds. The Docker disk gate accounts for the size of each pinned main image. Some tasks also pull large verifier and service images. [Benchmark configuration](utils/benchmark.yaml)
 
 ## Comparison with the paper
 

@@ -1,5 +1,6 @@
 data:
   tasks: ../utils/tasks.jsonl
+  view: ../utils/fields.py:public_task
   train: ../utils/splits/smoke.txt
   test: ../utils/rows/eval.txt
 agent:

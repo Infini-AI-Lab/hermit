@@ -10,9 +10,10 @@ convention: what an agent is handed is `task.public`, which has no field for the
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 PRIVATE = "_private"            # a row's key for what only the judge reads (a task directory's tests are private too)
 
@@ -43,6 +44,16 @@ class Task:
     def given(self) -> dict:
         """What the acting agent is handed: a copy of the public half."""
         return dict(self.public)
+
+    def with_view(self, view: Callable[[dict], dict] | None) -> "Task":
+        """Apply the dataset's view to a copy of the public fields, keeping its id and judge-owned data."""
+        if view is None:
+            return self
+        public = view(deepcopy(self.given()))
+        if "id" in public and public["id"] != self.public.get("id", self.id):
+            raise ValueError(f"data.view gave the task {self.id!r} the id {public['id']!r}: "
+                             "a view keeps each task's id, or gives none")
+        return Task(self.id, public, self.private)
 
     def row(self) -> dict:
         """The task as a row again, what a judge is called with: the public half and, if any, the private one under
