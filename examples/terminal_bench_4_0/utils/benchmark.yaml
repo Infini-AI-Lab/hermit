@@ -1,0 +1,10 @@
+dataset:
+  ref: terminal-bench/terminal-bench@4.0.0
+  smoke: [session-window-debug]
+  image_sizes: true
+tasks_dir: tasks
+agent_timeout_sec: null
+verifier_timeout_multiplier: 1
+environment_build_timeout_multiplier: 1
+docker_cleanup: rmi_task_image
+image_sizes: image_sizes.json

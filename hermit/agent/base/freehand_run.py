@@ -1,0 +1,59 @@
+"""Entrypoint copied next to Freehand's stdlib runtime inside the task environment (Python 3.9+)."""
+import json
+import os
+from pathlib import Path
+import ssl
+import sys
+
+
+def main():
+    root = Path(__file__).resolve().parent
+    sys.path.insert(0, str(root / "src"))
+    from agent import Agent
+
+    paths = ssl.get_default_verify_paths()
+    if not paths.cafile and not paths.capath and not os.environ.get("SSL_CERT_FILE"):
+        # Some benchmark images ship Python/OpenSSL without a system trust store.
+        os.environ["SSL_CERT_FILE"] = str(root / "ca-bundle.pem")
+
+    key = None
+    key_fd = os.environ.pop("HERMIT_FREEHAND_KEY_FD", None)
+    if key_fd:
+        with os.fdopen(int(key_fd)) as f:
+            key = f.read().rstrip("\n")
+
+    def emit(kind, fields):
+        line = json.dumps({"kind": kind, **fields}, ensure_ascii=False)
+        print(line.replace(key, "<MODEL_KEY>") if key else line, flush=True)
+
+    class RecordedAgent(Agent):
+        """Mirror the upstream journal to the trial's live agent log, including usage before a timeout."""
+
+        def credentials(self, force_refresh=False):
+            # Freehand loads its provider configuration once. Only its HTTP client needs the descriptor's value.
+            return (key, "api_key") if key else (None, "none")
+
+        def failure_text(self, exc):
+            emit("provider_error", {"status": exc.status, "code": exc.code})
+            return super().failure_text(exc)
+
+        def journal(self, kind, **fields):
+            super().journal(kind, **fields)
+            if kind in ("model_call", "assistant", "finish", "transcript_edit"):
+                if kind == "finish":
+                    fields["summary"] = self.meta["finish_summary"]
+                emit(kind, fields)
+
+    agent = RecordedAgent(root)
+    agent.log_to_stderr = False
+
+    def observe(kind, data):
+        if kind == "tool_end":
+            emit(kind, data)
+
+    agent.observer = observe
+    return agent.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

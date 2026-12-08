@@ -1,0 +1,18 @@
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/smoke.txt
+  test: ../utils/rows/eval.txt
+agent:
+  base: freehand
+  model: {ref: fireworks/accounts/fireworks/models/deepseek-v4p1-flash, effort: high}
+  concurrency: 4
+environment:
+  harbor:
+    benchmark: ../utils/benchmark.yaml
+    jobs_dir: ~/.cache/hermit/harbor/jobs/tb40-freehand
+judge: {path: hermit.task.verify, name: environment}
+template: prompt-only@1.0
+task_info: ../utils/task-info
+evolver: {name: eval-only}
+trainer: {run_name: freehand-deepseek-v41-flash, output_dir: runs}
+eval: {repeats: 5}

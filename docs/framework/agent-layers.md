@@ -52,6 +52,7 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 | Base Agent | What it does |
 |---|---|
 | `react` | The framework's tool loop: call the model, run the tools it asks for, call it again |
+| `freehand` | Freehand's released single-bash loop with its editable transcript, inside a Harbor task environment |
 | `codex` | The Codex CLI, working in a workspace |
 | `claude` | The Claude Code CLI, working in a workspace |
 | `pi` | The Pi CLI, working in a workspace (no roles, no web search) |
@@ -59,6 +60,8 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 | `opencode` | The OpenCode CLI, working in a workspace (a model reference only; no roles, no web search) |
 | `dsh` | The DeepSeek Harness CLI, working in a workspace (no roles; web search only with a model on DeepSeek's own API) |
 | `hermes` | The Hermes Agent CLI, working in a workspace (a model reference only; no roles, no web search) |
+
+Freehand takes a chat-completions backend through `agent.model`. Its acting agent accepts static adapter context and a context tool. Freehand's own bash tool works in the task's workspace. Install the `freehand` extra in Hermit's environment. The task image needs bash and Python 3.9 or newer.
 
 API, the only one Layer 3 sees:
 

@@ -143,6 +143,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- The Freehand acting agent runs its released bash harness and editable transcript in a Harbor task environment.
+  The [Terminal-Bench 4.0 example](examples/terminal_bench_4_0/README.md) pins the dataset and includes a five-round DeepSeek V4.1 Flash baseline.
 - The AHE-Beta Adapter (AHE-Beta, arXiv:2611.24924, `examples/ahe_beta_adapter/`, `docs/methods/ahe_beta_adapter.md`):
   AHE-Beta's requirement-centered harness evolution confined to a Codex adapter. `utils/user.py`'s `UserCodexAgent`
   (a `CliAgent`) runs one Codex session in each task's Harbor environment while a simulated user, written against
