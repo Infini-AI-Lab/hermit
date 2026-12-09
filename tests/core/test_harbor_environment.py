@@ -3071,3 +3071,52 @@ def test_freehand_registers_only_headerless_network_mcp_servers_on_task_sidecars
                             text=True, capture_output=True, timeout=30)
     assert output.returncode == 0, output.stderr
     assert json.loads(output.stdout) == expected
+
+
+@pytest.mark.skipif(os.name != "posix" or not HARBOR_PYTHON.exists(), reason="needs POSIX and Harbor's venv")
+def test_separate_verifier_staging_preserves_directory_access_under_a_private_umask(tmp_path):
+    source = tmp_path / "submission"
+    package = source / "package"
+    nested = package / "nested"
+    private = source / "private"
+    nested.mkdir(parents=True)
+    private.mkdir()
+    package.chmod(0o755)
+    nested.chmod(0o751)
+    private.chmod(0o700)
+    (nested / "module.py").write_text("value = 7\n")
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    (package / "escape").symlink_to(outside, target_is_directory=True)
+    program = textwrap.dedent("""
+        import asyncio, importlib.util, json, os, stat, sys
+        from pathlib import Path
+        from harbor.trial import artifact_handler
+
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        drv = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = drv
+        spec.loader.exec_module(drv)
+
+        async def initialize():
+            drv.Driver(None)
+        asyncio.run(initialize())
+        source, dest = map(Path, sys.argv[2:])
+        modes = []
+        for mask in (0o077, 0o022):
+            os.umask(mask)
+            staging = dest / str(mask)
+            refused = artifact_handler.copy_via_tar(source, staging)
+            copied = staging / source.name
+            modes.append([stat.S_IMODE((copied / rel).stat().st_mode)
+                          for rel in ("package", "package/nested", "private")])
+            assert (copied / "package/nested/module.py").read_text() == "value = 7\\n"
+            assert refused and not (copied / "package/escape").is_symlink()
+            assert os.umask(mask) == mask
+        print(json.dumps(modes))
+    """)
+    proc = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", program, str(DRIVER_FILE), str(source),
+                           str(tmp_path / "stage")], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [[0o755, 0o751, 0o700]] * 2
+    assert outside.stat().st_mode & 0o777 == 0o700

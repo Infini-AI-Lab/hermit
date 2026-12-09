@@ -434,8 +434,33 @@ def task_sidecar_mcp_servers(req: dict) -> dict:
     return registered
 
 
+def copy_verifier_artifact(source: Path, target: Path) -> list[str]:
+    """Stage with Harbor's tar filter and retain the submitted directories' group/other read and search bits."""
+    from harbor.environments.tar_transfer import copy_via_tar
+
+    refused = copy_via_tar(source, target)
+    if source.is_symlink() or not source.is_dir():
+        return refused
+
+    # Python's tar data filter discards directory modes, leaving the host umask to decide whether the
+    # verifier's unprivileged workers can traverse the submission. Harbor keeps the staging parent private.
+    access = {os.path.relpath(path, source): os.fstat(fd).st_mode & 0o055
+              for path, _, _, fd in os.fwalk(source, follow_symlinks=False)}
+    copied = target / source.name
+    for path, _, _, fd in os.fwalk(copied, topdown=False, follow_symlinks=False):
+        original = access.get(os.path.relpath(path, copied))
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if original is not None and (mode & 0o055) != original:
+            os.fchmod(fd, (mode & ~0o055) | original)
+    return refused
+
+
 class Driver:
     def __init__(self, out):
+        # This interpreter serves one trial. Harbor 0.25 stages separate-verifier artifacts through this hook.
+        from harbor.trial import artifact_handler
+        if os.name == "posix" and hasattr(artifact_handler, "copy_via_tar"):
+            artifact_handler.copy_via_tar = copy_verifier_artifact
         self.out = out
         self.trial: Trial | None = None
         self.task_mcp_servers: dict = {}
