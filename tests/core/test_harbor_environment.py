@@ -3074,16 +3074,19 @@ def test_freehand_registers_only_headerless_network_mcp_servers_on_task_sidecars
 
 
 @pytest.mark.skipif(os.name != "posix" or not HARBOR_PYTHON.exists(), reason="needs POSIX and Harbor's venv")
-def test_separate_verifier_staging_preserves_directory_access_under_a_private_umask(tmp_path):
+def test_separate_verifier_staging_preserves_submitted_directory_access_across_host_umasks(tmp_path):
     source = tmp_path / "submission"
     package = source / "package"
     nested = package / "nested"
     private = source / "private"
+    shared = source / "shared"
     nested.mkdir(parents=True)
     private.mkdir()
+    shared.mkdir()
     package.chmod(0o755)
     nested.chmod(0o751)
     private.chmod(0o700)
+    shared.chmod(0o775)
     (nested / "module.py").write_text("value = 7\n")
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o700)
@@ -3103,13 +3106,13 @@ def test_separate_verifier_staging_preserves_directory_access_under_a_private_um
         asyncio.run(initialize())
         source, dest = map(Path, sys.argv[2:])
         modes = []
-        for mask in (0o077, 0o022):
+        for mask in (0o077, 0o022, 0o002, 0o000):
             os.umask(mask)
             staging = dest / str(mask)
             refused = artifact_handler.copy_via_tar(source, staging)
             copied = staging / source.name
             modes.append([stat.S_IMODE((copied / rel).stat().st_mode)
-                          for rel in ("package", "package/nested", "private")])
+                          for rel in ("package", "package/nested", "private", "shared")])
             assert (copied / "package/nested/module.py").read_text() == "value = 7\\n"
             assert refused and not (copied / "package/escape").is_symlink()
             assert os.umask(mask) == mask
@@ -3118,5 +3121,10 @@ def test_separate_verifier_staging_preserves_directory_access_under_a_private_um
     proc = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", program, str(DRIVER_FILE), str(source),
                            str(tmp_path / "stage")], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout) == [[0o755, 0o751, 0o700]] * 2
+    assert json.loads(proc.stdout) == [
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o775],
+        [0o755, 0o751, 0o700, 0o775],
+    ]
     assert outside.stat().st_mode & 0o777 == 0o700

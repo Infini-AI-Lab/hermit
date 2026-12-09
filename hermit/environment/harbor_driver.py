@@ -444,14 +444,18 @@ def copy_verifier_artifact(source: Path, target: Path) -> list[str]:
 
     # Python's tar data filter discards directory modes, leaving the host umask to decide whether the
     # verifier's unprivileged workers can traverse the submission. Harbor keeps the staging parent private.
-    access = {os.path.relpath(path, source): os.fstat(fd).st_mode & 0o055
+    access = {os.path.relpath(path, source): os.fstat(fd).st_mode & 0o077
               for path, _, _, fd in os.fwalk(source, follow_symlinks=False)}
     copied = target / source.name
     for path, _, _, fd in os.fwalk(copied, topdown=False, follow_symlinks=False):
         original = access.get(os.path.relpath(path, copied))
         mode = stat.S_IMODE(os.fstat(fd).st_mode)
-        if original is not None and (mode & 0o055) != original:
-            os.fchmod(fd, (mode & ~0o055) | original)
+        if original is not None:
+            # A shared host umask can also give the staged copy write access absent from the submission.
+            writable = mode & original & 0o022
+            desired = (mode & ~0o077) | (original & 0o055) | writable
+            if desired != mode:
+                os.fchmod(fd, desired)
     return refused
 
 
