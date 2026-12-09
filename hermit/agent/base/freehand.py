@@ -88,6 +88,10 @@ class Freehand(BaseAgent):
             "pricing_per_token": {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5},
             **{key: self.settings[key] for key in RUNTIME_SETTINGS if key in self.settings},
         }
+        # Freehand exposes registered servers through bash. Keep Harbor's public sidecar endpoints in the
+        # session settings so the runtime can read them without changing its tool schema or prompt.
+        if servers := getattr(environment, "started", {}).get("task_mcp_servers"):
+            config["mcp_servers"] = servers
         workdir = config["workdir"]
         if not isinstance(workdir, str) or not PurePosixPath(workdir).is_absolute():
             raise ValueError("Freehand workdir must be an absolute path in the task container")

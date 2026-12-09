@@ -346,7 +346,31 @@ def test_the_harbor_driver_has_no_model_key_and_a_container_cannot_use_the_hosts
     cfg.data["environment"]["harbor"].update(harbor=sys.executable, jobs_dir=str(tmp_path / "jobs"))
     envs = task_environments(cfg)
     assert "FIREWORKS_API_KEY" in envs.drop_env
-    assert envs.start_request(tmp_path, tmp_path, "test")["task_image_skills"]
+    request = envs.start_request(tmp_path, tmp_path, "test")
+    assert request["task_image_skills"] and request["task_network_mcp"]
     cfg.data["agent"]["params"]["model"]["base_url"] = "http://127.0.0.1:8000/v1"
     with pytest.raises(ValueError, match="loopback"):
         task_environments(cfg)
+
+
+def test_bash_can_read_a_registered_task_sidecar_without_a_new_model_tool(tmp_path, monkeypatch):
+    pytest.importorskip("freehand", reason="requires the freehand extra")
+    monkeypatch.setenv("FREEHAND_TEST_KEY", "unit-secret-value")
+    env = TaskEnvironment(tmp_path)
+    server = {"url": "http://browser:3080/sse", "transport": "sse"}
+    env.started = {"task_mcp_servers": {"browser": server}}
+    command = ('''python3 -c 'import json, sys; print(json.load(sys.stdin)["mcp_servers"]["browser"]["url"])' '''
+               '< "$FREEHAND_SESSION/config.json"')
+    tool_call = {"id": "endpoint", "type": "function",
+                 "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+    replies = [(200, {"choices": [{"finish_reason": "tool_calls", "message": {
+        "role": "assistant", "content": "", "tool_calls": [tool_call]}}]}),
+               (200, {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Done"}}]})]
+    with endpoint(replies) as (url, requests):
+        agent_at(url, tmp_path).run({}, None, env)
+    assert len(requests) == 2
+    first, second = [call[2] for call in requests]
+    assert [spec["function"]["name"] for spec in first["tools"]] == ["bash"]
+    assert server["url"] not in json.dumps(first["messages"])
+    assert any(server["url"] in str(message["content"]) for message in second["messages"] if message["role"] == "tool")
+    assert json.loads((env.session / "config.json").read_text())["mcp_servers"] == {"browser": server}

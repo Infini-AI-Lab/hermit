@@ -3034,3 +3034,40 @@ def test_a_sessions_placeholder_usage_in_an_error_is_no_report(tmp_path, monkeyp
             return 0.0
 
     assert _error_usage(Client(), ChatHTTPError(504, zero.encode(), {})) == []
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_freehand_registers_only_headerless_network_mcp_servers_on_task_sidecars(tmp_path):
+    sse = 'name="browser"\ntransport="sse"\nurl="http://browser:3080/sse"\n'
+    other = 'name="other"\ntransport="stdio"\ncommand="other"\n'
+    cases = [("sse", sse, True), ("streamable-http", sse.replace('"sse"', '"streamable-http"'), True),
+             ("headers", sse + 'headers={Authorization="Bearer ${TEST_SIDE_TOKEN}"}\n', False), ("stdio", other, False),
+             ("mixed", sse + "[[environment.mcp_servers]]\n" + other, False),
+             ("external", sse.replace("http://browser:", "http://external.example:"), False),
+             ("credentials", sse.replace("http://browser:", "http://user:example@browser:"), False),
+             ("query", sse.replace('/sse"', '/sse?key=example"'), False),
+             ("main", sse.replace("http://browser:", "http://main:"), False)]
+    requests, expected = [], []
+    for name, declaration, supported in cases:
+        task = tmp_path / name
+        (task / "environment").mkdir(parents=True)
+        (task / "environment/docker-compose.yaml").write_text("services:\n  main: {}\n  browser: {}\n")
+        (task / "task.toml").write_text("[[environment.mcp_servers]]\n" + declaration)
+        req = {"task_dir": str(task), "task_image_skills": True, "task_network_mcp": True}
+        requests.append(req)
+        expected.append({"browser": {"url": "http://browser:3080/sse", "transport": name}} if supported else {})
+    for changes in ({"task_network_mcp": False}, {"environment": {"type": "modal"}}):
+        requests.append({**requests[0], **changes})
+        expected.append({})
+    script = textwrap.dedent("""
+        import importlib.util, json, sys
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        driver = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = driver
+        spec.loader.exec_module(driver)
+        print(json.dumps([driver.task_sidecar_mcp_servers(req) for req in json.load(sys.stdin)]))
+    """)
+    output = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", script, str(DRIVER_FILE)], input=json.dumps(requests),
+                            text=True, capture_output=True, timeout=30)
+    assert output.returncode == 0, output.stderr
+    assert json.loads(output.stdout) == expected

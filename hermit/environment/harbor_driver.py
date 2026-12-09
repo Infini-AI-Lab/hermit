@@ -56,11 +56,13 @@ import tempfile
 import time
 import traceback
 import uuid
+from urllib.parse import urlsplit
 
 from harbor.agents.base import BaseAgent
 from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
 from harbor.models.agent.name import AgentName
+from harbor.models.task.config import TaskConfig as TaskDefinition
 from harbor.models.task.verifier_mode import resolve_task_verifier_mode
 from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig, TrialConfig, VerifierConfig
 from harbor.models.trial.paths import EnvironmentPaths
@@ -392,10 +394,51 @@ class TaskImageSkillsBridge(HermitBridge):
     capabilities = AgentCapabilities(skills=True)
 
 
+class TaskSidecarMCPBridge(TaskImageSkillsBridge):
+    """Give the shell runtime the task's registered, headerless HTTP endpoints on its Docker network."""
+    capabilities = AgentCapabilities(skills=True, mcp_servers=True)
+
+
+def task_sidecar_mcp_servers(req: dict) -> dict:
+    """Only task-declared Compose sidecars can be exposed through this shell bridge."""
+    env = req.get("environment") or {}
+    if not (req.get("task_network_mcp") and req.get("task_image_skills")) or env.get("type", "docker") != "docker":
+        return {}
+    task = Path(req["task_dir"])
+    compose = task / "environment" / "docker-compose.yaml"
+    if env.get("import_path") or not compose.is_file():
+        return {}
+    servers = TaskDefinition.model_validate_toml((task / "task.toml").read_text()).environment.mcp_servers
+    if not servers:
+        return {}
+    import yaml
+    try:
+        document = yaml.safe_load(compose.read_text())
+    except yaml.YAMLError:
+        return {}
+    if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
+        return {}
+    services = document["services"].keys() - {"main"}
+    registered = {}
+    for server in servers:
+        if server.transport not in ("sse", "streamable-http") or server.headers or server.command or server.args:
+            return {}
+        try:
+            url = urlsplit(server.url or "")
+            if (url.scheme not in ("http", "https") or url.hostname not in services or url.username is not None
+                    or url.password is not None or url.query or url.fragment or url.port == 0):
+                return {}
+        except ValueError:
+            return {}
+        registered[server.name] = {"url": server.url, "transport": server.transport}
+    return registered
+
+
 class Driver:
     def __init__(self, out):
         self.out = out
         self.trial: Trial | None = None
+        self.task_mcp_servers: dict = {}
         self.run_task: asyncio.Task | None = None
         self.installs: list = []
         self.installed: dict = {}
@@ -431,6 +474,9 @@ class Driver:
         agent = {k: v for k, v in (req.get("agent") or {}).items() if k in AGENT_FIELDS and v is not None}
         fields = {k: v for k, v in (req.get("trial") or {}).items() if k in TRIAL_FIELDS and v is not None}
         bridge = f"{MODULE}:TaskImageSkillsBridge" if req.get("task_image_skills") else BRIDGE
+        self.task_mcp_servers = task_sidecar_mcp_servers(req)
+        if self.task_mcp_servers:
+            bridge = f"{MODULE}:TaskSidecarMCPBridge"
         config = TrialConfig(task=TaskConfig(path=Path(req["task_dir"])), trial_name=req["trial_name"],
                              trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=bridge, **agent),
                              environment=EnvironmentConfig(**(req.get("environment") or {})),
@@ -575,6 +621,7 @@ class Driver:
             "trial_dir": str(trial.paths.trial_dir), "os": str(trial.task.config.environment.os.value),
             "verifier_mode": resolve_task_verifier_mode(trial.task.config).value, "instruction": instruction,
             "agent_network": str(getattr(plan.agent_phase.network_mode, "value", plan.agent_phase.network_mode)),
+            **({"task_mcp_servers": self.task_mcp_servers} if self.task_mcp_servers else {}),
             "installed": self.installed, "bins": self.bins})
         cancelled = False
         try:
