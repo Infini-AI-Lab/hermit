@@ -103,6 +103,9 @@ class FunctionAgent(Agent):
 
 def builtin(name: str):
     """The built-in agent classes, imported on demand."""
+    if name == "freehand":
+        from hermit.agent.acting.freehand import FreehandAgent
+        return FreehandAgent
     if name == "react":
         from hermit.agent.acting.react import ReactAgent
         return ReactAgent
@@ -123,7 +126,7 @@ def builtin(name: str):
     return None
 
 
-BUILTIN_NAMES = ("react", "codex", "claude-code", "pi", "mini-swe-agent", "opencode", "dsh", "hermes", "cli",
+BUILTIN_NAMES = ("react", "freehand", "codex", "claude-code", "pi", "mini-swe-agent", "opencode", "dsh", "hermes", "cli",
                  "answer")
 
 
@@ -149,12 +152,8 @@ def supports_of(name: str, base: Path, params: dict | None = None, *, may_import
     its class; a task's own class or function only when `may_import` (it runs on this machine anyway), else None."""
     factory = builtin(str(name))
     if factory is not None:
-        if str(name) == "react":
-            from hermit.agent.acting.react import ReactAgent
-            return ReactAgent.supports
-        if str(name) == "answer":
-            from hermit.agent.acting.answer import AnswerAgent
-            return AnswerAgent.supports
+        if isinstance(factory, type):
+            return factory.supports
         from hermit.agent.acting.workspace import CliAgent
         return CliAgent.supports
     if not may_import:

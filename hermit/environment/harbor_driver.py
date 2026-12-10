@@ -3,10 +3,10 @@ library only (never hermit), and speaks JSON lines on its stdin and stdout.
 
     <harbor venv>/bin/python -I harbor_driver.py        # hermit.environment.harbor starts it, one per task
 
-Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check (a task's skills or MCP servers, a
-Windows container: refused for this bridge), the environment's start (the prebuilt image pulled or the Dockerfile
-built, its build timeout and multiplier, the healthcheck), the agent's setup (under Harbor's setup timeout, the
-baseline network policy, the agent user), the agent phase (the task's agent network policy, its user, its timeout),
+Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check, the environment's start (the
+prebuilt image pulled or the Dockerfile built, its build timeout and multiplier, the healthcheck), the agent's setup
+(under Harbor's setup timeout, the baseline network policy, the agent user), the agent phase (the task's agent network
+policy, its user, its timeout),
 the verifier (`[verifier] environment_mode` shared or separate, the tests uploaded only now, its timeout), the
 environment's stop, result.json and the scrub of the trial's files.
 The agent in it is HermitBridge, a Harbor agent with no logic of its own (an external agent, as Harbor calls one):
@@ -56,10 +56,13 @@ import tempfile
 import time
 import traceback
 import uuid
+from urllib.parse import urlsplit
 
 from harbor.agents.base import BaseAgent
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
 from harbor.models.agent.name import AgentName
+from harbor.models.task.config import TaskConfig as TaskDefinition
 from harbor.models.task.verifier_mode import resolve_task_verifier_mode
 from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig, TrialConfig, VerifierConfig
 from harbor.models.trial.paths import EnvironmentPaths
@@ -111,6 +114,32 @@ TOKEN = "hermit-mark-"                  # each agent command's own word on its c
 PIDS = "/tmp/hermit-pid-"               # where each running command's process group leader is written (the runner's)
 
 
+def track_bash_groups(command: str, mark: str) -> str:
+    """Register the foreground bash groups a harness creates with setsid. Keep its native per-tool timeout and
+    leave services from completed commands alone. The registered leader keeps its unique token in argv until the
+    original bash finishes. The model's shell receives its original PATH and arguments."""
+    guard = f'''file={PIDS}${{0#{TOKEN}}}
+printf '%s\\n' "$$" > "$file" || exit 1
+if [ "$PPID" != "$HERMIT_BASH_PARENT_PID" ] || ! kill -0 "$PPID" 2>/dev/null; then exit 1; fi
+unset HERMIT_BASH_PARENT_PID
+"$@"
+rc=$?
+rm -f -- "$file"
+exit "$rc"'''
+    shim = f'''#!/bin/sh
+PATH=${{PATH#*:}}
+export PATH
+real=$(command -v bash) || exit 127
+exec "$real" -c {shlex.quote(guard)} "{TOKEN}{mark}-$$" "$real" "$@"'''
+    return f'''bin=$(mktemp -d "${{TMPDIR:-/tmp}}/hermit-bash-XXXXXXXX") || exit 1
+printf '%s\\n' {shlex.quote(shim)} > "$bin/bash" && chmod 700 "$bin/bash" || exit 1
+( export PATH="$bin:$PATH" HERMIT_BASH_PARENT_PID="$BASHPID"; exec {command} )
+rc=$?
+rm -f -- "$bin/bash"
+rmdir -- "$bin"
+exit "$rc"'''
+
+
 def kill_groups(pattern: str) -> str:
     """A shell line (run as root) that kills the process group of each agent command whose pid file `pattern`
     matches, as the runner's _stop_session killed a session's (each command runs under setsid: its group holds what
@@ -123,7 +152,8 @@ def kill_groups(pattern: str) -> str:
             "c=$(tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null); "
             "case \"$c\" in *\"$t-$m\"*) kill -KILL -$p 2>/dev/null; groups=\"$groups $p\"; "
             "files=\"$files $f\";; *) rm -f -- \"$f\";; esac; done; "
-            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do l=$(cat $s 2>/dev/null) || continue; "
+            "[ -n \"$groups\" ] || exit 0; "
+            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do IFS= read -r l 2>/dev/null < \"$s\" || continue; "
             "l=${l##*) }; set -- $l; for g in $groups; do [ \"$3\" = \"$g\" ] && [ \"$1\" != Z ] && [ \"$1\" != X ] "
             "&& left=1; done; done; if [ -z \"$left\" ]; then for f in $files; do rm -f -- \"$f\"; done; exit 0; fi; "
             "sleep 0.2; n=$((n+1)); done; exit 1")   # a group not confirmed gone keeps its file: tried again
@@ -359,10 +389,85 @@ class HermitBridge(BaseAgent):
         await DRIVER.phase(instruction, environment)
 
 
+class TaskImageSkillsBridge(HermitBridge):
+    """The agent reads a task image's skills in place with its shell. No agent-level skills are injected."""
+    capabilities = AgentCapabilities(skills=True)
+
+
+class TaskSidecarMCPBridge(TaskImageSkillsBridge):
+    """Give the shell runtime the task's registered, headerless HTTP endpoints on its Docker network."""
+    capabilities = AgentCapabilities(skills=True, mcp_servers=True)
+
+
+def task_sidecar_mcp_servers(req: dict) -> dict:
+    """Only task-declared Compose sidecars can be exposed through this shell bridge."""
+    env = req.get("environment") or {}
+    if not (req.get("task_network_mcp") and req.get("task_image_skills")) or env.get("type", "docker") != "docker":
+        return {}
+    task = Path(req["task_dir"])
+    compose = task / "environment" / "docker-compose.yaml"
+    if env.get("import_path") or not compose.is_file():
+        return {}
+    servers = TaskDefinition.model_validate_toml((task / "task.toml").read_text()).environment.mcp_servers
+    if not servers:
+        return {}
+    import yaml
+    try:
+        document = yaml.safe_load(compose.read_text())
+    except yaml.YAMLError:
+        return {}
+    if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
+        return {}
+    services = document["services"].keys() - {"main"}
+    registered = {}
+    for server in servers:
+        if server.transport not in ("sse", "streamable-http") or server.headers or server.command or server.args:
+            return {}
+        try:
+            url = urlsplit(server.url or "")
+            if (url.scheme not in ("http", "https") or url.hostname not in services or url.username is not None
+                    or url.password is not None or url.query or url.fragment or url.port == 0):
+                return {}
+        except ValueError:
+            return {}
+        registered[server.name] = {"url": server.url, "transport": server.transport}
+    return registered
+
+
+def copy_verifier_artifact(source: Path, target: Path) -> list[str]:
+    """Stage with Harbor's tar filter and retain the submitted directories' group/other read and search bits."""
+    from harbor.environments.tar_transfer import copy_via_tar
+
+    refused = copy_via_tar(source, target)
+    if source.is_symlink() or not source.is_dir():
+        return refused
+
+    # Python's tar data filter discards directory modes, leaving the host umask to decide whether the
+    # verifier's unprivileged workers can traverse the submission. Harbor keeps the staging parent private.
+    access = {os.path.relpath(path, source): os.fstat(fd).st_mode & 0o077
+              for path, _, _, fd in os.fwalk(source, follow_symlinks=False)}
+    copied = target / source.name
+    for path, _, _, fd in os.fwalk(copied, topdown=False, follow_symlinks=False):
+        original = access.get(os.path.relpath(path, copied))
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if original is not None:
+            # A shared host umask can also give the staged copy write access absent from the submission.
+            writable = mode & original & 0o022
+            desired = (mode & ~0o077) | (original & 0o055) | writable
+            if desired != mode:
+                os.fchmod(fd, desired)
+    return refused
+
+
 class Driver:
     def __init__(self, out):
+        # This interpreter serves one trial. Harbor 0.25 stages separate-verifier artifacts through this hook.
+        from harbor.trial import artifact_handler
+        if os.name == "posix" and hasattr(artifact_handler, "copy_via_tar"):
+            artifact_handler.copy_via_tar = copy_verifier_artifact
         self.out = out
         self.trial: Trial | None = None
+        self.task_mcp_servers: dict = {}
         self.run_task: asyncio.Task | None = None
         self.installs: list = []
         self.installed: dict = {}
@@ -377,6 +482,7 @@ class Driver:
         self.workdir: str | None = None                # the workspace there (the agent phase's working directory)
         self.has_timeout: bool | None = None
         self.mark = uuid.uuid4().hex                   # this environment's: each command's pid file starts with it
+        self.tracks_bash_groups = False
         self.agent_ops: set = set()                    # the agent's operations in flight
         self.transfers = asyncio.Lock()                # a transfer at a time, never beside the phase's end
         self.secrets: set = set()                      # the credentials the agent's commands were given (scrubbed)
@@ -396,8 +502,12 @@ class Driver:
             raise RuntimeError("the trial is already started")
         agent = {k: v for k, v in (req.get("agent") or {}).items() if k in AGENT_FIELDS and v is not None}
         fields = {k: v for k, v in (req.get("trial") or {}).items() if k in TRIAL_FIELDS and v is not None}
+        bridge = f"{MODULE}:TaskImageSkillsBridge" if req.get("task_image_skills") else BRIDGE
+        self.task_mcp_servers = task_sidecar_mcp_servers(req)
+        if self.task_mcp_servers:
+            bridge = f"{MODULE}:TaskSidecarMCPBridge"
         config = TrialConfig(task=TaskConfig(path=Path(req["task_dir"])), trial_name=req["trial_name"],
-                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=BRIDGE, **agent),
+                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=bridge, **agent),
                              environment=EnvironmentConfig(**(req.get("environment") or {})),
                              verifier=VerifierConfig(**(req.get("verifier") or {})), job_id=uuid.uuid4(), **fields)
         try:
@@ -540,6 +650,7 @@ class Driver:
             "trial_dir": str(trial.paths.trial_dir), "os": str(trial.task.config.environment.os.value),
             "verifier_mode": resolve_task_verifier_mode(trial.task.config).value, "instruction": instruction,
             "agent_network": str(getattr(plan.agent_phase.network_mode, "value", plan.agent_phase.network_mode)),
+            **({"task_mcp_servers": self.task_mcp_servers} if self.task_mcp_servers else {}),
             "installed": self.installed, "bins": self.bins})
         cancelled = False
         try:
@@ -588,7 +699,11 @@ class Driver:
             await asyncio.gather(*self.agent_ops, return_exceptions=True)
         async with self.transfers:
             try:
-                killed = await self.env.exec(kill_groups(f"{PIDS}{self.mark}-*"), cwd="/", user="root")
+                cleanup = kill_groups(f"{PIDS}{self.mark}-*")
+                if self.tracks_bash_groups:
+                    # A tool can register while the first sweep stops its parent. Sweep again after the parent is gone.
+                    cleanup = f"( {cleanup} ) && ( {cleanup} )"
+                killed = await self.env.exec(cleanup, cwd="/", user="root")
                 failed = None if killed.return_code == 0 else "an agent command's process group could not be ended"
             except Exception as exc:                     # noqa: BLE001 - the credentials removed all the same
                 failed = f"an agent command's process group could not be ended: {type(exc).__name__}: {exc}"
@@ -725,8 +840,12 @@ class Driver:
 
     async def exec(self, req: dict) -> dict:
         self._note_secrets(req)
-        return await self._run_command(req, str(req["command"]), req.get("timeout_sec"), req.get("user", None),
-                                       f"{self.mark}-{uuid.uuid4().hex[:8]}")
+        mark = f"{self.mark}-{uuid.uuid4().hex[:8]}"
+        command = str(req["command"])
+        if req.get("track_bash_groups"):
+            self.tracks_bash_groups = True
+            command = track_bash_groups(command, mark)
+        return await self._run_command(req, command, req.get("timeout_sec"), req.get("user"), mark)
 
     async def _run_command(self, req: dict, command: str, timeout, user, mark: str) -> dict:
         """The command under setsid in a process group of its own (the runner's launch), its leader's pid in a file

@@ -143,6 +143,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
+  revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
+  and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
+  baselines and the AHE Adapter in Terminal-Bench 2.0's protocol (ten iterations over every task's rollouts #1 and #2,
+  every adapter tested on #3 and #4) cover Codex and Claude Code. Nothing outside `examples/` changes but the
+  benchmark's place in the example tests and the docs' lists.
+- The Freehand acting agent runs its released bash harness and editable transcript in a Harbor task environment.
+  The [Terminal-Bench 4.0 example](examples/terminal_bench_4_0/README.md) pins the dataset and includes a five-round DeepSeek V4.1 Flash baseline.
 - The AHE-Beta Adapter (AHE-Beta, arXiv:2611.24924, `examples/ahe_beta_adapter/`, `docs/methods/ahe_beta_adapter.md`):
   AHE-Beta's requirement-centered harness evolution confined to a Codex adapter. `utils/user.py`'s `UserCodexAgent`
   (a `CliAgent`) runs one Codex session in each task's Harbor environment while a simulated user, written against
@@ -157,6 +165,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
+  release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
+  release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
+  collected as `model.patch` (what Hermit's deployment of an adapter writes left out) and applied in a fresh container
+  of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
+  no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
+  No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
 - `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
   pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
@@ -407,6 +422,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Changed
 
+- A relative `dataset.registry_path` of a benchmark file (`python -m hermit.harbor.dataset prepare`), outside a git
+  registry, is the benchmark file's folder's, as `dataset.data` is; before, it was the working directory's.
 - A chat request through a CLI session follows a stated contract, on Codex as on Claude Code: what a session cannot do
   (tools, sampling, non-text parts, another model) is a 400, not dropped; `max_tokens` is accepted and said not to apply
   (`unapplied` in the reply); `llm.unapplied` accepts a named field going unapplied.

@@ -16,10 +16,11 @@ agent:
   concurrency: 4
   timeout_min: null           # a sandboxed task call that runs longer is stopped and recorded as an error; null: none
   params: {}                  # Layer 3: the Acting Agent's own settings (docs/framework/agent-layers.md)
-  base: null                  # Layer 2: codex | claude | pi | mini-swe-agent | opencode | dsh | hermes | react, or
+  base: null                  # Layer 2: codex | claude | pi | mini-swe-agent | opencode | dsh | hermes | freehand | react, or
                               # direct (Layer 1's single model call, for a task's own loop); its settings go in a
                               # section of its name
   model: null                 # Layer 1: a <backend>/<model> reference, or {ref | name, login, effort, price, ...}
+  freehand: null
   codex: null
   claude: null
   pi: null

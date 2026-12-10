@@ -7,11 +7,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 import pytest
 import yaml
 
+from hermit.common import load_callable
+from hermit.environment.harbor import HarborEnvironments
 from hermit.harbor import dataset
+from hermit.task.benchmark import Benchmark
+from hermit.trainer.rollout import _infra_output
 
 
 # What a download leaves in its data directory: the set's directory and the record of its source.
@@ -81,6 +86,31 @@ def benchmark(root: Path, **block) -> Path:
     spec = {"ref": "demo@1.0", "data": str(root / "data"), "split": {"train": 2, "val": 1, "test": "rest", "seed": 0},
             "smoke": ["beta"], **block}
     return write(utils / "benchmark.yaml", yaml.safe_dump({"tasks_dir": "tasks", "dataset": spec}))
+
+
+@pytest.mark.parametrize("display", [None, "second"])
+def test_a_public_view_keeps_the_original_harbor_task_for_verification(tmp_path, display):
+    source = tmp_path / "data"
+    first = make_task(source, "first")
+    make_task(source, "second")
+    manifest = benchmark(tmp_path, view="fields.py:project", split="in_sample", smoke=["first"])
+    write(manifest.parent / "fields.py",
+          "def project(row):\n"
+          "    public = {'id': row['id'], 'instruction': row['instruction']}\n"
+          + (f"    public['harbor_task'] = {display!r}\n" if display else "") + "    return public\n")
+    view = load_callable("fields.py:project", manifest.parent)
+    legacy = tmp_path / "legacy.jsonl"
+    dataset.write_jsonl([{**row, "_private": {"harbor_task": None}} for row in dataset.index(source)], legacy)
+    dataset.prepare(manifest)
+    prepared = manifest.parent / "tasks.jsonl"
+    environments = HarborEnvironments({"harbor": sys.executable, "tasks_dir": str(source)}, base=tmp_path)
+    for task in (Benchmark.load(source, view=view).tasks["first"], Benchmark.load(legacy, view=view).tasks["first"],
+                 Benchmark.load(prepared).tasks["first"], Benchmark.load(prepared, view=view).tasks["first#0"]):
+        assert task.given().get("harbor_task") == display
+        assert environments.task_dir(task) == first
+        assert environments.task_dir(task.row()) == first
+        failure = _infra_output(task, "host_failed", "setup failed", 0, ran=False)
+        assert failure.output["harbor_task"] == display
 
 
 def manifest(size_a: int, size_b: int) -> str:
@@ -198,6 +228,7 @@ def test_another_registrys_download_of_the_ref_is_never_taken_for_the_benchmarks
         dataset.prepare(second, download_fn=registry, log=lambda m: None)
     assert registry.calls == 4 and not {"dataset.lock", "tasks", "tasks.jsonl"} & {
         p.name for p in second.parent.iterdir()}
+
     # the same source again reuses it; the lock beside a file whose repo changed is a mismatch, unless --force
     assert dataset.prepare(first, download_fn=registry, log=lambda m: None)["reused"] is True
     moved = benchmark(tmp_path / "a", data=str(tmp_path / "fresh"), repo="https://example.com/c.git")
@@ -205,6 +236,34 @@ def test_another_registrys_download_of_the_ref_is_never_taken_for_the_benchmarks
         dataset.prepare(moved, download_fn=registry, log=lambda m: None)
     dataset.prepare(moved, download_fn=registry, force=True, log=lambda m: None)
     assert json.loads((moved.parent / "dataset.lock").read_text())["source"]["repo"] == "https://example.com/c.git"
+
+
+def test_a_relative_registry_path_is_the_benchmark_files_folders_and_the_lock_keeps_its_spelling(tmp_path,
+                                                                                                 monkeypatch):
+    """A registry.json kept beside the benchmark file (SWE-bench Pro V2's, whose tasks are in no registry) reaches
+    Harbor as a path under the file's folder, whatever the working directory, as `data` does; a git registry's
+    registry_path is the repo's own and goes to Harbor as it is spelled, and so does an absolute one. The lock records
+    the relative path as spelled, which names no path of this machine."""
+    monkeypatch.setenv(dataset.TASKS_ROOT_ENV, str(tmp_path / "root"))
+    monkeypatch.chdir(tmp_path)
+    given = []
+
+    def download(ref, output, *, harbor, repo=None, registry_url=None, registry_path=None, overwrite=False):
+        given.append(registry_path)
+        return Registry()(ref, output)
+    monkeypatch.setattr(dataset, "download", download)
+    local = benchmark(tmp_path / "local", data=None, registry_path="registry.json")
+    dataset.prepare(local, log=lambda m: None)
+    assert given[-1] == str(local.parent / "registry.json")
+    assert json.loads((local.parent / "dataset.lock").read_text())["source"] == {
+        "ref": "demo@1.0", "registry_path": "registry.json"}
+    dataset.prepare(benchmark(tmp_path / "git", data=None, repo="https://example.com/a.git",
+                              registry_path="sets/registry.json"), log=lambda m: None)
+    assert given[-1] == "sets/registry.json"
+    absolute = str(tmp_path / "elsewhere" / "registry.json")
+    dataset.prepare(benchmark(tmp_path / "abs", data=None, registry_path=absolute), log=lambda m: None)
+    assert given[-1] == absolute
+    assert dataset.registry_path({}, tmp_path) is None
 
 
 def test_benchmarks_of_one_ref_whose_patches_differ_never_patch_each_others_tasks(tmp_path, monkeypatch):

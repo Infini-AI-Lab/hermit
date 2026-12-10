@@ -268,7 +268,7 @@ itself (B).
 | `task.toml` limits | applied by Harbor; Hermit adds the agent's model hosts to `allowed_hosts` | the agent's timeout and the network applied by Hermit; a task that needs more memory than `environment.resources.memory_mb` is refused; `cpus` is not applied |
 | Harbor at run time | needed (in a venv of its own) | not needed (`hermit/task/directory.py` reads the format) |
 | Not supported yet (refused) | the adapter's tools, the agent's mounts, `prepare` and `collect`, multi-step tasks | files placed in the agent's workspace before it starts, multi-step tasks |
-| Examples | `terminal_bench_2_0`, `terminal_bench_science`, `swebench_verified`, `deepswe`, `algotune`, `labbench`, `officeqa_harbor`, `officeqa/gepa/run_codex_harbor.yaml` | `libero`, `robosuite`, `robodojo_sim`, `clbench_*`, `servelearnbench`, `agentdyn`, `agentdojo`, `officeqa` |
+| Examples | `terminal_bench_2_0`, `terminal_bench_2_1`, `terminal_bench_science`, `swebench_verified`, `swebench_pro_v2`, `deepswe`, `algotune`, `labbench`, `officeqa_harbor`, `officeqa/gepa/run_codex_harbor.yaml` | `libero`, `robosuite`, `robodojo_sim`, `clbench_*`, `servelearnbench`, `agentdyn`, `agentdojo`, `officeqa` |
 
 The task format is the same, so a task set of B moves to A when its tasks need stricter isolation: give each task's
 `environment/` a Dockerfile (or a `docker_image`) and the run config `environment.harbor`. OfficeQA runs both ways:
@@ -290,7 +290,7 @@ tasks/<task>/
 
 Each task's row (its public half, what the agent is handed) holds the instruction, its settings and its metadata, and
 `harbor_task`, the directory's name; where its directory and tests are is its private half, which only the judge
-reads. `data.view: <file.py>:<function>` turns each row into the row the task set's agents and learners read instead
+reads. `data.view: <file.py>:<function>` also works with existing JSONL indexes. It turns each row into the row the task set's agents and learners read instead
 (a benchmark moved from a `tasks.jsonl` to task directories keeps its prompts and its learning material so); what a
 task asks of its environment is checked either way. A benchmark's `prepare.py` writes each task with
 `hermit.task.directory.write_task(<dir>, instruction, metadata={...}, environment={"network_mode": ...})`, whose
@@ -474,6 +474,11 @@ from the trial's files after the trial.
 A task row (`tasks.jsonl`, written by `python -m hermit.harbor.dataset index <tasks dir> --out tasks.jsonl
 [--rollouts k]`) names its directory as `harbor_task`, so a benchmark's split files apply with one rollout a task;
 `k` rollouts of a task are `k` rows (`<task>#<k>`). A directory of task directories as `data.tasks` works too.
+
+A benchmark can set `dataset.view` in its manifest to select the public fields written to the prepared JSONL,
+including smoke rows. If the view hides or renames `harbor_task`, Hermit keeps the original directory name for the
+runner in `_private.harbor_task`. The release files retain their content hashes. Set the same idempotent `data.view`
+to read an index prepared by an earlier version.
 
 **Packaging a benchmark.** `python -m hermit.harbor.dataset prepare utils/benchmark.yaml` makes an example's data from
 the `dataset:` block of its benchmark file: the registry's tasks (`ref: <name>@<version>`, downloaded under

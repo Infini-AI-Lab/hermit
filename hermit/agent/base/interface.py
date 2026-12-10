@@ -93,13 +93,16 @@ class BaseAgent(ABC):
 def make(name: str, settings: dict | None = None, model: Any = None) -> BaseAgent:
     """A Base Agent by name: react, or a CLI (codex, claude, pi, ...). A single model call is no agent:
     hermit.agent.model.direct.Direct."""
+    if name == "freehand":
+        from hermit.agent.base.freehand import Freehand
+        return Freehand(settings, model)
     if name == "react":
         from hermit.agent.base.react import React
         return React(settings, model)
     from hermit.agent.base.cli import CLIS
     if name in CLIS:
         return CLIS[name](settings, model)
-    known = ["react", *dict.fromkeys(c.backend for c in CLIS.values())]
+    known = ["react", "freehand", *dict.fromkeys(c.backend for c in CLIS.values())]
     if name == "direct":
         raise ValueError("direct is a single model call, not a Base Agent: hermit.agent.model.direct.Direct")
     raise ValueError(f"no Base Agent {name!r}: {', '.join(known[:-1])} or {known[-1]}")
