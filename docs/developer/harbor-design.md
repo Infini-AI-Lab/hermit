@@ -62,6 +62,12 @@ ones still running when the phase ends. `upload` and `download` take the same pa
 Harbor's file copies (an upload is given to the agent user). Commands are accepted only during
 the agent phase.
 
+Freehand starts each bash tool in its own process group for per-command timeouts. Its launch sets
+`track_bash_groups=True` so the bridge also stops an active tool group before Harbor collects artifacts.
+The tool runs with its original arguments and shell search path. The Fireworks key in the example passes
+on a descriptor to Freehand's provider client. The driver removes the bound key variable from the environment
+it supplies to Docker Compose.
+
 ## Two kinds of agent
 
 The commands a CLI's model asks for do not pass through the bridge: the CLI runs in the container, like a terminal
