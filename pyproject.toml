@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+freehand = ["freehand-ai==0.1.3", "certifi"]
 # The bubblewrap sandboxes show the framework's environment: what is installed here is what agents and learners can
 # import (python -m pip install "hermit-harness[sandbox]").
 sandbox = ["numpy>=1.26", "pandas>=2.2", "scipy>=1.13", "torch>=2.8"]

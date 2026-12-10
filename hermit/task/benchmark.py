@@ -6,8 +6,8 @@
 
 `data.tasks` is a `tasks.jsonl` (one row per task, every field public) or a directory of task directories in
 Harbor's format (hermit.task.directory: each task's instruction and settings public, its tests private);
-`data.rollouts: k` makes k rows of each directory task (`<task>#1..k`); `data.view: <file.py>:<function>` turns a
-directory task's row into the row the task set's agents and learners read (what its tasks.jsonl held, say).
+`data.rollouts: k` makes k rows of each directory task (`<task>#1..k`). `data.view: <file.py>:<function>` selects
+the public fields the task set's agents and learners read from either source.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class Benchmark:
         if Path(tasks).is_dir():
             return cls(tasks_of(Path(tasks), rollouts=int(rollouts), view=view), splits)
         data = TaskData(tasks, None, None, None)
-        return cls({tid: Task.from_row(row) for tid, row in data.tasks.items()}, splits)
+        return cls({tid: Task.from_row(row).with_view(view) for tid, row in data.tasks.items()}, splits)
 
     @classmethod
     def from_config(cls, config) -> "Benchmark":

@@ -973,6 +973,41 @@ def _driver_function(name: str, **space):
     return space[name]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Harbor's Linux process group cleanup reads /proc")
+def test_a_hard_cancel_stops_the_foreground_bash_group_before_verification(tmp_path):
+    """Freehand 0.1.3 starts its bash tool with setsid. Killing only the harness leaves that command running."""
+    import contextlib
+    import shlex
+    import signal
+    import time
+
+    prefix = str(tmp_path / "pid-")
+    runner = _driver_function("track_bash_groups", TOKEN="hermit-mark-", PIDS=prefix, shlex=shlex)
+    cleanup = _driver_function("kill_groups", TOKEN="hermit-mark-", PIDS=prefix)
+    child = tmp_path / "foreground"
+    bash_command = f"echo $$ > {shlex.quote(str(child))}; exec sleep 45"
+    program = f"import subprocess; subprocess.run(['bash', '-lc', {bash_command!r}], start_new_session=True)"
+    command = runner(shlex.join([sys.executable, "-c", program]), "test")
+    harness = subprocess.Popen(["bash", "-c", command], start_new_session=True, env={**os.environ, "TMPDIR": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 8
+        while not (child.exists() and child.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pid = int(child.read_text())
+        os.killpg(harness.pid, signal.SIGKILL)
+        harness.wait(timeout=5)
+        subprocess.run(["sh", "-c", cleanup(f"{prefix}test-*")], check=True, timeout=8)
+        stat = Path(f"/proc/{pid}/stat")
+        assert not stat.exists() or stat.read_text().rsplit(") ", 1)[1].split()[0] in ("Z", "X")
+    finally:
+        if harness.poll() is None:
+            os.killpg(harness.pid, signal.SIGKILL)
+            harness.wait(timeout=5)
+        if child.exists() and child.read_text().strip():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(child.read_text()), signal.SIGKILL)
+
+
 def test_the_agents_logs_are_copied_for_the_verifier_never_through_a_link_left_there(tmp_path):
     """safe_copy: a link the agent put in /logs/agent, a folder it shares with this machine, is replaced, never written
     through, and so is one it puts there while the copy runs (a background process of the agent's): a file where the
@@ -1921,15 +1956,21 @@ def test_the_driver_stops_unblocked_kills_cancelled_clients_and_keeps_a_verdict_
             await asyncio.wait_for(d.stop(), 5)          # a live trial (a start watchdog): cancelled, nothing raised
             out.append(live.cancelled())
             d.run_task = None
+            started = asyncio.get_running_loop().create_future()
             async def waits():
                 p = await asyncio.create_subprocess_exec("sleep", "30", stdout=asyncio.subprocess.PIPE)
-                held.append(p)
+                started.set_result(p)
                 await p.communicate()
-            held = []
-            t = asyncio.create_task(waits()); await asyncio.sleep(0.3); t.cancel()
+            t = asyncio.create_task(waits())
+            child = await asyncio.wait_for(started, 10)
+            t.cancel()
             await asyncio.gather(t, return_exceptions=True)
-            await asyncio.sleep(0.2)
-            out.append(held[0].returncode is not None)
+            try:
+                out.append(await asyncio.wait_for(child.wait(), 5) is not None)
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
             class Failing:
                 async def ensure_system_dependencies(self, env, packages): raise RuntimeError("mirror down")
             d.installs, d.repaired = [{{"packages": ["python3"]}}], True
@@ -2993,3 +3034,97 @@ def test_a_sessions_placeholder_usage_in_an_error_is_no_report(tmp_path, monkeyp
             return 0.0
 
     assert _error_usage(Client(), ChatHTTPError(504, zero.encode(), {})) == []
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_freehand_registers_only_headerless_network_mcp_servers_on_task_sidecars(tmp_path):
+    sse = 'name="browser"\ntransport="sse"\nurl="http://browser:3080/sse"\n'
+    other = 'name="other"\ntransport="stdio"\ncommand="other"\n'
+    cases = [("sse", sse, True), ("streamable-http", sse.replace('"sse"', '"streamable-http"'), True),
+             ("headers", sse + 'headers={Authorization="Bearer ${TEST_SIDE_TOKEN}"}\n', False), ("stdio", other, False),
+             ("mixed", sse + "[[environment.mcp_servers]]\n" + other, False),
+             ("external", sse.replace("http://browser:", "http://external.example:"), False),
+             ("credentials", sse.replace("http://browser:", "http://user:example@browser:"), False),
+             ("query", sse.replace('/sse"', '/sse?key=example"'), False),
+             ("main", sse.replace("http://browser:", "http://main:"), False)]
+    requests, expected = [], []
+    for name, declaration, supported in cases:
+        task = tmp_path / name
+        (task / "environment").mkdir(parents=True)
+        (task / "environment/docker-compose.yaml").write_text("services:\n  main: {}\n  browser: {}\n")
+        (task / "task.toml").write_text("[[environment.mcp_servers]]\n" + declaration)
+        req = {"task_dir": str(task), "task_image_skills": True, "task_network_mcp": True}
+        requests.append(req)
+        expected.append({"browser": {"url": "http://browser:3080/sse", "transport": name}} if supported else {})
+    for changes in ({"task_network_mcp": False}, {"environment": {"type": "modal"}}):
+        requests.append({**requests[0], **changes})
+        expected.append({})
+    script = textwrap.dedent("""
+        import importlib.util, json, sys
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        driver = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = driver
+        spec.loader.exec_module(driver)
+        print(json.dumps([driver.task_sidecar_mcp_servers(req) for req in json.load(sys.stdin)]))
+    """)
+    output = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", script, str(DRIVER_FILE)], input=json.dumps(requests),
+                            text=True, capture_output=True, timeout=30)
+    assert output.returncode == 0, output.stderr
+    assert json.loads(output.stdout) == expected
+
+
+@pytest.mark.skipif(os.name != "posix" or not HARBOR_PYTHON.exists(), reason="needs POSIX and Harbor's venv")
+def test_separate_verifier_staging_preserves_submitted_directory_access_across_host_umasks(tmp_path):
+    source = tmp_path / "submission"
+    package = source / "package"
+    nested = package / "nested"
+    private = source / "private"
+    shared = source / "shared"
+    nested.mkdir(parents=True)
+    private.mkdir()
+    shared.mkdir()
+    package.chmod(0o755)
+    nested.chmod(0o751)
+    private.chmod(0o700)
+    shared.chmod(0o775)
+    (nested / "module.py").write_text("value = 7\n")
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    (package / "escape").symlink_to(outside, target_is_directory=True)
+    program = textwrap.dedent("""
+        import asyncio, importlib.util, json, os, stat, sys
+        from pathlib import Path
+        from harbor.trial import artifact_handler
+
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        drv = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = drv
+        spec.loader.exec_module(drv)
+
+        async def initialize():
+            drv.Driver(None)
+        asyncio.run(initialize())
+        source, dest = map(Path, sys.argv[2:])
+        modes = []
+        for mask in (0o077, 0o022, 0o002, 0o000):
+            os.umask(mask)
+            staging = dest / str(mask)
+            refused = artifact_handler.copy_via_tar(source, staging)
+            copied = staging / source.name
+            modes.append([stat.S_IMODE((copied / rel).stat().st_mode)
+                          for rel in ("package", "package/nested", "private", "shared")])
+            assert (copied / "package/nested/module.py").read_text() == "value = 7\\n"
+            assert refused and not (copied / "package/escape").is_symlink()
+            assert os.umask(mask) == mask
+        print(json.dumps(modes))
+    """)
+    proc = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", program, str(DRIVER_FILE), str(source),
+                           str(tmp_path / "stage")], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o775],
+        [0o755, 0o751, 0o700, 0o775],
+    ]
+    assert outside.stat().st_mode & 0o777 == 0o700
