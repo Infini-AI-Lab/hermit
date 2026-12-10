@@ -10,7 +10,7 @@ all 113 tasks against the same acting agent with no adapter.
 
 | Folder | What it runs |
 |---|---|
-| `utils/benchmark.yaml` | the task set and the settings every config shares: each task's own 5,400 s, no network for the agent but its model's, the disk gate, each image removed after its task |
+| `utils/benchmark.yaml` | the task set and the settings every config shares: each task's own 5,400 s, no network for the agent but its model's, the disk gate, each image removed after its task (its layers: [Prepare](#prepare)) |
 | `utils/patches.py` | Hermit's deployment of the adapter left out of the commits DeepSWE grades |
 | `utils/judge.py` | the verifier's reward as the score, its grader's crash (reward -1) never a score |
 | `baseline/` | `codex.yaml`, `claude.yaml`: `hermit eval` on the 113 tasks, with no adapter or with an adapter directory |
@@ -29,7 +29,20 @@ It downloads the 113 tasks from the Harbor hub, runs `patches.py` on them, check
 `utils/tasks.jsonl` (one row per task, and the smoke rows `mashumaro-flattened-dataclass-fields#0`, a Python task, and
 `tengo-callable-instance-isolation#0`, a Go one), `utils/splits/` (`test.txt`: all 113) and `utils/image_sizes.json`.
 Each task's image is pulled from `public.ecr.aws/d3j8x8q7/swe-bench-202605` when its trial starts, the verifier's built
-on it with the hidden tests, and removed after it: 0.75 to 2.5 GB compressed each, about 111 GB for the 113.
+on it with the hidden tests, and both images are removed after it: 0.75 to 2.5 GB compressed each, about 111 GB for the
+113. The task image's layers stay on disk after it, held by Docker's build cache for the verifier's image built on
+them, until the builder's garbage collection (`builder.gc` in the Docker daemon's configuration) or `docker builder
+prune` frees them.
+
+Every run pulls the images again (but the layers the build cache still holds), and again for each of `eval.repeats`:
+up to about 111 GB a run from Amazon ECR Public, which serves a machine that has not signed in 500 GB a month and then
+refuses it. Past that, the trials still to start end as infra, and the arms of the transfer are compared on different
+tasks. Before the runs of more than one arm or repeat, sign in with an AWS account (5 TB a month), or keep the images
+where the disk holds them (`environment.harbor.docker_cleanup=images_keep`):
+
+```bash
+aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+```
 
 ## How a task is graded
 
@@ -50,15 +63,17 @@ Two things are Hermit's:
 - `utils/judge.py`: DeepSWE's verifier writes reward -1 when its grader crashed (no test graded), which the environment
   judge would score as the agent's -1. The judge records such a trial as no score (`Unscored`): `python -m
   hermit.harbor.report` counts it as infra, apart from the trials its pass@1 is over, and `hermit eval`'s `mean_score`
-  counts it as 0. The run does not run it again by itself. To grade it, run `hermit eval` again on its row under a run
-  of its own, not the eval's (the same run name would write over the eval's `results.jsonl` and `summary.json`):
+  counts it as 0. The run does not run it again by itself. To grade it, run `hermit eval` again on its row with the
+  eval's own `--adapter` (`none`, or the same adapter directory), under a run of its own, not the eval's (the same run
+  name would write over the eval's `results.jsonl` and `summary.json`):
 
   ```bash
-  hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter none data.test=<a file naming the row> \
+  hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter <the eval's> data.test=<a file naming the row> \
     trainer.run_name=<p>-rerun environment.harbor.jobs_dir=~/.cache/hermit/harbor/jobs/deepswe-<p>-rerun
   ```
 
-  The eval's folder still counts the row as infra; the rerun's folder holds its score.
+  The eval's folder still counts the row as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's name>/`)
+  holds its score.
 
 ## Baseline
 
@@ -88,12 +103,21 @@ hermit eval --config examples/deepswe/baseline/codex.yaml --adapter "$PWD/exampl
 hermit eval --config examples/deepswe/baseline/codex.yaml --adapter "$PWD/hermit/adapter/templates/ahe"
 ```
 
+The first tests the evolved adapter, the second AHE's seed (the template's own adapter), each in its own
+`runs/codex-baseline/eval/<directory name>/` (`ahe-final-codex/`, `ahe/`). The Claude Code config takes
+`ahe-final-claude`.
+
 ## Known limits
 
 - DeepSWE recommends its own runner, Pier; its tasks are Harbor's format and run here on Harbor 0.25.0, whose separate
   verifier and collect commands they need.
 - A task's container gets 2 CPUs and 8 GB, and its verifier as much again while it runs: the configs run 4 tasks at a
   time.
+- The agent's phase reaches its model's hosts alone, an allowlist that Harbor's local Docker environment enforces with
+  its egress control (an nftables sidecar). Harbor turns that on only after a probe container, given 30 s, finds the
+  host's kernel able to (`CONFIG_NFT_FIB_INET`, or no `/proc/config.gz` to tell). Where the probe fails (a kernel
+  without it, or a Docker daemon too busy to start a container in 30 s), no task's environment starts ("cannot change
+  network policy after start") and every trial ends as infra.
 
 ## Results
 

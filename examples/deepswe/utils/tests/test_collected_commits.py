@@ -5,6 +5,7 @@ tmp_path standing in for the agent's container (its /app and /logs/artifacts rew
 a file of its own). No network, no Harbor, no Docker."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -155,10 +156,13 @@ def lines(path: Path) -> list[str]:
 
 
 def test_the_locked_tasks_are_the_hubs_113_and_every_one_is_a_test_task():
+    """The lock pins the patch by its file's digest: prepare refuses the tasks of a patches.py edited without a new
+    lock, which this catches before anyone's prepare does."""
     lock = json.loads((UTILS / "dataset.lock").read_text())
     tasks = sorted(lock["tasks"])
     assert len(tasks) == 113 and lock["source"]["ref"] == "datacurve/deep-swe-1-1@1"
     assert lock["source"]["patch"]["hook"] == "patches.py:exclude_deployment"
+    assert lock["source"]["patch"]["sha256"] == hashlib.sha256((UTILS / "patches.py").read_bytes()).hexdigest()
     assert lines(UTILS / "splits" / "test.txt") == tasks
     smoke = lines(UTILS / "splits" / "smoke.txt")
     assert len(smoke) == 2 and {row.removesuffix("#0") for row in smoke} <= set(tasks)

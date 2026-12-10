@@ -20,7 +20,8 @@ dataset:
 tasks_dir: tasks                       # the 113 task directories (prepare's link, outside the checkout)
 agent_timeout_sec: null                # each task's own limit (5,400 s for every task)
 docker_cleanup: rmi_task_image         # a task's image is removed after its rollout: the 113 images are about 111 GB
-                                       # compressed (0.75-2.5 GB each)
+                                       # compressed (0.75-2.5 GB each); their layers stay in Docker's build cache
+                                       # (the verifier's image is built on them) until the builder's GC frees them
 image_sizes: image_sizes.json          # the disk gate keeps room for the images still to be pulled
 disk_gate_gb: 25                       # no environment starts with less than this free on Docker's data root
 disk_gate_wait_s: 21600

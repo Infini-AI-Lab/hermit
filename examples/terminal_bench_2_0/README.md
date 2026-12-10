@@ -112,7 +112,7 @@ Debugger: a hold longer than that ends the session, a Debugger attempt as failed
 Evolve Agent with the edits it made so far kept (none, when the hold took its whole clock). `trainer.call_timeout_min` (a week) bounds a step's
 learners, waits included.
 
-To test the final adapter on another benchmark (SWE-bench Verified and Terminal-Bench-Science do so), write it out
+To test the final adapter on another benchmark (SWE-bench Verified, DeepSWE and Terminal-Bench-Science do so), write it out
 as a directory, one for each profile, under the run's git-ignored `runs/` (`mkdir` refuses a folder that exists, so
 an earlier export is never mixed in):
 
