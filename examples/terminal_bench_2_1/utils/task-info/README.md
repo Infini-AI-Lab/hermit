@@ -15,9 +15,10 @@ working directory as `hermit deploy` lays it out for that CLI:
 - every file of the adapter but `.hermit/` is copied to `hermit/<adapter id>/`;
 - `ADAPTER.md` is the agent's instructions: a block of the working directory's `AGENTS.md` (Codex) or `CLAUDE.md`
   (Claude Code), after a line that names the folder above; an `AGENTS.md` or `CLAUDE.md` the image already had stays;
-- `exports.yaml` connects the rest in the CLI's own places: skills, roles (sub-agents), hooks (run on the CLI's
-  lifecycle events, from the adapter's folder; python3 is installed for them where the image lacks it) and tools
-  (served from outside the container, as an MCP server of the session).
+- `exports.yaml` connects the rest in the CLI's own places: skills, roles (sub-agents) and hooks (run on the CLI's
+  lifecycle events, from the adapter's folder; python3 is installed for them where the image lacks it). An adapter
+  with tools is refused here: the framework's tool server runs outside the task's container, out of the session's
+  reach.
 
 Hooks and scripts run inside the task's container with what its image has: a shell, python3, and the image's own
 tools; assume no other packages. A task's container gets 1 to 4 CPUs and 2 to 8 GB of memory, and the machine running
