@@ -19,7 +19,8 @@ Hermit's agents are its own, not the release's locked agents, so the patch does 
   stood at before the agent's first move of HEAD (the first entry of HEAD's reflog; the images inspected ship it empty),
   so that work the agent committed is graded too, and with `--binary`, so that a binary file the agent changed applies;
   git's output is pinned (no color, no external diff or text conversion, the a/ and b/ prefixes) and the agent's
-  fsmonitor is not run, whatever the repository's configuration says; the files Hermit's deployment of the adapter puts
+  fsmonitor is not run, whatever the repository's configuration says, and the base commit is written beside the patch
+  (`model.base`); the files Hermit's deployment of the adapter puts
   at the repository's root (`DEPLOYED`: the adapter's folder, AGENTS.md or CLAUDE.md, the CLI's settings, skills and
   roles, the deployment's record, the hooks' audit) are left out, so that every arm is graded on the agent's change
   alone. Until the patch is whole and in place, `collect-failed` says the capture did not finish: a capture that fails
@@ -28,7 +29,8 @@ Hermit's agents are its own, not the release's locked agents, so the patch does 
 - `tests/test.sh`: before its own first step in the repository, the patch applied as `patch_replay` applies it
   (`git apply`, then a three-way apply, then `patch --fuzz=3`); an empty patch (the agent changed nothing) applies
   nothing, which scores 0 as the empty patch does in the release gate. When the capture failed or never finished
-  (`collect-failed`, or no patch at all), it writes `collect_failed` in reward.json and stops, and the example's judge
+  (`collect-failed`, or no patch at all), or its base is not this container's HEAD (a base taken wrongly would grade
+  another change), it writes `collect_failed` in reward.json and stops, and the example's judge
   (utils/judge.py) records the trial as no score: a change that was never collected is not the agent's 0. The rest of
   the verifier is the release's, unchanged.
 
@@ -50,19 +52,22 @@ DEPLOYED = ("hermit", "AGENTS.md", "CLAUDE.md", ".codex", ".claude", ".mcp.json"
             ".hermit-hooks", "tool-calls.jsonl")
 EXCLUDE = " ".join(f"':(exclude){p}'" for p in DEPLOYED)
 FAILED = "/logs/artifacts/collect-failed"     # in place of the patch while the change is not collected
-GIT = "git -c core.fsmonitor=false"            # the agent's fsmonitor (a command git would run) never runs here
+BASE = "/logs/artifacts/model.base"           # the commit the patch is against
+GIT = "git -c core.fsmonitor="                 # off: the agent's fsmonitor, a command git would run (empty: a path
+                                              # unset before git 2.36, false after)
 DIFF = "--binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/"  # whatever git config says
 # The agent's change, as the locked agents capture it (every file added, changed or removed, staged, diffed against a
 # base), against the commit before the agent's first move of HEAD (the first entry of HEAD's reflog; none: HEAD). It is
 # staged in an index of its own, a copy of the agent's (none: HEAD's tree), so the agent's index (and a lock a git
 # command it ran left on it) neither breaks the capture nor is changed by it. FAILED is written first and removed only
-# once the patch is whole and in place (written beside it, then moved): a step that fails (no repository, a reflog whose
-# first entry names no commit, a git step) writes its reason there, and a capture Harbor stops at its timeout_sec leaves
-# it as it was, never a patch cut short. A directory the agent left at either path is removed first. Harbor runs collect
-# commands best-effort (its trial.py), so the verifier, not the exit status, carries the failure to the verdict (APPLY).
+# once the patch is whole and in place (written beside it, with its base commit, then moved): a step that fails (no
+# repository, a reflog whose first entry names no commit, a git step) writes its reason there, and a capture Harbor
+# stops at its timeout_sec leaves it as it was, never a patch cut short. A directory the agent left at either path is
+# removed first. Harbor runs collect commands best-effort (its trial.py), so the verifier, not the exit status, carries
+# the failure to the verdict (APPLY).
 COLLECT = (
     'out=/logs/artifacts; mkdir -p "$out"; '
-    'rm -rf "$out/model.patch" "$out/model.patch.partial" "$out/collect-failed"; '
+    'rm -rf "$out/model.patch" "$out/model.patch.partial" "$out/model.base" "$out/collect-failed"; '
     'echo "the capture did not finish" > "$out/collect-failed"; '
     'failed() { echo "$1" > "$out/collect-failed"; echo "collect failed: $1"; exit 1; }; '
     'git config --global --add safe.directory /app 2>/dev/null; '
@@ -82,6 +87,7 @@ COLLECT = (
     f'GIT_INDEX_FILE="$idx" {GIT} diff --cached {DIFF} "$base" -- . {EXCLUDE} '
     '> "$out/model.patch.partial" '
     '|| { rm -f "$out/model.patch.partial"; failed "git diff failed"; }; '
+    'git rev-parse "$base^{commit}" > "$out/model.base" || failed "the base commit could not be written"; '
     'mv -f "$out/model.patch.partial" "$out/model.patch" || failed "the patch could not be put in place"; '
     'rm -f "$out/collect-failed" "$idx" "$idx.lock"; wc -c < "$out/model.patch"')
 COLLECT_BLOCK = ("\n# Hermit's patch (examples/swebench_pro_v2/utils/patches.py): the agent's change, graded in a fresh "
@@ -92,16 +98,22 @@ APPLY = (
     "\n# Hermit's patch (examples/swebench_pro_v2/utils/patches.py): this container is a fresh one of the task's image\n"
     "# (the locked protocol's re-grade); the agent's change, collected from its own container, is applied here as\n"
     "# the release's patch_replay applies it. An empty patch applies nothing. A change that could not be collected\n"
-    "# (collect-failed, or no patch at all) is not graded: reward.json says so (collect_failed), and the example's\n"
-    "# judge counts no score.\n"
-    f"if [ -e {FAILED} ] || [ ! -e {PATCH} ]; then\n"
-    f"    echo \"the agent's change could not be collected: $(cat {FAILED} 2>/dev/null || echo 'no model.patch')\"\n"
+    "# (collect-failed, no patch at all, or a patch against another commit than this image's HEAD) is not graded:\n"
+    "# reward.json says so (collect_failed), and the example's judge counts no score.\n"
+    "git config --global --add safe.directory \"$(pwd)\" 2>/dev/null || true\n"
+    "why=\n"
+    f"if [ -e {FAILED} ]; then why=\"collect-failed: $(cat {FAILED} 2>/dev/null)\"\n"
+    f"elif [ ! -e {PATCH} ]; then why=\"no model.patch\"\n"
+    f"elif [ \"$(cat {BASE} 2>/dev/null)\" != \"$(git rev-parse HEAD 2>/dev/null)\" ]; then\n"
+    f"    why=\"the patch is against $(cat {BASE} 2>/dev/null || echo 'no recorded base'), not this image's HEAD\"\n"
+    "fi\n"
+    "if [ -n \"$why\" ]; then\n"
+    "    echo \"the agent's change could not be collected: $why\"\n"
     "    mkdir -p /logs/verifier\n"
     "    printf '{\"reward\": 0, \"collect_failed\": 1}\\n' > /logs/verifier/reward.json\n"
     "    exit 1\n"
     "fi\n"
     f"if [ -s {PATCH} ]; then\n"
-    "    git config --global --add safe.directory \"$(pwd)\" 2>/dev/null || true\n"
     f"    git apply --binary --verbose {PATCH} || git apply --binary --3way {PATCH} \\\n"
     f"        || patch --fuzz=3 -p1 -i {PATCH} || echo \"model.patch did not apply\"\n"
     "else\n"

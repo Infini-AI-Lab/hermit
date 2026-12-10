@@ -53,13 +53,13 @@ separate verifier (`utils/patches.py`, run by prepare and recorded in the lock):
 - the verifier runs in a fresh container of the task's image (`environment_mode = "separate"`), applies the patch as
   `patch_replay` does and runs the release's verifier unchanged;
 - a change that could not be collected (no repository, a reflog whose first entry names no commit, a git step that
-  failed, or a capture Harbor stopped at its 300 s before it finished) is not graded: `collect-failed` stands in place
-  of the patch until the patch is whole, the verifier writes `collect_failed` in its `reward.json` (as it does when no
-  patch arrived at all), and `utils/judge.py` records the trial as no score, which `python -m hermit.harbor.report`
-  counts as infra, apart from the trials its pass@1 is over; such a trial is not run again. Harbor runs collect
-  commands best-effort, so the failure travels through the verifier rather than the trial's status. The release's
-  capture writes an empty patch instead, graded 0: here a repository the agent removed, or a reflog it rewrote, is no
-  score rather than its 0.
+  failed, or a capture cut off at Harbor's 300 s, the container stopped under it) is not graded: `collect-failed` stands
+  in place of the patch until the patch is whole, the verifier writes `collect_failed` in its `reward.json` (as it does
+  when no patch arrived at all, or one against another commit than the fresh container's HEAD), and `utils/judge.py`
+  records the trial as no score, which `python -m hermit.harbor.report` counts as infra, apart from the trials its
+  pass@1 is over; such a trial is not run again. Harbor runs collect commands best-effort, so the failure travels
+  through the verifier rather than the trial's status. The release's capture writes an empty patch instead, graded 0:
+  here a repository the agent removed, or a reflog it rewrote, is no score rather than its 0.
 
 The task's `[agent] network_mode = "no-network"` is the release's; Hermit lets the session reach its model's hosts
 alone. The budget is each task's own 3,000 s.
@@ -95,15 +95,17 @@ hermit eval --config examples/swebench_pro_v2/baseline/codex.yaml --adapter "$PW
 ## Known limits
 
 - The release's own numbers are of its locked agents (Claude Code, Codex and mini-swe-agent wrapped to capture the
-  patch, in Modal sandboxes); Hermit's agents run the same tasks under the same grading but are Hermit's, in local
+  patch, in Modal sandboxes); Hermit's agents run the same tasks under the same grading (but for the differences in
+  [The locked protocol](#the-locked-protocol)) but are Hermit's, in local
   Docker. Compare arms run here with each other.
 - A few Go tasks fetch modules while their tests run; the verifier's container keeps the public network, as the
   release's does.
 - A file the agent creates that the repository's `.gitignore` ignores is not in its change (the release's capture is
   the same).
 - Once the agent stopped, Harbor gives its container the task's public network back for the capture (the release
-  captures inside the agent's offline phase): a process the session left running there, or a git filter it set up for
-  the repository, could reach the network while the change is collected.
+  captures inside the agent's offline phase): what the session left in its container, where it was root (a process
+  still running, a git filter set up for the repository, a program the capture runs, git included), could reach the
+  network while the change is collected.
 
 ## Results
 

@@ -6,6 +6,7 @@ under tmp_path standing in for the agent's container and a fresh one of the same
 /logs/artifacts rewritten to tmp_path, git's global config a file of its own). No network, no Harbor, no Docker."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -121,8 +122,8 @@ def git_env(tmp_path):
 
 
 def image(root: Path, env: dict) -> Path:
-    """The task's image: a repository with history, its own CLAUDE.md, and no reflog (as the image inspected,
-    flipt-518ec324's, ships)."""
+    """The task's image: a repository with history, its own CLAUDE.md, and an empty reflog (as the images inspected ship
+    it)."""
     repo = root / "app"
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main", env=env)
@@ -133,6 +134,8 @@ def image(root: Path, env: dict) -> Path:
     git(repo, "add", "-A", env=env)
     git(repo, "commit", "-qm", "base", env=env)
     shutil.rmtree(repo / ".git" / "logs")
+    (repo / ".git" / "logs").mkdir()
+    (repo / ".git" / "logs" / "HEAD").write_text("")
     return repo
 
 
@@ -183,6 +186,8 @@ def test_the_agents_change_committed_or_not_reaches_the_fresh_container_and_herm
     assert int(collected.stdout.split()[-1]) == len(patch.encode()) > 0
     assert "GIT binary patch" in patch and not any(f" b/{p}" in patch for p in patches.DEPLOYED)
     assert git(agent, "diff", "--cached", "--name-only", env=git_env) == ""     # the agent's index left as it was
+    head = git(fresh, "rev-parse", "HEAD", env=git_env).strip()
+    assert (tmp_path / "artifacts" / "model.base").read_text().strip() == head      # the base the patch is against
     applied = run(patches.APPLY, fresh, tmp_path / "artifacts", git_env)
     assert applied.returncode == 0 and "did not apply" not in applied.stdout + applied.stderr
     assert tree(fresh) == expected                                       # the agent's change, all of it, alone
@@ -246,7 +251,7 @@ def test_a_lock_a_git_command_left_on_the_agents_index_does_not_stop_the_capture
 
 @pytest.mark.parametrize("break_it, why", [
     (lambda repo: shutil.rmtree(repo / ".git"), "no git repository"),
-    (lambda repo: (repo / ".git" / "logs").mkdir() or (repo / ".git" / "logs" / "HEAD").write_text(
+    (lambda repo: (repo / ".git" / "logs" / "HEAD").write_text(
         "0" * 40 + " " + "1" * 40 + " t <t@t> 0 +0000\tclone: from somewhere\n"), "names no commit"),
 ])
 def test_a_change_that_cannot_be_collected_is_reported_and_not_graded(tmp_path, git_env, break_it, why):
@@ -271,10 +276,10 @@ def test_a_change_that_cannot_be_collected_is_reported_and_not_graded(tmp_path, 
 
 
 def test_a_capture_stopped_before_it_finished_or_never_run_is_not_graded(tmp_path, git_env):
-    """Harbor ends a collect command at its timeout_sec, or cannot run it, and goes on to the verifier (collect commands
-    are best-effort, harbor/trial/trial.py). A capture ended in the middle of its diff leaves collect-failed and no
-    patch, and one that never ran leaves neither file: the verifier grades neither (before, it graded the base state as
-    the agent's 0, or applied a patch cut short in part)."""
+    """Harbor gives up on a collect command at its timeout_sec, the container stopped under it, or cannot run it, and
+    goes on to the verifier (collect commands are best-effort, harbor/trial/trial.py). A capture ended in the middle of
+    its diff leaves collect-failed and no patch, and one that never ran leaves neither file: the verifier grades neither
+    (before, it graded the base state as the agent's 0, or applied a patch cut short in part)."""
     patches = load()
     agent = image(tmp_path / "agent", git_env)
     fresh = tmp_path / "fresh" / "app"
@@ -298,6 +303,26 @@ def test_a_capture_stopped_before_it_finished_or_never_run_is_not_graded(tmp_pat
         assert json.loads((tmp_path / "verifier" / "reward.json").read_text()) == {"reward": 0, "collect_failed": 1}
         (tmp_path / "verifier" / "reward.json").unlink()
 
+
+
+def test_a_patch_against_another_commit_than_the_fresh_containers_head_is_not_graded(tmp_path, git_env):
+    """The capture takes its base from the agent's reflog; a base taken wrongly (an image whose reflog was not empty, a
+    reflog the agent rewrote) would make a patch against another commit, which the apply step's fallbacks could apply in
+    part and grade as the agent's: the verifier compares the recorded base with its own HEAD and grades nothing when
+    they differ."""
+    patches = load()
+    agent = image(tmp_path / "agent", git_env)
+    fresh = tmp_path / "fresh" / "app"
+    shutil.copytree(agent, fresh)
+    (agent / "src.py").write_text("def f():\n    return 2\n")
+    assert run(patches.COLLECT, agent, tmp_path / "artifacts", git_env).returncode == 0
+    (fresh / "other.py").write_text("Y = 1\n")                        # the fresh container at another commit
+    git(fresh, "add", "-A", env=git_env)
+    git(fresh, "commit", "-qm", "another base", env=git_env)
+    before = tree(fresh)
+    applied = run(patches.APPLY, fresh, tmp_path / "artifacts", git_env)
+    assert applied.returncode != 0 and "not this image's HEAD" in applied.stdout and tree(fresh) == before
+    assert json.loads((tmp_path / "verifier" / "reward.json").read_text()) == {"reward": 0, "collect_failed": 1}
 
 def test_the_capture_holds_whatever_the_agent_left_in_git_and_in_the_artifacts_folder(tmp_path, git_env):
     """The repository is the agent's to configure, and /logs/artifacts is writable in its container: with colored
@@ -348,6 +373,8 @@ def test_the_registry_names_every_locked_task_at_the_releases_commit_and_the_spl
     assert len(tasks) == 642 and lock["source"]["ref"] == "swebench-pro-v2@2.0.0"
     assert lock["source"]["registry_path"] == "registry.json" and lock["source"]["patch"]["hook"] == \
         "patches.py:locked_protocol"
+    # the lock is of this patches.py: prepare refuses tasks a patch of another digest wrote
+    assert lock["source"]["patch"]["sha256"] == hashlib.sha256((UTILS / "patches.py").read_bytes()).hexdigest()
     [spec] = json.loads((UTILS / "registry.json").read_text())
     assert f"{spec['name']}@{spec['version']}" == lock["source"]["ref"]
     assert sorted(t["name"] for t in spec["tasks"]) == tasks
