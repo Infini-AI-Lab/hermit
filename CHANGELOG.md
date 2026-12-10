@@ -143,6 +143,12 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
+  revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
+  and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
+  baselines and the AHE Adapter in Terminal-Bench 2.0's protocol (ten iterations over every task's rollouts #1 and #2,
+  every adapter tested on #3 and #4) cover Codex and Claude Code. Nothing outside `examples/` changes but the
+  benchmark's place in the example tests and the docs' lists.
 - The Freehand acting agent runs its released bash harness and editable transcript in a Harbor task environment.
   The [Terminal-Bench 4.0 example](examples/terminal_bench_4_0/README.md) pins the dataset and includes a five-round DeepSeek V4.1 Flash baseline.
 - The AHE-Beta Adapter (AHE-Beta, arXiv:2611.24924, `examples/ahe_beta_adapter/`, `docs/methods/ahe_beta_adapter.md`):
