@@ -1,0 +1,42 @@
+# RATs on LIBERO (arXiv:2606.19419), training: play. Fifty play rows on LIBERO's scenes (splits/train.txt:
+# play-001 ... play-050), one play iteration per step, each resumed from the last one's library, state and scene; RATs
+# proposes its own tasks. A row whose iteration hands back nothing (RATs crashed, or its state failed the template's
+# check) leaves the state as it was, and the next row runs that iteration again: such a run ends short of 50 (the
+# Evolver's step records say which). The test split is the paper's Table 1 (splits/test.txt; test.yaml runs it in parallel). No validation data
+# reaches the Evolver: RATs has none (val.yaml evaluates snapshots on the validation split after training).
+# Started by launch.sh: RATS_ROOT=/path/to/RATs RATS_GPUS=1,3 ./launch.sh train
+data:
+  tasks: tasks                      # written by launch.sh (rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written
+  train: splits/train.txt           # play-001 ... play-050: no benchmark task
+  test: splits/test.txt             # LIBERO-PRO Object/Goal/Spatial x swap/task, 10 tasks each, init states 0-9
+  step_size: 1                      # one play iteration per step, from the last one's state
+  shuffle: false
+task_info: task-info
+agent:
+  name: hermit.agent.evolver.methods.rats.actor:RatsActor
+  concurrency: 1                    # play runs one iteration at a time
+  params:
+    rats_root: $RATS_ROOT           # RATs' checkout with its venv (README.md), at the commit launch.sh pins
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
+    effort: medium                  # each request's reasoning_effort: the first-evaluation row's (RATs' own is low)
+    gpus: $RATS_GPUS                # the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)
+    per_gpu: 2
+judge:
+  path: judge.py                    # on the host: the trials' native success, from RATs' process
+template: rats
+evolver:
+  name: rats
+environment:
+  runner: host                      # the actor renders on a GPU and confines RATs in a sandbox of its own
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rats-libero
+  epochs: 1
+  call_timeout_min: 30              # the Evolver only checks and applies the handed-back state
+  save_freq: {steps: 10}            # rats-libero/ckpt-step-10 ... -50: RATs' snapshots, for val.yaml
+  budget: {usd: 500, hours: 400}
+eval:
+  repeats: 1

@@ -1,0 +1,36 @@
+# RATs on LIBERO, the smoke's validation: one validation trial (libero_spatial task 1, init state 43) with the
+# smoke run's library. Started by launch.sh: RATS_SMOKE=1 ./launch.sh val --adapter final
+data:
+  tasks: tasks                      # written by launch.sh (rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written
+  train: splits/smoke_train.txt     # unused by eval
+  test: splits/smoke_val.txt        # libero_spatial task 1 (task 0 is play's bootstrap), init state 43
+  step_size: 1
+  shuffle: false
+task_info: task-info
+agent:
+  name: hermit.agent.evolver.methods.rats.actor:RatsActor
+  concurrency: 1
+  params:
+    rats_root: $RATS_ROOT           # RATs' checkout with its venv (README.md), at the commit launch.sh pins
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
+    effort: medium                  # each request's reasoning_effort: the first-evaluation row's (RATs' own is low)
+    gpus: $RATS_GPUS                # the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)
+    per_gpu: 2
+judge:
+  path: judge.py                    # on the host: the trials' native success, from RATs' process
+template: rats
+evolver:
+  name: rats
+environment:
+  runner: host                      # the actor renders on a GPU and confines RATs in a sandbox of its own
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: smoke-rats-libero                   # the training run whose adapters this evaluates (--adapter final, ckpt tags)
+  epochs: 1
+  call_timeout_min: 30
+  budget: {usd: 20, hours: 12}
+eval:
+  repeats: 1
