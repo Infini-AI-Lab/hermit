@@ -23,8 +23,9 @@ verifier_timeout_multiplier: 5         # the verifier's limit only: a container 
                                        # compile-compcert, whose nproc reports the quota)
 environment_build_timeout_multiplier: 3  # the start includes the image's pull: up to 1.4 GB compressed
                                        # (reshard-c4-data); 21 GB for the 89 images
-docker_cleanup: rmi_task_image         # a task's image is removed after its rollouts (79 of the 89 images are
-                                       # Terminal-Bench 2.0's, with the same tags: images_keep reuses them)
+docker_cleanup: rmi_task_image         # a task's image is removed after its rollouts, also where 2.0's were kept:
+                                       # 79 of the 89 images are Terminal-Bench 2.0's, with the same tags
+                                       # (images_keep reuses them)
 image_sizes: image_sizes.json          # the disk gate keeps room for the images still to be pulled
 disk_gate_gb: 25                       # no environment starts with less than this free on Docker's data root
 disk_gate_wait_s: 21600

@@ -53,7 +53,8 @@ that any of their runs can be handed to someone with a Docker host. Each task ru
 agent is Hermit's ([Benchmarks](../docs/framework/task.md#benchmarks)). Each folder's README gives the protocol, the
 commands and the results table, empty until the runs are made: Terminal-Bench 2.0's two smoke tasks were run on this
 path with Codex on GLM 5.3 Flash (both passed); the configs as written (their logins) were checked on the smoke rows
-with Hermit's earlier Harbor runner only. Every config comes
+with Hermit's earlier Harbor runner only, but for Terminal-Bench 2.1's, added later: its Codex AHE smoke ran on this
+path as written, its Claude Code configs have not run. Every config comes
 twice, Codex with GPT-5.6-Luna on a ChatGPT login (`*codex*.yaml`) and Claude Code with
 Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effort, acting and learning.
 

@@ -34,7 +34,8 @@ The images are Docker Hub's (`alexgshaw/<task>`), 21 GB compressed. The benchmar
 its trials (`docker_cleanup: rmi_task_image`), so each AHE step pulls every image again: sign in to Docker Hub
 (`docker login`), whose pull limits are lower without an account, or, where Docker's disk holds them all, set
 `docker_cleanup: images_keep` in `utils/benchmark.yaml`. 79 of the 89 images are Terminal-Bench 2.0's, with the same
-tags, so a machine that kept 2.0's images pulls only the other 10.
+tags: with `images_keep`, a machine that kept 2.0's images pulls only the other 10; at the default, a trial removes
+its task's image even where 2.0's were kept, and a 2.0 run on the same Docker host then pulls it again.
 
 ## Task changes
 
