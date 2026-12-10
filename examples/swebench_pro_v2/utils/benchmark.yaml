@@ -1,0 +1,33 @@
+# SWE-bench Pro V2 in Harbor's environments: the environment.harbor settings every config of this example shares
+# (environment.harbor.benchmark; a config's own settings override these), and the task set (the dataset: block, which
+# `python -m hermit.harbor.dataset prepare` reads). One rollout is one task in its own Harbor environment: Harbor pulls
+# the task's prebuilt image (ghcr.io/scaleapi/swe-bench_pro-v2:<instance id>, the repository at the task's base commit
+# in /app, a few in /testbed), the acting agent works there with no network but its model's, and, once it stopped,
+# its change of the repository is collected as model.patch and graded in a fresh container of the same image by the
+# release's verifier (the locked protocol, patches.py): 1 if the tests the change must make pass and those it must
+# keep passing pass, else 0. The acting agent, its model and its sign-in are each config's.
+dataset:
+  ref: swebench-pro-v2@2.0.0           # 642 tasks of 11 repositories (Go, Python, JavaScript and TypeScript)
+  registry_path: registry.json         # the tasks are in no Harbor registry: registry.json names each task's
+                                       # directory in scaleapi/SWE-bench_Pro-os at the v2.0.0 tag's commit
+  split: in_sample                     # every task is a test task: nothing trains here (splits/hard51.txt: the
+                                       # release's HARD-51 subset)
+  smoke:                               # two small tasks, rows <task>#0 (splits/smoke.txt): Go and Python
+    - instance_flipt-io__flipt-518ec324b66a07fdd95464a5e9ca5fe7681ad8f9
+    - instance_qutebrowser__qutebrowser-6b320dc18662580e1313d2548fdd6231d2a97e6d-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d
+  patch: patches.py:locked_protocol    # the verifier in a fresh container, on the agent's collected change
+  image_sizes: true                    # image_sizes.json: each task image's size, for the disk gate
+tasks_dir: tasks                       # the 642 task directories (prepare's link, outside the checkout)
+agent_timeout_sec: null                # each task's own limit (3,000 s for every task: the locked protocol's 50
+                                       # minutes)
+environment:
+  env:                                 # thread pools sized to the task's CPU (every task has cpus = 1): Docker
+    OMP_NUM_THREADS: "1"               # enforces the CPU quota but leaves the host's cores visible
+    OPENBLAS_NUM_THREADS: "1"
+    MKL_NUM_THREADS: "1"
+    NUMEXPR_NUM_THREADS: "1"
+docker_cleanup: rmi_task_image         # a task's image is removed after its rollout: the 642 images are about 1 TB
+                                       # compressed (0.5-6.5 GB each)
+image_sizes: image_sizes.json          # the disk gate keeps room for the images still to be pulled
+disk_gate_gb: 25                       # no environment starts with less than this free on Docker's data root
+disk_gate_wait_s: 21600

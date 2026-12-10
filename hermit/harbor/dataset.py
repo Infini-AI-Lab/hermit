@@ -29,7 +29,8 @@ the block), everything written beside that file:
                                    # registry_path and patch when set), the root $HERMIT_HARBOR_TASKS (a relative
                                    # one under the working directory) or ~/.cache/hermit/harbor-tasks (outside the
                                    # checkout)
-      repo: null                   # a git registry's dataset (registry_url, registry_path: Harbor's options too);
+      repo: null                   # a git registry's dataset (registry_url, registry_path: Harbor's options too;
+                                   # a relative registry_path outside a repo is this file's folder's, as data is);
                                    # with the ref, the tasks' source, recorded in the lock and in the download
       rollouts: 1                  # k > 1: rows <task>#1..k, a task's rows together
       split: {train: 50, val: 31, test: rest, seed: 0}   # task counts (test: rest = what train and val leave), or
@@ -409,6 +410,17 @@ def source_of(block: dict) -> dict:
     return {"ref": str(block["ref"]), **{k: str(block[k]) for k in SOURCE_KEYS if block.get(k)}}
 
 
+def registry_path(block: dict, base: Path) -> str | None:
+    """The block's registry_path as Harbor is given it: a relative one outside a git registry (no `repo`) is `base`'s,
+    the benchmark file's folder (a registry.json kept beside it), as `data` is; a repo's is the repo's own, and an
+    absolute one, or one under `~`, is as it is."""
+    path = block.get("registry_path")
+    if not path or block.get("repo"):
+        return str(path) if path else None
+    spelled = os.path.expanduser(str(path))
+    return spelled if Path(spelled).is_absolute() else str(Path(base) / spelled)
+
+
 def lock_source(source: dict) -> dict:
     """A source as dataset.lock records it, naming no path of this machine: a registry_path of this machine (no
     `repo`, and absolute or under `~`) by its file name alone, `<local>/registry.json` (the download's own record,
@@ -587,7 +599,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     else:
         get = download_fn or (lambda r, out: download(r, out, harbor=str(Path(os.path.expanduser(harbor))),
                                                       repo=block.get("repo"), registry_url=block.get("registry_url"),
-                                                      registry_path=block.get("registry_path")))
+                                                      registry_path=registry_path(block, here)))
 
         def fetch(r, out):                               # patched in the download's own folder, before it is moved
             nonlocal said                                # into place, and marked there (beside the set's directory,

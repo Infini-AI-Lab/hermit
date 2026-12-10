@@ -228,6 +228,7 @@ def test_another_registrys_download_of_the_ref_is_never_taken_for_the_benchmarks
         dataset.prepare(second, download_fn=registry, log=lambda m: None)
     assert registry.calls == 4 and not {"dataset.lock", "tasks", "tasks.jsonl"} & {
         p.name for p in second.parent.iterdir()}
+
     # the same source again reuses it; the lock beside a file whose repo changed is a mismatch, unless --force
     assert dataset.prepare(first, download_fn=registry, log=lambda m: None)["reused"] is True
     moved = benchmark(tmp_path / "a", data=str(tmp_path / "fresh"), repo="https://example.com/c.git")
@@ -235,6 +236,34 @@ def test_another_registrys_download_of_the_ref_is_never_taken_for_the_benchmarks
         dataset.prepare(moved, download_fn=registry, log=lambda m: None)
     dataset.prepare(moved, download_fn=registry, force=True, log=lambda m: None)
     assert json.loads((moved.parent / "dataset.lock").read_text())["source"]["repo"] == "https://example.com/c.git"
+
+
+def test_a_relative_registry_path_is_the_benchmark_files_folders_and_the_lock_keeps_its_spelling(tmp_path,
+                                                                                                 monkeypatch):
+    """A registry.json kept beside the benchmark file (SWE-bench Pro V2's, whose tasks are in no registry) reaches
+    Harbor as a path under the file's folder, whatever the working directory, as `data` does; a git registry's
+    registry_path is the repo's own and goes to Harbor as it is spelled, and so does an absolute one. The lock records
+    the relative path as spelled, which names no path of this machine."""
+    monkeypatch.setenv(dataset.TASKS_ROOT_ENV, str(tmp_path / "root"))
+    monkeypatch.chdir(tmp_path)
+    given = []
+
+    def download(ref, output, *, harbor, repo=None, registry_url=None, registry_path=None, overwrite=False):
+        given.append(registry_path)
+        return Registry()(ref, output)
+    monkeypatch.setattr(dataset, "download", download)
+    local = benchmark(tmp_path / "local", data=None, registry_path="registry.json")
+    dataset.prepare(local, log=lambda m: None)
+    assert given[-1] == str(local.parent / "registry.json")
+    assert json.loads((local.parent / "dataset.lock").read_text())["source"] == {
+        "ref": "demo@1.0", "registry_path": "registry.json"}
+    dataset.prepare(benchmark(tmp_path / "git", data=None, repo="https://example.com/a.git",
+                              registry_path="sets/registry.json"), log=lambda m: None)
+    assert given[-1] == "sets/registry.json"
+    absolute = str(tmp_path / "elsewhere" / "registry.json")
+    dataset.prepare(benchmark(tmp_path / "abs", data=None, registry_path=absolute), log=lambda m: None)
+    assert given[-1] == absolute
+    assert dataset.registry_path({}, tmp_path) is None
 
 
 def test_benchmarks_of_one_ref_whose_patches_differ_never_patch_each_others_tasks(tmp_path, monkeypatch):

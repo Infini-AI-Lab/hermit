@@ -165,6 +165,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
+  release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
+  release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
+  collected as `model.patch` (what Hermit's deployment of an adapter writes left out) and applied in a fresh container
+  of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
+  no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
+  No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
 - `hermit convert` names the adapter's folder and files as a deployment does: a Claude Code plugin prints, from a
   `SessionStart` hook, where its embedded adapter is and the files no export connects (the list a deployment's
   context gives); Codex, Pi and Hermes plugins list those files under `unnamed_files` in the result and their README.
@@ -410,6 +417,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Changed
 
+- A relative `dataset.registry_path` of a benchmark file (`python -m hermit.harbor.dataset prepare`), outside a git
+  registry, is the benchmark file's folder's, as `dataset.data` is; before, it was the working directory's.
 - A chat request through a CLI session follows a stated contract, on Codex as on Claude Code: what a session cannot do
   (tools, sampling, non-text parts, another model) is a 400, not dropped; `max_tokens` is accepted and said not to apply
   (`unapplied` in the reply); `llm.unapplied` accepts a named field going unapplied.
