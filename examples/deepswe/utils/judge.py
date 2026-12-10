@@ -9,10 +9,11 @@ was graded. Read as a reward, that would be a score of -1 in every mean. Here it
 environment judge refuses a trial whose environment failed), so the run records a failed run, which `python -m
 hermit.harbor.report` counts as infra, apart from the scored trials its pass@1 is over, and `hermit eval`'s
 `mean_score` counts as 0. The run does not run that trial again by itself (its environment's verdict was the
-verifier's, not an infra one). To grade it, run `hermit eval` again on its row with the eval's own `--adapter` (none,
-or the same adapter directory) under a run of its own: `data.test` a file that names the row, and a `trainer.run_name`
-and `environment.harbor.jobs_dir` of their own (the eval's run name would make it write over the eval's records,
-results.jsonl and summary.json). The eval's folder still counts the row as infra; the rerun's folder holds its score.
+verifier's, not an infra one). For a score in its place, run the agent on its row again (a new attempt, not a regrade):
+`hermit eval` with the eval's own `--adapter` (none, or the same adapter directory), `data.test` a file that names the
+row, `eval.repeats=1` (one rerun for each repeat the row crashed in), and a `trainer.run_name` and
+`environment.harbor.jobs_dir` of each rerun's own (a run name already used would make it write over that run's records,
+results.jsonl and summary.json). The eval's folder still counts the trial as infra; the rerun's folder holds its score.
 
     judge:
       path: ../utils/judge.py

@@ -35,11 +35,12 @@ them, until the builder's garbage collection (`builder.gc` in the Docker daemon'
 prune` frees them.
 
 Every run pulls the images again (but the layers the build cache still holds), and again for each of `eval.repeats`:
-up to about 111 GB a run from Amazon ECR Public, which serves a machine that has not signed in 500 GB a month and then
-refuses it. Past that, the trials still to start end as infra, and the arms of the transfer are compared on different
-tasks. Before the runs of more than one arm or repeat, give Docker an AWS account's credentials for ECR Public (5 TB
-a month) through the ECR credential helper, which renews them as the runs go (`docker-credential-ecr-login` on `PATH`,
-AWS credentials where the AWS CLI finds them, and `"credHelpers": {"public.ecr.aws": "ecr-login"}` in
+up to about 111 GB a repeat from Amazon ECR Public, which serves an IP address that has not signed in (every machine
+behind it) 500 GB a month and then refuses it. Past that, the trials still to start end as infra, and the arms of the
+transfer are compared on different tasks. Before the runs of more than one arm or repeat, give Docker an AWS account's
+credentials for ECR Public (5 TB a month) through the ECR credential helper, which renews them as the runs go
+(`docker-credential-ecr-login` on `PATH`, AWS credentials allowed `ecr-public:GetAuthorizationToken` and
+`sts:GetServiceBearerToken` where the AWS CLI finds them, and `"credHelpers": {"public.ecr.aws": "ecr-login"}` in
 `~/.docker/config.json`), or keep the images where the disk holds them
 (`environment.harbor.docker_cleanup=images_keep`). A `docker login` with `aws ecr-public get-login-password` lasts 12
 hours, which a run of the 113 can outlast: past it, every pull is refused and the trials still to start end as infra,
@@ -64,18 +65,19 @@ Two things are Hermit's:
 - `utils/judge.py`: DeepSWE's verifier writes reward -1 when its grader crashed (no test graded), which the environment
   judge would score as the agent's -1. The judge records such a trial as no score (`Unscored`): `python -m
   hermit.harbor.report` counts it as infra, apart from the trials its pass@1 is over, and `hermit eval`'s `mean_score`
-  counts it as 0. The run does not run it again by itself. To grade them, run `hermit eval` again once on the eval's
-  rows that crashed (`data.test`, a file naming them all), with the eval's own `--adapter` (`none`, or the same adapter
-  directory), under a run of its own (a run name already used, the eval's or an earlier rerun's, would write over its
-  `results.jsonl` and `summary.json`):
+  counts it as 0. The run does not run it again by itself. For a score in their place, run the agent again (a new
+  attempt, not a regrade of what was collected) on the eval's rows that crashed (`data.test`, a file naming them all),
+  once for each crashed trial (`eval.repeats=1`, and a rerun more for a row that crashed in more than one repeat),
+  with the eval's own `--adapter` (`none`, or the same adapter directory), each rerun under a run of its own (a run
+  name already used, the eval's or an earlier rerun's, would write over its `results.jsonl` and `summary.json`):
 
   ```bash
   hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter <the eval's> data.test=<a file naming the rows> \
-    trainer.run_name=<p>-rerun environment.harbor.jobs_dir=~/.cache/hermit/harbor/jobs/deepswe-<p>-rerun
+    eval.repeats=1 trainer.run_name=<p>-rerun environment.harbor.jobs_dir=~/.cache/hermit/harbor/jobs/deepswe-<p>-rerun
   ```
 
-  The eval's folder still counts those rows as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's name>/`)
-  holds their scores.
+  The eval's folder still counts those trials as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's
+  name>/`) holds their scores.
 
 ## Baseline
 
