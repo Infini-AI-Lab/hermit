@@ -37,12 +37,13 @@ prune` frees them.
 Every run pulls the images again (but the layers the build cache still holds), and again for each of `eval.repeats`:
 up to about 111 GB a run from Amazon ECR Public, which serves a machine that has not signed in 500 GB a month and then
 refuses it. Past that, the trials still to start end as infra, and the arms of the transfer are compared on different
-tasks. Before the runs of more than one arm or repeat, sign in with an AWS account (5 TB a month), or keep the images
-where the disk holds them (`environment.harbor.docker_cleanup=images_keep`):
-
-```bash
-aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
-```
+tasks. Before the runs of more than one arm or repeat, give Docker an AWS account's credentials for ECR Public (5 TB
+a month) through the ECR credential helper, which renews them as the runs go (`docker-credential-ecr-login` on `PATH`,
+AWS credentials where the AWS CLI finds them, and `"credHelpers": {"public.ecr.aws": "ecr-login"}` in
+`~/.docker/config.json`), or keep the images where the disk holds them
+(`environment.harbor.docker_cleanup=images_keep`). A `docker login` with `aws ecr-public get-login-password` lasts 12
+hours, which a run of the 113 can outlast: past it, every pull is refused and the trials still to start end as infra,
+until the login is renewed or `docker logout public.ecr.aws` removes it.
 
 ## How a task is graded
 
@@ -63,17 +64,18 @@ Two things are Hermit's:
 - `utils/judge.py`: DeepSWE's verifier writes reward -1 when its grader crashed (no test graded), which the environment
   judge would score as the agent's -1. The judge records such a trial as no score (`Unscored`): `python -m
   hermit.harbor.report` counts it as infra, apart from the trials its pass@1 is over, and `hermit eval`'s `mean_score`
-  counts it as 0. The run does not run it again by itself. To grade it, run `hermit eval` again on its row with the
-  eval's own `--adapter` (`none`, or the same adapter directory), under a run of its own, not the eval's (the same run
-  name would write over the eval's `results.jsonl` and `summary.json`):
+  counts it as 0. The run does not run it again by itself. To grade them, run `hermit eval` again once on the eval's
+  rows that crashed (`data.test`, a file naming them all), with the eval's own `--adapter` (`none`, or the same adapter
+  directory), under a run of its own (a run name already used, the eval's or an earlier rerun's, would write over its
+  `results.jsonl` and `summary.json`):
 
   ```bash
-  hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter <the eval's> data.test=<a file naming the row> \
+  hermit eval --config examples/deepswe/baseline/<p>.yaml --adapter <the eval's> data.test=<a file naming the rows> \
     trainer.run_name=<p>-rerun environment.harbor.jobs_dir=~/.cache/hermit/harbor/jobs/deepswe-<p>-rerun
   ```
 
-  The eval's folder still counts the row as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's name>/`)
-  holds its score.
+  The eval's folder still counts those rows as infra; the rerun's folder (`runs/<p>-rerun/eval/<the adapter's name>/`)
+  holds their scores.
 
 ## Baseline
 
@@ -114,10 +116,11 @@ The first tests the evolved adapter, the second AHE's seed (the template's own a
 - A task's container gets 2 CPUs and 8 GB, and its verifier as much again while it runs: the configs run 4 tasks at a
   time.
 - The agent's phase reaches its model's hosts alone, an allowlist that Harbor's local Docker environment enforces with
-  its egress control (an nftables sidecar). Harbor turns that on only after a probe container, given 30 s, finds the
-  host's kernel able to (`CONFIG_NFT_FIB_INET`, or no `/proc/config.gz` to tell). Where the probe fails (a kernel
-  without it, or a Docker daemon too busy to start a container in 30 s), no task's environment starts ("cannot change
-  network policy after start") and every trial ends as infra.
+  its egress control (an nftables sidecar). Harbor turns that on only after a probe container, given 30 s (its image,
+  `alpine` from Docker Hub, pulled within them when it is not here), finds the host's kernel able to
+  (`CONFIG_NFT_FIB_INET`, or no `/proc/config.gz` to tell). Where the probe fails (a kernel without it, or a Docker
+  daemon too busy to start a container in 30 s), no task's environment starts ("cannot change network policy after
+  start") and every trial ends as infra.
 
 ## Results
 

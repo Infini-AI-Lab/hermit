@@ -167,4 +167,3 @@ def test_the_locked_tasks_are_the_hubs_113_and_every_one_is_a_test_task():
     smoke = lines(UTILS / "splits" / "smoke.txt")
     assert len(smoke) == 2 and {row.removesuffix("#0") for row in smoke} <= set(tasks)
     assert not set(smoke) & set(tasks)                                   # a smoke trial is never an eval trial's row
-

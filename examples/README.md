@@ -97,7 +97,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
   the issue, one for each of the 500, which stays in Docker's build cache (their size on disk is not measured here: this
   machine pulled three of them); DeepSWE's prebuilt image of each task from Amazon ECR Public, about 111 GB compressed
   for the 113, pulled again by every run and each removed after its task, its layers kept in Docker's build cache until
-  the builder's garbage collection frees them (sign in to ECR Public for more than 500 GB a month:
+  the builder's garbage collection frees them (past 500 GB a month ECR Public wants an AWS account's credentials:
   [DeepSWE](deepswe/README.md#prepare)); AlgoTune's 8 GB, the same layers for every task. An AlgoTune container takes 8 CPUs and
   up to 64 GB, six at a time. No environment starts either while the host's `/tmp` has less than 1 GB free
   (`tmp_gate_gb`). Each gate holds a task up to six hours (`disk_gate_wait_s`), one after the other (so up to twelve),
@@ -125,7 +125,8 @@ the validation data is given to the Evolver, whose gate runs it (a row holds no 
 A run that is not the agent's result (infra: its environment did not start or failed under the verifier, its verifier
 ran no test, its session never started) runs again in a fresh environment, twice at most and five minutes apart
 (`environment.harbor.infra_retries`, `infra_wait_s`), unless it is one that does not run again (a disk gate that waited
-its time out, a provider's refusal of the run's configuration); one still infra is a failed run, counted among `hermit
+its time out, a provider's refusal of the run's configuration, DeepSWE's grader crash:
+[DeepSWE](deepswe/README.md#how-a-task-is-graded)); one still infra is a failed run, counted among `hermit
 eval`'s `errors` and as 0 in its `mean_score`, and `python -m hermit.harbor.report <eval
 folder>` gives the eval's pass@1 over the runs that are the agent's result, with the infra ones counted apart. Run
 again, `hermit train` resumes after its last finished step and `hermit eval` runs all of its tasks again. A lost
