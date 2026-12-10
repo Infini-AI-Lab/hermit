@@ -962,17 +962,19 @@ def task_environments(config, *, log=None):
         # by a sign-in of this machine's own it would carry there
         raise ValueError(f"agent {backend} in Harbor's environments needs a model binding (agent.model: <backend>/"
                          "<model>) or a login (login: chatgpt | claude)")
-    if backend in ("codex", "claude") and isinstance(binding, dict):
-        # the runner's check: a CLI runs in the task's container, which cannot reach this machine's loopback
+    freehand = d["agent"].get("name") == "freehand"
+    in_container = model if freehand else binding if backend in ("codex", "claude") else None
+    if isinstance(in_container, dict):
+        # An in-container model client cannot reach a model served on this machine's loopback.
         from urllib.parse import urlsplit
         from hermit.agent.model.backends import Binding
-        bound = Binding.from_spec(binding)
-        url = bound.base_url if backend == "codex" else bound.backend.messages_root
+        bound = Binding.from_spec(in_container)
+        url = bound.backend.messages_root if backend == "claude" else bound.base_url
         if (urlsplit(str(url)).hostname or "") in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
             raise ValueError(f"the model's endpoint {url} is on this machine's loopback, which a task container cannot "
                              "reach: serve it on an address the container reaches (<NAME>_BASE_URL); the answer and "
                              "ReAct agents, which call the model from this machine, may use the loopback")
-    _, hosts, _ = model_access([params.get("binding"), params.get("model")])
+    model_keys, hosts, _ = model_access([params.get("binding"), params.get("model")])
     login = params.get("login")
     hosts = [*hosts, *(h for h in codex_login.hosts(login) if h not in hosts)]     # a subscription's own hosts too
     # the driver (and Harbor's compose, which takes its environment as a base) never sees an ambient credential the
@@ -980,9 +982,12 @@ def task_environments(config, *, log=None):
     # Claude subscription's token, and for Claude Code another bill's or a parent session's variables
     from hermit.agent.base.cli import CLAUDE_BILLING, CLAUDE_INHERITED
     drop = ["CODEX_FORCE_AUTH_JSON", "CODEX_AUTH_JSON_PATH", codex_login.TOKEN_ENV]
+    if freehand:
+        drop.extend(model_keys)
     if params.get("backend") in ("claude", "claude-code") or d["agent"].get("name") in ("claude-code", "claude"):
         drop += [*CLAUDE_BILLING, *CLAUDE_INHERITED, "CLAUDE_FORCE_OAUTH"]
-    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop)
+    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop,
+                                      task_image_skills=freehand, task_network_mcp=freehand)
     # what the agent needs installed before its phase (Agent.installs), which Harbor's setup installs: a built-in
     # agent's (a task's own class is not loaded on this machine; one in Harbor's environment brings what it needs)
     from hermit.agent.acting.agent import builtin

@@ -87,6 +87,16 @@ PyPI's torch for Linux is the CUDA build; for the CPU one, install torch first f
 is shown to the sandboxes too (`sandbox.hide` covers a benchmark's scoring module; an editable install's checkout is
 never shown).
 
+## Install Freehand
+
+The `freehand` acting agent runs the bundled Freehand runtime in each Harbor task's environment.
+Install the extra in the environment that runs Hermit.
+
+```bash
+python -m pip install -e '.[freehand]'  # from a checkout
+python -m pip install 'hermit-harness[freehand]'  # from a release containing Freehand
+```
+
 ## Install mini-swe-agent
 
 The `mini-swe-agent` acting agent and `hermit deploy --host mini-swe-agent` need mini-swe-agent (2.4.6, which brings

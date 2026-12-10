@@ -159,8 +159,11 @@ class HarborEnvironments:
     """The run's Harbor environments: one for each task, sharing the settings, the disk gate's room for pulls and the
     image cleanup's lock."""
 
-    def __init__(self, settings: dict, *, base: Path, allowed_hosts=(), log=None, drop_env=()):
+    def __init__(self, settings: dict, *, base: Path, allowed_hosts=(), log=None, drop_env=(),
+                 task_image_skills=False, task_network_mcp=False):
         self.settings, self.base = settings_of(settings, base)
+        self.task_image_skills = task_image_skills
+        self.task_network_mcp = task_network_mcp
         s = self.settings
         if not s.get("tasks_dir"):
             raise ValueError("environment.harbor.tasks_dir is required (the task directories)")
@@ -243,13 +246,12 @@ class HarborEnvironments:
         return os.path.abspath(value) if "/" in value else value
 
     def task_dir(self, task) -> Path:
-        """A task's directory: its private half's (a directory task), else its row's `harbor_task` under
-        tasks_dir."""
-        private = getattr(task, "private", None) or {}
+        """A directory task's private path, or the original Harbor name of an indexed task under tasks_dir."""
         public = getattr(task, "public", task)
+        private = getattr(task, "private", None) or public.get("_private") or {}
         if private.get("task_dir"):
             return Path(private["task_dir"])
-        name = public.get("harbor_task")
+        name = private.get("harbor_task") or public.get("harbor_task")
         if not name:
             raise ValueError(f"task {public.get('id')!r} names no Harbor task directory (harbor_task)")
         return self.tasks_dir / str(name)
@@ -324,6 +326,8 @@ class HarborEnvironments:
                  "override_setup_timeout_sec": float(s.get("setup_timeout_sec") or SETUP_TIMEOUT_S),
                  "extra_allowed_hosts": list(self.allowed_hosts) or None}
         return {"op": "start", "task_dir": str(task_dir), "trials_dir": str(trials_dir), "trial_name": name,
+                **({"task_image_skills": True} if self.task_image_skills else {}),
+                **({"task_network_mcp": True} if self.task_network_mcp else {}),
                 "agent": {k: v for k, v in agent.items() if v is not None}, "environment": self.environment_config(),
                 "verifier": {k: v for k, v in (s.get("verifier") or {}).items() if v is not None},
                 "trial": {k: float(s[k]) for k in MULTIPLIERS if s.get(k) is not None},
@@ -676,11 +680,14 @@ class HarborEnvironment(Environment):
         return PurePosixPath(self.workspace, *parts)
 
     def exec(self, command, *, cwd=None, env=None, timeout=None, stdin=None, user=None, by_fd=None,
-             stream: str | None = None, secret_env=()) -> ExecResult:
+             stream: str | None = None, secret_env=(), track_bash_groups=False) -> ExecResult:
         """A command in the task's main container (Environment.exec). `by_fd` ({a variable of `env`: the variable that
         names its descriptor}): each such secret reaches the command on a descriptor instead, out of every process's
         environment there (the driver's container_prologue). `stream`, a log name: the command's output is kept as it
-        runs, and is the agent log of that name should the phase end while it runs (a CLI's stream)."""
+        runs, and is the agent log of that name should the phase end while it runs (a CLI's stream).
+        `track_bash_groups` registers bash tools a single executable starts in new process groups for phase cleanup."""
+        if track_bash_groups and isinstance(command, str):
+            raise ValueError("tracking bash groups requires an executable and its argument list")
         if self.limits.readable or self.limits.hidden or self.limits.network is not None:
             raise Unsupported("a Harbor environment is the task's own: it takes no readable mounts, hidden paths or "
                               "network limits of Hermit's (the task's task.toml says what it reaches)")
@@ -692,6 +699,7 @@ class HarborEnvironment(Environment):
         reply = self._operate("exec", None if timeout is None else float(timeout) + 300, command=line,
                               cwd=str(self.path(cwd or "")), env={str(k): str(v) for k, v in (env or {}).items()},
                               timeout_sec=timeout, stdin=stdin, user=user, by_fd=dict(by_fd or {}),
+                              **({"track_bash_groups": True} if track_bash_groups else {}),
                               **({"stream": str(stream)} if stream else {}),
                               **({"secret_env": [str(n) for n in secret_env]} if secret_env else {}))
         return ExecResult(code=int(reply.get("code", -1)), output=str(reply.get("output") or ""),
