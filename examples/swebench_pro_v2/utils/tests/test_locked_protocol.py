@@ -118,7 +118,8 @@ def git_env(tmp_path):
     home.mkdir()
     return {**os.environ, "HOME": str(home), "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+            "GIT_CEILING_DIRECTORIES": str(tmp_path)}                     # never a repository above tmp_path
 
 
 def image(root: Path, env: dict) -> Path:

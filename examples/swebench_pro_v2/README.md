@@ -29,7 +29,8 @@ python -m hermit.harbor.dataset prepare examples/swebench_pro_v2/utils/benchmark
 It downloads the 642 task directories (30 MB) through Harbor from `registry.json`, runs `patches.py` on them, checks
 them against the lock, and writes `utils/tasks.jsonl` (one row per task, and the smoke rows
 `instance_flipt-io__flipt-518ec324...#0`, a Go task, and `instance_qutebrowser__qutebrowser-6b320dc1...#0`, a Python
-one), `utils/splits/` (`test.txt`: all 642) and `utils/image_sizes.json`. Each task's image is pulled from
+one), `utils/splits/` (`test.txt`: all 642) and `utils/image_sizes.json` (each image's size read from GHCR, a few minutes on
+every prepare). Each task's image is pulled from
 `ghcr.io/scaleapi/swe-bench_pro-v2:<instance id>` (anonymously) when its trial starts and removed after it: 0.5 to 6.5 GB
 compressed each, about 1 TB for the 642. `utils/splits/hard51.txt` is the release's HARD-51 subset
 (`v2/hard51_ids.txt`): the 51 tasks at least two of five model families failed, on which scores separate frontier
@@ -45,13 +46,15 @@ separate verifier (`utils/patches.py`, run by prepare and recorded in the lock):
 
 - once the agent stopped, a `[[verifier.collect]]` command in its container writes its change of the repository as
   `/logs/artifacts/model.patch`: the release's capture (`git add -A`, the index's diff), taken against the commit the
-  repository stood at before the agent first moved HEAD, so work it committed counts too, binary files included (git's
-  output pinned and the agent's fsmonitor not run, whatever the repository's configuration says), and without the
+  repository stood at before the agent first moved HEAD, so work it committed counts too, binary files included (no
+  color, external diff or text conversion and the a/ b/ prefixes, whatever the repository's configuration says, and
+  the agent's fsmonitor not run), and without the
   files Hermit's deployment of the adapter puts there (`hermit/`, `AGENTS.md`, `CLAUDE.md`, `.codex/`, `.claude/`,
   `.mcp.json`, `.hermit-deploy.json`, the hooks' `.hermit-hooks/`, `tool-calls.jsonl`; no task's reference or test
   patch touches them), so that every arm is graded on the agent's change alone;
-- the verifier runs in a fresh container of the task's image (`environment_mode = "separate"`), applies the patch as
-  `patch_replay` does and runs the release's verifier unchanged;
+- the verifier runs in a fresh container of the task's image (`environment_mode = "separate"`), which gets the whole
+  `/logs/artifacts` folder (the patch, its base commit `model.base` and `collect-failed`, which the apply step reads),
+  applies the patch as `patch_replay` does and runs the release's verifier unchanged;
 - a change that could not be collected (no repository, a reflog whose first entry names no commit, a git step that
   failed, or a capture cut off at Harbor's 300 s, the container stopped under it) is not graded: `collect-failed` stands
   in place of the patch until the patch is whole, the verifier writes `collect_failed` in its `reward.json` (as it does
@@ -109,15 +112,20 @@ hermit eval --config examples/swebench_pro_v2/baseline/codex.yaml --adapter "$PW
 
 ## Results
 
-The smoke (the command in [Baseline](#baseline), `codex.yaml`, no adapter): both tasks
-scored (no infra, no error), 2 of 2 resolved. Codex's change of each repository (its source fix, with a test or test
-data of its own) was collected from its container and applied cleanly in the fresh one, where the task's hidden tests
-passed.
+The smoke (the 2 smoke tasks, `codex.yaml`, on `14c7830`, whose `patches.py` and lock are those here, with that
+machine's Codex 0.172.0 mounted as `agent.codex.bin`: Harbor's own install of the CLI ran past its 1,200 s setup limit
+there): both arms resolved both tasks, with no infra and no error, and the collected patches held each task's source
+fix and test only, never Hermit's deployment:
 
-| Task | Agent's time | Tokens | Reward |
-|---|---|---|---|
-| `flipt-518ec324` (Go) | 75 s | 203K | 1 |
-| `qutebrowser-6b320dc1` (Python) | 171 s | 419K | 1 |
+| Task | No adapter: agent's time, tokens, reward | AHE's seed: agent's time, tokens, reward |
+|---|---|---|
+| `flipt-518ec324` (Go, Debian 12) | 69 s, 135K, 1 | 119 s, 213K, 1 |
+| `qutebrowser-6b320dc1` (Python, Debian 12) | 163 s, 326K, 1 | 171 s, 432K, 1 |
+
+The same way, an Alpine task and an Ubuntu 20.04 one (no adapter): `navidrome-66b74c81` (Go, Alpine) 162 s, 644K, 1;
+`ansible-3db08adb` (Python, Ubuntu 20.04) 106 s, 182K, 1. The PR's first smoke, before the review's changes to the
+collect command and the apply step, ran the configs as written (Harbor installing Codex) and resolved the 2 smoke tasks
+too.
 
 The full runs: not run yet.
 

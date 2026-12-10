@@ -55,7 +55,7 @@ agent is Hermit's ([Benchmarks](../docs/framework/task.md#benchmarks)). Each fol
 commands and the results table, empty until the runs are made: Terminal-Bench 2.0's two smoke tasks were run on this
 path with Codex on GLM 5.3 Flash (both passed); the configs as written (their logins) were checked on the smoke rows
 with Hermit's earlier Harbor runner only, but for SWE-bench Pro V2's Codex config, run on its smoke rows on this path
-(both resolved; its Claude Code config has not been run). Every config comes
+(both resolved, with no adapter and with AHE's seed; its Claude Code config has not been run). Every config comes
 twice, Codex with GPT-5.6-Luna on a ChatGPT login (`*codex*.yaml`) and Claude Code with
 Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effort, acting and learning.
 
