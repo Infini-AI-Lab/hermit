@@ -38,24 +38,28 @@ models far better than on the full set.
 ## The locked protocol
 
 The release's tasks run their verifier in the container the agent worked in; its README asks for a stricter protocol
-and reports only that one: the agent's phase offline but for its model, a 50-minute budget, and "the verifier never
-runs in the agent's sandbox": the agent's `git diff` is captured and re-graded on a pristine image (its
+and reports the re-graded number: the agent's phase offline but for its model, a 50-minute budget, and "the verifier
+never runs in the agent's sandbox": the agent's `git diff` is captured and re-graded on a pristine image (its
 `patch_replay` agent, a second Harbor job). Here that is in the tasks themselves, one trial each, with Harbor's own
 separate verifier (`utils/patches.py`, run by prepare and recorded in the lock):
 
 - once the agent stopped, a `[[verifier.collect]]` command in its container writes its change of the repository as
   `/logs/artifacts/model.patch`: the release's capture (`git add -A`, the index's diff), taken against the commit the
-  repository stood at before the agent first moved HEAD, so work it committed counts too, binary files included, and
-  without the files Hermit's deployment of the adapter puts there (`hermit/`, `AGENTS.md`, `CLAUDE.md`, `.codex/`,
-  `.claude/`, `.mcp.json`, `.hermit-deploy.json`, the hooks' `.hermit-hooks/`, `tool-calls.jsonl`; no task's reference
-  or test patch touches them), so that every arm is graded on the agent's change alone;
+  repository stood at before the agent first moved HEAD, so work it committed counts too, binary files included (git's
+  output pinned and the agent's fsmonitor not run, whatever the repository's configuration says), and without the
+  files Hermit's deployment of the adapter puts there (`hermit/`, `AGENTS.md`, `CLAUDE.md`, `.codex/`, `.claude/`,
+  `.mcp.json`, `.hermit-deploy.json`, the hooks' `.hermit-hooks/`, `tool-calls.jsonl`; no task's reference or test
+  patch touches them), so that every arm is graded on the agent's change alone;
 - the verifier runs in a fresh container of the task's image (`environment_mode = "separate"`), applies the patch as
   `patch_replay` does and runs the release's verifier unchanged;
 - a change that could not be collected (no repository, a reflog whose first entry names no commit, a git step that
-  failed) is not graded: the collect command writes `collect-failed` in place of the patch, the verifier writes
-  `collect_failed` in its `reward.json`, and `utils/judge.py` records the trial as no score, which `python -m
-  hermit.harbor.report` counts as infra, apart from the trials its pass@1 is over. Harbor runs collect commands
-  best-effort, so the failure travels through the verifier rather than the trial's status.
+  failed, or a capture Harbor stopped at its 300 s before it finished) is not graded: `collect-failed` stands in place
+  of the patch until the patch is whole, the verifier writes `collect_failed` in its `reward.json` (as it does when no
+  patch arrived at all), and `utils/judge.py` records the trial as no score, which `python -m hermit.harbor.report`
+  counts as infra, apart from the trials its pass@1 is over; such a trial is not run again. Harbor runs collect
+  commands best-effort, so the failure travels through the verifier rather than the trial's status. The release's
+  capture writes an empty patch instead, graded 0: here a repository the agent removed, or a reflog it rewrote, is no
+  score rather than its 0.
 
 The task's `[agent] network_mode = "no-network"` is the release's; Hermit lets the session reach its model's hosts
 alone. The budget is each task's own 3,000 s.
@@ -97,6 +101,9 @@ hermit eval --config examples/swebench_pro_v2/baseline/codex.yaml --adapter "$PW
   release's does.
 - A file the agent creates that the repository's `.gitignore` ignores is not in its change (the release's capture is
   the same).
+- Once the agent stopped, Harbor gives its container the task's public network back for the capture (the release
+  captures inside the agent's offline phase): a process the session left running there, or a git filter it set up for
+  the repository, could reach the network while the change is collected.
 
 ## Results
 

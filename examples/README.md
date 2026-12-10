@@ -54,7 +54,8 @@ that any of their runs can be handed to someone with a Docker host. Each task ru
 agent is Hermit's ([Benchmarks](../docs/framework/task.md#benchmarks)). Each folder's README gives the protocol, the
 commands and the results table, empty until the runs are made: Terminal-Bench 2.0's two smoke tasks were run on this
 path with Codex on GLM 5.3 Flash (both passed); the configs as written (their logins) were checked on the smoke rows
-with Hermit's earlier Harbor runner only. Every config comes
+with Hermit's earlier Harbor runner only, but for SWE-bench Pro V2's Codex config, run on its smoke rows on this path
+(both resolved; its Claude Code config has not been run). Every config comes
 twice, Codex with GPT-5.6-Luna on a ChatGPT login (`*codex*.yaml`) and Claude Code with
 Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effort, acting and learning.
 
@@ -86,9 +87,10 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
   on this machine, where its learners run. The sign-in reaches the CLI in each task's environment (Codex's sign-in
   file, taken back and removed before the verifier; Claude Code's token by name, then on a descriptor), where the
   session's commands run and, in these task sets but OfficeQA's, reach the public network: a command that read it could
-  send it out. In SWE-bench Pro V2's the session reaches only the model's hosts, but the code the agent leaves in the
-  repository runs again in the verifier's container, which has the public network, so a sign-in a command wrote into
-  the repository could still leave from there.
+  send it out. In SWE-bench Pro V2's the session reaches only the model's hosts, but once it ends Harbor gives its
+  container the public network back while the agent's change is collected, and the code the agent leaves in the
+  repository runs again in the verifier's container, which has the public network: a process the session left
+  running, or a sign-in a command wrote into the repository, could still leave from there.
   Run them on a sign-in you accept that risk for.
 - Room. No task's environment starts while Docker's disk has less than 25 GB free (the benchmark files'
   `disk_gate_gb`); a task's image is built or pulled for it: Terminal-Bench 2.0's prebuilt images from Docker Hub, 120-150 GB in all, each removed
@@ -169,8 +171,8 @@ again in a fresh environment when the provider could not serve its session (`env
 n-th after n x `busy_wait_s`, 120 s, not counted in `infra_retries`) or its login's plan refused it (once the plan
 allows, not counted), and a row's tokens are all its runs'. Before a long
 training, its method's `smoke_<p>.yaml` checks the task set, the CLI in the containers and the method's learners
-together. SWE-bench Verified trains nothing and has no smoke config (nor does SWE-bench Pro V2, the same with
-`swebench_pro_v2`): its baseline config runs its 2 smoke tasks apart
+together. SWE-bench Verified trains nothing and has no smoke config (nor does SWE-bench Pro V2: the same command with
+`swebench_pro_v2` and `swebpro-<p>-smoke`): its baseline config runs its 2 smoke tasks apart
 from the baseline's run and trials, as the methods' smokes run apart from theirs, with
 
 ```bash

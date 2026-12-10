@@ -198,7 +198,7 @@ def test_an_agent_that_changed_nothing_is_graded_on_the_base_state(tmp_path, git
     assert (tmp_path / "artifacts" / "model.patch").read_bytes() == b""
     before = tree(fresh)
     applied = run(patches.APPLY, fresh, tmp_path / "artifacts", git_env)
-    assert "no model.patch: the base state is graded" in applied.stdout and tree(fresh) == before
+    assert "model.patch is empty: the agent changed nothing" in applied.stdout and tree(fresh) == before
 
 
 def test_every_path_a_deployment_writes_at_the_repositorys_root_is_left_out(tmp_path, monkeypatch):
@@ -267,6 +267,75 @@ def test_a_change_that_cannot_be_collected_is_reported_and_not_graded(tmp_path, 
     applied = run(patches.APPLY, fresh, tmp_path / "artifacts", git_env)
     assert applied.returncode != 0 and tree(fresh) == before            # nothing applied, nothing graded
     assert json.loads((tmp_path / "verifier" / "reward.json").read_text()) == {"reward": 0, "collect_failed": 1}
+
+
+
+def test_a_capture_stopped_before_it_finished_or_never_run_is_not_graded(tmp_path, git_env):
+    """Harbor ends a collect command at its timeout_sec, or cannot run it, and goes on to the verifier (collect commands
+    are best-effort, harbor/trial/trial.py). A capture ended in the middle of its diff leaves collect-failed and no
+    patch, and one that never ran leaves neither file: the verifier grades neither (before, it graded the base state as
+    the agent's 0, or applied a patch cut short in part)."""
+    patches = load()
+    agent = image(tmp_path / "agent", git_env)
+    fresh = tmp_path / "fresh" / "app"
+    shutil.copytree(agent, fresh)
+    (agent / "src.py").write_text("def f():\n    return 2\n")
+    shim = tmp_path / "bin"                               # git, its diff ended as Harbor ends the command
+    shim.mkdir()
+    (shim / "git").write_text('#!/bin/bash\nfor a in "$@"; do if [ "$a" = diff ]; then '
+                              'echo "diff --git a/src.py b/src.py"; kill -KILL $PPID; exit 1; fi; done\n'
+                              f'exec {shutil.which("git")} "$@"\n')
+    (shim / "git").chmod(0o755)
+    shimmed = {**git_env, "PATH": f"{shim}{os.pathsep}{git_env['PATH']}"}
+    stopped = run(patches.COLLECT, agent, tmp_path / "artifacts", shimmed)
+    assert stopped.returncode == -9
+    assert (tmp_path / "artifacts" / "collect-failed").read_text().strip() == "the capture did not finish"
+    assert not (tmp_path / "artifacts" / "model.patch").exists()
+    before = tree(fresh)
+    for artifacts in (tmp_path / "artifacts", tmp_path / "never-collected"):
+        applied = run(patches.APPLY, fresh, artifacts, git_env)
+        assert applied.returncode != 0 and tree(fresh) == before
+        assert json.loads((tmp_path / "verifier" / "reward.json").read_text()) == {"reward": 0, "collect_failed": 1}
+        (tmp_path / "verifier" / "reward.json").unlink()
+
+
+def test_the_capture_holds_whatever_the_agent_left_in_git_and_in_the_artifacts_folder(tmp_path, git_env):
+    """The repository is the agent's to configure, and /logs/artifacts is writable in its container: with colored
+    output, no a/ b/ prefixes, an external diff and an fsmonitor of its own (commands git would run, by then with the
+    network Harbor gives the container back), its index removed (a file the repository tracks though .gitignore names
+    it beside), and directories at model.patch and collect-failed, the capture is still the agent's whole change, as a
+    patch that applies, and runs none of the agent's commands (before: a patch git apply and patch refused, graded as
+    the agent's 0, the commands run, the tracked file deleted, no patch at all)."""
+    patches = load()
+    agent = image(tmp_path / "agent", git_env)
+    (agent / ".gitignore").write_text("*.log\n")
+    (agent / "kept.log").write_text("tracked though ignored\n")
+    git(agent, "add", "-f", ".gitignore", "kept.log", env=git_env)
+    git(agent, "commit", "-qm", "tracked log", env=git_env)
+    shutil.rmtree(agent / ".git" / "logs")
+    fresh = tmp_path / "fresh" / "app"
+    shutil.copytree(agent, fresh)
+    (agent / "src.py").write_text("def f():\n    return 2\n")
+    (agent / "new.py").write_text("X = 1\n")
+    expected = tree(agent)
+    ran = tmp_path / "ran"
+    ran.mkdir()
+    for name in ("ext", "fsmonitor"):
+        (tmp_path / name).write_text(f"#!/bin/sh\ntouch {ran}/{name}\n")
+        (tmp_path / name).chmod(0o755)
+    for key, value in (("color.ui", "always"), ("diff.noprefix", "true"), ("diff.external", str(tmp_path / "ext")),
+                       ("core.fsmonitor", str(tmp_path / "fsmonitor"))):
+        git(agent, "config", key, value, env=git_env)
+    (agent / ".git" / "index").unlink()
+    for planted in ("model.patch", "collect-failed"):
+        (tmp_path / "artifacts" / planted / "x").mkdir(parents=True)
+    collected = run(patches.COLLECT, agent, tmp_path / "artifacts", git_env)
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert (tmp_path / "artifacts" / "model.patch").is_file()
+    assert not (tmp_path / "artifacts" / "collect-failed").exists()
+    applied = run(patches.APPLY, fresh, tmp_path / "artifacts", git_env)
+    assert applied.returncode == 0 and "did not apply" not in applied.stdout + applied.stderr
+    assert tree(fresh) == expected and not any(ran.iterdir())
 
 
 def lines(path: Path) -> list[str]:
