@@ -16,6 +16,17 @@ CaP-Bench, CaP-Gym and CaP-RL, the paper's benchmark, environment suite and RL t
 
 ## Setup
 
+Choose a complete run config in `examples/libero/cap_agent0/`. The training rows select the acting
+mode and `evolver.params.setting` controls when the library is built. Changing that setting alone
+would leave the wrong training rows in place.
+
+| Config | `data.train` | `data.val` | `evolver.params.setting` |
+|---|---|---|---|
+| `paper.yaml` | `splits/collect.txt` | Omitted | `paper` |
+| `continual.yaml` | `splits/train.txt` | `splits/val.txt` | `continual` |
+
+The following excerpt shows the continual run.
+
 ```yaml
 template: cap-agent0@1.0                      # the skill library: skill_library.py
 data:                                         # one row per trial (rows.py): a task and one seed
@@ -29,6 +40,7 @@ agent:
   name: hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor
   params:
     engine: ../../cap_harness/utils/agent/sim.py   # the engine the programs run on
+    aspire_root: $ASPIRE_ROOT
     model: fireworks/accounts/fireworks/models/glm-5p3-flash
     multi_turn: true                               # cap-x's multi-turn loop, at most 10 regenerations
     vdm: true                                      # the Visual Differencing Module
@@ -39,7 +51,7 @@ evolver:
   base: direct                                # the curation: one call of the run's model
   model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
   params:
-    setting: continual                        # or paper
+    setting: continual
     engine: ../../cap_harness/utils/agent/sim.py
     aspire_root: $ASPIRE_ROOT
 environment: {runner: host}                   # the actor starts the GPU simulator; every program runs in its sandbox
@@ -177,7 +189,7 @@ If all validation attempts fail in continual mode, finalization restores the sta
 that selection had no scores. A synthesized library needs a validation score to win.
 
 Both are train / test splits: the library is learned on the training trials and evaluated frozen on test trials whose
-seeds no training or validation trial uses ([the splits](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/cap_agent0#the-splits)).
+seeds no training or validation trial uses ([the splits](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/cap_agent0#data-splits)).
 What the learner sees is the successful trials' code, as cap-x's compile reads it; whether a trial succeeded is the
 judge's score on its own seed, the label cap-x's `task_completed` is.
 
