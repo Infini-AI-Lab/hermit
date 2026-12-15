@@ -49,9 +49,11 @@ for example `rho.csv`. Keep the files outside the checkout.
 python examples/libero/comparison/report.py --results /path/to/episode-files
 ```
 
-Each CSV has columns `suite,task,init_state,success,steps,model_usd,note`. Use 0 or 1 for success and an integer
-for steps. A rejected RATs program has a blank step count and a note beginning with `no program:`. A recorded
-zero is distinct from a missing count. The report checks keys, outcomes, step limits and in-episode charges.
+Each CSV needs exactly seven columns, `suite,task,init_state,success,steps,model_usd,note`. Use 0 or 1
+for success and an integer for steps. Quote notes containing commas. A rejected RATs program must have
+success 0, a blank step count and a note beginning with `no program:`. A recorded zero is distinct from
+a missing count. Only RAX with perception may report a nonzero in-episode charge.
+The report checks keys, outcomes, step limits and in-episode charges.
 It cannot verify the frozen programs, training isolation or pre-episode costs from these files alone.
 
 ## Results by suite
@@ -135,7 +137,7 @@ once per changed goal without running the new scene.
 Formal scoring also supplied the progress measurements. We counted those episodes once.
 RAX excludes the ten settling steps after each reset.
 
-The simulator discarded the exploration traces. Matching episode IDs in tool outputs and workspace logs
+The RAX judge pruned the exploration traces. Matching episode IDs in tool outputs and workspace logs
 to the training ledger recovered final counts for 23 episodes with perception and 20 without. For another
 23 and 50 episodes, the highest observed step gives a lower bound. A success without a counter requires
 at least one action. For other episodes without a counter the lower bound is zero. Each unresolved episode
@@ -181,7 +183,7 @@ rounds, 23 solved the proposed task. The 355 recorded episodes include the ten s
 | Practice in the main process | 18 | 27,104–27,155 |
 | Parallel practice | 153 | 1,836–612,000 |
 
-For the first 202 episodes we recovered frame counts. Capture starts at step 10 and adds a frame at
+For the 202 episodes in the first three rows we recovered frame counts. Capture starts at step 10 and adds a frame at
 each multiple of four. A count of *f* frames puts the last step between 4(*f* + 1) and 4(*f* + 1) + 3,
 capped at 4,000. For the 153 parallel attempts, only the recording directories survived. The worker
 created each directory after capturing a second frame, so each of these attempts took 12–4,000 steps.
@@ -207,6 +209,10 @@ instances reached by the interrupted run. Its cost includes interrupted and disc
 |---|---:|---:|---:|---:|
 | CaP-Agent0 | 239 | 205 | 101 | 876.65 |
 | RATs | 291 | 129 | 72 | 859.85 |
+
+The 291 RATs instances cover all 60 tasks on states 0–3. On state 4 they include all Object and Goal
+tasks, Spatial swap tasks 0–8 and Spatial changed-goal tasks 0 and 3. We matched the capped results by
+suite, task and state because the interrupted run finished tasks out of order.
 
 Interactive RATs could write up to four programs during a single attempt. Reset retries and practice
 on test instances remained disabled. Neither partial score estimates a full 600-episode result.

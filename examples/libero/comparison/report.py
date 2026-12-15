@@ -19,6 +19,18 @@ def instances(evaluation):
                     yield f"{suite}_{change}", task, state
 
 
+def episodes(source):
+    columns = {"suite", "task", "init_state", "success", "steps", "model_usd", "note"}
+    reader = csv.DictReader(source, strict=True)
+    header = reader.fieldnames or []
+    if len(header) != len(columns) or set(header) != columns:
+        raise ValueError("expected one of each of the seven episode columns")
+    for row in reader:
+        if None in row or None in row.values():
+            raise ValueError(f"line {reader.line_num}: expected seven columns")
+        yield row
+
+
 def summarize(records, expected, settings):
     remaining = set(expected)
     wins = Counter()
@@ -38,12 +50,13 @@ def summarize(records, expected, settings):
             limit = settings["max_steps"]
             if isinstance(limit, dict):
                 limit = limit[base]
-            if row["steps"] == "":
-                if (success or not settings.get("rejection_counts_as_failure")
-                        or not (row.get("note") or "").startswith("no program:")):
-                    raise ValueError("missing steps without a rejected program")
+            if row["note"].startswith("no program:"):
+                if success or row["steps"] or not settings.get("rejection_counts_as_failure"):
+                    raise ValueError("a rejected program must be a RATs failure with blank steps")
                 blocked += 1
             else:
+                if not row["steps"]:
+                    raise ValueError("missing steps without a rejected program")
                 count = int(row["steps"])
                 if not 0 <= count <= limit:
                     raise ValueError(f"steps outside 0..{limit}")
@@ -52,6 +65,8 @@ def summarize(records, expected, settings):
             usd = Decimal(row["model_usd"])
             if not usd.is_finite() or usd < 0:
                 raise ValueError("invalid model charge")
+            if usd and not settings.get("perception"):
+                raise ValueError("unexpected model charge without in-episode perception")
             cost += usd
             wins[change] += success
         except (TypeError, KeyError, ValueError, InvalidOperation) as error:
@@ -79,7 +94,7 @@ def main():
         path = args.results / f"{name}.csv"
         try:
             with path.open(encoding="utf-8", newline="") as source:
-                wins, steps, positive, blocked, usd = summarize(csv.DictReader(source), keys, run["evaluation"])
+                wins, steps, positive, blocked, usd = summarize(episodes(source), keys, run["evaluation"])
         except (OSError, ValueError, csv.Error) as error:
             parser.error(f"{name}: {error}")
         total = sum(wins.values())
