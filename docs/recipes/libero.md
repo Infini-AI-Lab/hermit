@@ -16,8 +16,9 @@ Each key identifies a suite, a task and a saved initial state. There are 30 sour
 Goal. For each, LIBERO-Pro swaps object positions (`_swap`) or changes the goal (`_task`). Read the instruction
 from the BDDL file. A changed goal can retain the original task’s filename.
 
-We played saved state 0 of all 60 tasks, then state 1, through state 9. Each instance contributed one score.
-A successful trial ended when the simulator reported that the task’s goal held. A program that failed to run
+The manifest lists all 60 tasks at state 0, then state 1, through state 9. Both RAX runs processed the
+300 position swaps first, then the 300 changed goals, in state order within each half. Each instance
+contributed one score. A successful trial ended when the simulator reported that the task’s goal held. A program that failed to run
 counted as a failure. We discarded attempts interrupted by infrastructure failures and replayed the same keys.
 No method could rehearse on a test instance or try it again after a scored failure.
 
@@ -127,6 +128,14 @@ Ten ASPIRE entries came from a program refused by the runtime, also recorded as 
 `--adapter none`. Each task kept its own notes and code between rounds. The first round allowed 20 exploration
 episodes per task and later rounds added five at a time. A program was replayed on swapped layouts or rewritten
 once per changed goal without running the new scene.
+
+Each test writer had 30 minutes. Two writers in the run without perception reached the deadline on
+Goal tasks 0 and 3. Both had saved programs that compiled, so we evaluated those programs and estimated
+the two writing costs from the token counts in their transcripts. All writers in the perception run
+finished within the deadline.
+
+The perception tool checked spending in each rehearsal and formal episode, including test episodes.
+Once reported spending reached USD 0.50, the next request would be refused. No request hit that limit.
 
 | Phase | Episodes with perception | Steps with perception | Episodes without perception | Steps without perception |
 |---|---:|---:|---:|---:|
