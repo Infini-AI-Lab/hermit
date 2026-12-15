@@ -55,6 +55,7 @@ next generation, and one record per generation.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import ExitStack
 import dataclasses
 import importlib.util
 import json
@@ -706,18 +707,20 @@ class RHOEvolver(AgentEvolver):
             _remove(ctx.workspace.adapter / RECEIPT)
             private = ctx.workspace.scratch / "mutation-state"
             _remove(private)
-            private.mkdir()
-            workspace = dataclasses.replace(ctx.workspace, state=private)
-            sandbox = ctx.sandbox
-            if sandbox is not None:
-                binds = [b._replace(source=private) if b.source == ctx.workspace.state else b for b in sandbox.binds]
-                sandbox = dataclasses.replace(sandbox, binds=binds)
-            call = dataclasses.replace(ctx, params=params, session=None, workspace=workspace, sandbox=sandbox)
-            try:
+            with ExitStack() as cleanup:
+                private.mkdir()
+                cleanup.callback(_remove, private)
+                workspace = dataclasses.replace(ctx.workspace, state=private)
+                sandbox = ctx.sandbox
+                if sandbox is not None:
+                    binds = [b._replace(source=private) if b.source == ctx.workspace.state else b
+                             for b in sandbox.binds]
+                    sandbox = dataclasses.replace(sandbox, binds=binds)
+                    # The Trainer owns the original sandbox. This copy owns its forwarding sockets.
+                    cleanup.callback(sandbox.close)
+                call = dataclasses.replace(ctx, params=params, session=None, workspace=workspace, sandbox=sandbox)
                 result = AgentEvolver.step(self, call)
                 usage.extend(result.usage)
-            finally:
-                _remove(private)
             if result.status == "failed" and backend == "claude" and \
                     max_turns_reached(ctx.workspace.output / "agent-claude.jsonl") and \
                     not (ctx.cancel is not None and ctx.cancel.is_set()):

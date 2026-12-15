@@ -1321,3 +1321,37 @@ def test_step_limit_needs_an_actual_success_verdict(tmp_path, monkeypatch, diagn
         outcome.update(verdict)
         with pytest.raises(RuntimeError, match="seed 51"):
             judge.score(task, output)
+
+
+@needs_helix
+def test_each_mutation_releases_its_own_forwarders_even_on_error(tmp_path, monkeypatch):
+    from hermit.sandbox import Bind, Sandbox, _Bridges
+
+    world = World(tmp_path)
+    trainer = Sandbox(binds=[Bind(world.ws.state, "/w/state", True)])
+    ctx = world.ctx
+    monkeypatch.setattr(world, "ctx", lambda *a: dataclasses.replace(ctx(*a), sandbox=trainer))
+    sessions = []
+
+    def mutate(self, call):
+        box = call.sandbox
+        assert box is not trainer and box.binds[0].source == call.workspace.state != world.ws.state
+        box._bridges = _Bridges()
+        listener = box._bridges.socket_for(8130)
+        sessions.append((box, listener.parent))
+        if len(sessions) == 2:
+            raise OSError("mutation interrupted")
+        return StepResult("done", "no edit")
+
+    monkeypatch.setattr(AgentEvolver, "step", mutate)
+    evolver = E.RHOEvolver()
+    try:
+        first = world.step_with(evolver, world.bootstrap(evolver).next_tasks)
+        second = world.step_with(evolver, first.next_tasks)
+        assert first.status == "done" and second.status == "failed"
+        assert len(sessions) == 2 and trainer.binds[0].source == world.ws.state
+        assert all(box._bridges is None and not directory.exists() for box, directory in sessions)
+    finally:
+        for box, _ in sessions:
+            box.close()
+        trainer.close()
