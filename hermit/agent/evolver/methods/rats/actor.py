@@ -463,6 +463,7 @@ class RatsActor(Agent):
         # runner marks its result running until RATs' run has ended and the play hand-back is written: one still
         # running was stopped (a signal, the OOM killer, a crash of the interpreter), the row's timeout aside
         failure = (f"the row timed out after {timeout:.0f} s" if timed_out else
+                   "the runner could not publish the final checkpoint" if code == os.EX_IOERR else
                    f"the runner left no result (exit {code})" if not (out / "hermit" / "result.json").is_file() else
                    f"the runner was stopped before RATs' run ended (exit {code})" if result.get("running") else None)
         if failure and not output.get("error"):
@@ -475,7 +476,7 @@ class RatsActor(Agent):
             first = errors[0]
             why = f"{len(errors)} iteration(s) failed, first at {first['iteration']}: {first['error']}"
             output["error"] = result["error"] = "; ".join(filter(None, (output.get("error"), why)))
-        if errors or (output.get("error") and (mode == "play" or not output.get("ran"))):
+        if errors or code == os.EX_IOERR or (output.get("error") and (mode == "play" or not output.get("ran"))):
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         down = unanswered(services)
         if down:

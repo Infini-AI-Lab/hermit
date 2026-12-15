@@ -278,7 +278,18 @@ FAKE_RATS = {
                     try:
                         result = self._run_one_iteration()
                         self._save_iteration_result(result)
+                        if os.environ.get("FAKE_RATS_SNAPSHOT_ERROR") == str(self._iteration):
+                            raise OSError("snapshot failed")
                     except Exception as e:
+                        if os.environ.get("FAKE_RATS_CHECKPOINT_ERROR"):
+                            replace = os.replace
+
+                            def fail_checkpoint(src, dst):
+                                if Path(dst).name == "result.json":
+                                    raise OSError("checkpoint failed")
+                                replace(src, dst)
+
+                            os.replace = fail_checkpoint
                         result = {"iteration": self._iteration, "error": str(e), "error_type": type(e).__name__,
                                   "success": False}
                         self._save_iteration_result(result)
@@ -1829,3 +1840,18 @@ def test_a_late_iteration_save_error_overrides_the_provisional_success(tmp_path,
         params["env"] = {"FAKE_RATS_SUMMARY_ERROR": "1"}
         out = A.RatsActor(params, tmp_path).run(play, adapter)
         assert "summary failed" in out.extra["session_failed"] and not out.output["state"]
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap")
+@pytest.mark.parametrize("trigger", ["FAKE_RATS_FAIL", "FAKE_RATS_SNAPSHOT_ERROR"])
+def test_persistent_checkpoint_failure_cannot_revive_a_provisional_score(tmp_path, provider, monkeypatch, trigger):
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {trigger: "2", "FAKE_RATS_CHECKPOINT_ERROR": "1"}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 2}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert out.extra["rats"]["running"] and out.output["ran"] == (1 if trigger == "FAKE_RATS_FAIL" else 2)
+    assert "checkpoint" in out.extra["session_failed"]

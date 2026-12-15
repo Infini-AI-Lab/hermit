@@ -623,7 +623,13 @@ def main(argv=None) -> int:
         traceback.print_exc()
     if a.mode == "play" and (out / "skills.json").is_file():
         hand_back(out)
-    write(error)
+    # A failed replacement leaves the earlier, possibly provisional score intact.
+    # Report the failure through the exit status even if the disk cannot take another byte.
+    try:
+        write(error)
+    except Exception:
+        traceback.print_exc()
+        return os.EX_IOERR
     return 0 if error is None else 1
 
 
