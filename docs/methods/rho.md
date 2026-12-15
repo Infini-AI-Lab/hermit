@@ -160,6 +160,13 @@ flowchart TD
    generation's outcome (the gate that rejected a child) and no validation score; the step's `output/report.md` has
    the scores.
 
+The Trainer can declare a timeout after the worker returns. It saves the step's state even then, but only
+commits an adapter on success. During training, RHO pairs the state and adapter with a random identifier in
+`rho-step.txt`. This creates a commit even when the next parent stays the same. The identifier carries no scores,
+is removed before mutation and final delivery, and never enters the Python bundle. RHO keeps one previous
+frontier in `rho.json` so a subsequent step, a resumed run or final selection can use the state that matches
+the committed adapter.
+
 `finalize` writes the frontier's best candidate into the adapter: the highest mean validation score
 (`ParetoFrontier.best`). A run of the paper's two lanes is `run.yaml`, then `run_warm.yaml`, a new search that starts
 from the first lane's final adapter.

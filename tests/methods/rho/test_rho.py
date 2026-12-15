@@ -1157,3 +1157,77 @@ def test_rho_validator_failures_cannot_be_scored_as_a_refused_program(tmp_path, 
     refusal = subprocess.CompletedProcess([], 65, "SyntaxError: invalid syntax", "")
     monkeypatch.setattr(judge.sim.subprocess, "run", lambda *a, **kw: refusal)
     assert judge.score(task, output)["score"] == 0.0
+
+
+@needs_helix
+@pytest.mark.parametrize("at", ["bootstrap", "step"])
+def test_trainer_timeout_after_the_worker_returned(tmp_path, monkeypatch, mutator, at):
+    """Trainer can time out after the worker's final check, then snapshot the failed step's state."""
+    trainer = toy_trainer(tmp_path, max_generations=1)
+    (tmp_path / "train.txt").write_text("\n".join(TRAIN[::4][:2]) + "\n")
+    original = trainer._call
+
+    def late_timeout(what, fn, **kwargs):
+        box, reason, alive = original(what, fn, **kwargs)
+        if what == at:
+            assert not alive and not reason and box["value"].status in ("done", "stop")
+            kwargs["cancel"].set()
+            reason = "timeout: finished after the deadline"
+        return box, reason, alive
+
+    monkeypatch.setattr(trainer, "_call", late_timeout)
+    summary = trainer.train()
+    step = int(at == "step")
+    records = [json.loads(line) for line in (trainer.run_dir / "steps.jsonl").read_text().splitlines()]
+    assert records[step]["status"] == "failed" and not records[step]["commits"]
+    assert summary["finalize"].startswith("g0-s0," if step else "no RHO generation ran")
+    assert "# SOLVES" not in (trainer.ws.adapter / "solver" / "common.py").read_text()
+    assert not (trainer.ws.adapter / E.RECEIPT).exists()
+    # Reopen the failed snapshot with a fresh Evolver and the committed adapter, as on resume.
+    trainer._restore(records[step])
+    trainer.tree.export(records[step]["commit"], trainer.ws.adapter, history=True)
+    state = E.RHOEvolver()._load(trainer._context())
+    assert (state["generation"] == 0 and len(state["pool"]) == 1) if step else state is None
+
+
+@needs_helix
+def test_persistent_state_replace_failure_preserves_last_frontier(tmp_path, monkeypatch, mutator):
+    world = World(tmp_path)
+    evolver = E.RHOEvolver()
+    batch = world.bootstrap(evolver).next_tasks
+    before = world.state()
+    replace = E.os.replace
+
+    def unavailable(src, dst):
+        if Path(dst) == world.ws.state / E.STATE:
+            raise OSError("cannot publish state")
+        replace(src, dst)
+
+    monkeypatch.setattr(E.os, "replace", unavailable)
+    result = world.step_with(evolver, batch)
+    assert result.status == "failed" and world.state() == before
+    assert evolver.finalize(world.ctx(world.step)).extra["candidate"] == E.SEED_ID
+
+
+@needs_helix
+def test_rollback_restores_state_even_if_adapter_restoration_fails(tmp_path, monkeypatch, mutator):
+    world = World(tmp_path)
+    world.cancel = threading.Event()
+    evolver = E.RHOEvolver()
+    batch = world.bootstrap(evolver).next_tasks
+    before = world.state()
+    close = evolver._close
+
+    def late_cancel(*args):
+        result = close(*args)
+        world.cancel.set()
+        monkeypatch.setattr(E, "_restore", broken_restore)
+        return result
+
+    def broken_restore(*args):
+        raise OSError("adapter unavailable")
+
+    monkeypatch.setattr(evolver, "_close", late_cancel)
+    result = world.step_with(evolver, batch)
+    assert result.status == "failed" and "adapter unavailable" in result.summary
+    assert world.state() == before

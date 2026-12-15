@@ -77,6 +77,7 @@ from hermit.trainer.budget import BudgetExceeded
 
 HERE = Path(__file__).resolve().parent
 STATE = "rho.json"
+RECEIPT = "rho-step.txt"
 REPOSITORY = "solver"
 SEED_ID = "g0-s0"
 PROMPT = "agent_task_prompt.md"
@@ -536,6 +537,17 @@ class RHOEvolver(AgentEvolver):
     def _publish(self, ctx, p, state, rng, frontier, sampler, record, usage, saved, start) -> StepResult:
         """A cancelled or failed step has no commit. Keep its candidate out of resume and finalize."""
         try:
+            if ctx.cancel is not None:
+                # Trainer may decide the call timed out *after* this worker returns. It snapshots
+                # state even on failure, but only commits the adapter on success. Pair the two
+                # without putting scores in the adapter, and keep just one fallback for resume.
+                previous = json.loads(start) if start else None
+                if previous:
+                    previous.pop("previous", None)
+                state.update(receipt=secrets.token_hex(16), previous=previous)
+                receipt = ctx.workspace.adapter / RECEIPT
+                _remove(receipt)
+                receipt.write_text(state["receipt"])
             result = self._close(ctx, p, state, rng, frontier, sampler, record, usage)
             if ctx.cancel is None or not ctx.cancel.is_set():
                 return result
@@ -555,6 +567,13 @@ class RHOEvolver(AgentEvolver):
 
     def finalize(self, ctx) -> FinalResult:
         state = self._load(ctx)
+        if state and "receipt" in state:
+            state.pop("previous", None)
+            state.pop("receipt")
+            self._save(ctx, state)
+        elif state is None:
+            _remove(ctx.workspace.state / STATE)
+        _remove(ctx.workspace.adapter / RECEIPT)
         if not state or not state.get("pool"):
             return FinalResult(adapter=ctx.workspace.adapter, summary="no RHO generation ran; current adapter")
         p = self._params(ctx)
@@ -692,12 +711,17 @@ class RHOEvolver(AgentEvolver):
                              "env": {"ASPIRE_SIM_URL": os.environ["ASPIRE_SIM_URL"]} if reaas else {}}
             # Training State holds the validation scores: out of the session's view while it runs. Nothing the session
             # leaves in the state directory is kept (it would reach later generations' sessions): Training State is
-            # written back alone after it (and again when the step ends, _undo)
+            # written back alone after it. The session needs no training receipt either.
+            _remove(ctx.workspace.adapter / RECEIPT)
             _empty(ctx.workspace.state)
             try:
                 result = AgentEvolver.step(self, dataclasses.replace(ctx, params=params, session=None))
             finally:
-                self._state_back(ctx, start)
+                # Everything in this directory now belongs to the session. Discard it before
+                # restoring the in-memory copy. There is no trusted file here to replace.
+                _empty(ctx.workspace.state)
+                with (ctx.workspace.state / STATE).open("x") as stream:
+                    stream.write(start)
             if result.status == "failed" and backend == "claude" and \
                     max_turns_reached(ctx.workspace.output / "agent-claude.jsonl") and \
                     not (ctx.cancel is not None and ctx.cancel.is_set()):
@@ -886,27 +910,37 @@ class RHOEvolver(AgentEvolver):
     def _undo(self, ctx, saved: dict, start: str) -> str | None:
         """After the generation: the adapter as it was (the parent, from its snapshot), the state directory holding
         Training State alone, as it was at the step's start (`_close` writes the next); why not, when that failed."""
+        errors = []
+        try:
+            path = ctx.workspace.state / STATE
+            # A failed atomic replacement already left the old frontier intact. Never
+            # unlink it to retry a write that may still be failing.
+            if path.is_symlink() or not path.is_file() or path.read_text() != start:
+                self._write(ctx, start)
+        except OSError as exc:
+            errors.append(f"Training State could not be written back: {type(exc).__name__}: {exc}")
         try:
             _restore(ctx.workspace.adapter, saved)
         except OSError as exc:
-            return f"the adapter could not be restored: {type(exc).__name__}: {exc}"[:300]
-        return self._state_back(ctx, start)
-
-    @classmethod
-    def _state_back(cls, ctx, text: str) -> str | None:
-        """The state directory emptied of what a session left there, then Training State (`text`) written back; why
-        not, when that failed."""
-        try:
-            _empty(ctx.workspace.state)
-            cls._write(ctx, text)
-        except OSError as exc:
-            return f"Training State could not be written back: {type(exc).__name__}: {exc}"[:300]
-        return None
+            errors.append(f"the adapter could not be restored: {type(exc).__name__}: {exc}")
+        return "; ".join(errors)[:300] or None
 
     @staticmethod
     def _load(ctx) -> dict | None:
         path = ctx.workspace.state / STATE
-        return json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else None
+        if not path.is_file() or path.is_symlink():
+            return None
+        state = json.loads(path.read_text())
+        if "receipt" not in state:                     # original checkpoints
+            return state
+        receipt = ctx.workspace.adapter / RECEIPT
+        committed = receipt.read_text() if not receipt.is_symlink() and receipt.is_file() else None
+        if state["receipt"] == committed:
+            return state
+        previous = state.get("previous")
+        if previous and previous.get("receipt") != committed:
+            raise RuntimeError("no RHO checkpoint matches the committed adapter")
+        return previous
 
     @classmethod
     def _save(cls, ctx, state: dict) -> None:
@@ -917,8 +951,11 @@ class RHOEvolver(AgentEvolver):
         path = ctx.workspace.state / STATE
         tmp = path.with_name(path.name + ".tmp")
         _remove(tmp)                                 # whatever is there (a session's leftover: even a folder)
-        tmp.write_text(text)
-        os.replace(tmp, path)
+        try:
+            tmp.write_text(text)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _program(adapter: Path) -> str:
