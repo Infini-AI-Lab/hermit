@@ -45,6 +45,19 @@ sandbox: {enabled: true, enforce: required}
 [`examples/libero/rax/`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/rax) holds the configs, the
 splits and the host service; its README gives RAX's setup and the commands.
 
+## Session cleanup and scoring
+
+The host service stops the frontend and checks the rollout's Git stores and RAX's retained controller
+snapshots, including when the worker disconnects before collection. It removes Git objects containing
+known key values and scrubs the snapshot files and manifest. Cleanup uses Hermit's key-like environment
+variables of at least 16 characters. It cannot detect arbitrary secrets or encoded copies. The judge
+refuses to score a modified snapshot or a session whose cleanup reported a failure.
+
+The judge checks the collection, first layout and episode count against the task, including the batch's
+reported size. Inconsistent schedules and impossible success counts raise a judge error. A valid interrupted
+batch keeps its requested denominator. The batch record includes completed episodes and infrastructure
+errors when upstream reports them.
+
 ## The template
 
 `rax` is RAX's skill library as RAX's `services/skill_library.py` lays it out (robot-agent-exploration/rax

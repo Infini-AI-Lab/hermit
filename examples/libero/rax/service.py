@@ -66,6 +66,11 @@ import time
 import tomllib
 import uuid
 
+# The service runs under RAX's Python. These two Hermit helpers use the standard library only.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from hermit.agent.evolver.methods.rax import library  # noqa: E402
+from hermit.redact import key_values, redact_file, redact_tree  # noqa: E402
+
 HOME_NAME = "agent-home"       # RAX's CLI home of the session, unused here (the CLI is Hermit's)
 STOP_SECONDS = 120             # RAX's SERVER_STOP_SECONDS
 MAX_REGISTRATIONS = 3          # a workspace's registrations in all: Hermit's default attempts of a call (retries: 3)
@@ -160,6 +165,48 @@ def _is_frontend(pid, root: str) -> bool:
     return "services.controller.frontend" in parts and str(Path(root) / "configuration.json") in parts
 
 
+def clean_session(entry: dict) -> str | None:
+    """Clean retained copies after the frontend exits, even if the worker skipped collect.
+
+    Only scan service-owned paths recorded at registration. A changed snapshot can no longer be
+    verified against RAX's manifest. Keep the diagnostics, but never score a modified submission.
+    """
+    if not key_values():
+        return None
+    root = Path(entry["root"])
+    bundles = root / "bundles"
+    changed = False
+    failed = False
+    # A session can put a Git repository inside a controller project. Compressed objects need
+    # the same separate check as the repositories inside the actor workspace.
+    directories = [bundles]
+    if entry.get("rollout"):
+        directories.append(Path(entry["rollout"]))
+    for top in directories:
+        try:
+            if top.resolve() != top.absolute():
+                failed = True
+                continue
+            for store in library.git_stores(top):
+                if library.scrub(store):
+                    changed |= top == bundles
+                    failed |= os.path.lexists(store / "objects")
+        except (OSError, RuntimeError):
+            failed = True
+    try:
+        if bundles.resolve() == bundles.absolute():
+            changed |= bool(redact_tree(bundles))
+        # Manifests also contain project paths and filenames.
+        changed |= redact_file(root / "state.json")
+    except (OSError, RuntimeError):
+        failed = True
+    if failed:
+        return "could not complete cleanup"
+    if changed:
+        return "cleanup changed a registered project or manifest"
+    return None
+
+
 class Service:
     def __init__(self, args, rows: dict):
         self.args, self.rows = args, rows
@@ -213,6 +260,9 @@ class Service:
         its directory and kept in the ledger."""
         if frontend is not None:
             frontend.stop()
+        cleanup_error = entry.get("cleanup_error") or clean_session(entry)
+        if cleanup_error:
+            mark["cleanup_error"] = cleanup_error
         state = _json(Path(entry["root"]) / "state.json")
         configuration = _json(Path(entry["root"]) / "configuration.json")
         submission = state.get("submission") or {}
@@ -369,7 +419,7 @@ class Service:
                 with self.ledger.lock:
                     old = self.frontends.pop(key, None)
                 if old is not None:
-                    old.stop()                              # the call run again: its first session ends here
+                    self._end(previous, old, abandoned=True)
             operator_input = self._configure(row)
             config, archive = self._workspace(operator_input)
             tree = self._tree()

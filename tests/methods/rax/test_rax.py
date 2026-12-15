@@ -616,7 +616,9 @@ def service(tmp_path, rax_root, monkeypatch):
     def workspace(_):
         root = rax_root / "runtime" / "auto-research" / f"session-{len(svc.made)}"
         root.mkdir(parents=True)
-        (root / "configuration.json").write_text(json.dumps({"exploration_seeds": list(range(100, 120))}))
+        row = rows[svc.configured[-1]]
+        (root / "configuration.json").write_text(json.dumps({"exploration_seeds": list(range(100, 120)),
+                                                             "formal_collection": row["formal_collection"]}))
         svc.made.append(root)
         files = {"AGENTS.md": b"# RAX's AGENTS.md\n", "MCP_SESSION.md": b"the tools\n", "TASK.md": b"# Task\n",
                  "START_PROMPT.md": (CODE_MODE + "\n").encode(), ".agents/skills/robot-tools/SKILL.md": b"tools\n"}
@@ -820,7 +822,8 @@ def test_a_rax_session_runs_on_the_frameworks_claude_code_agent_and_its_merges_r
     monkeypatch.setenv("RAX_STATE", str(tmp_path / "state"))
     played = []
     monkeypatch.setattr(J, "_formal", lambda root: played.append(root) or {"status": "completed", "success_count": 40,
-                                                                           "episode_count": 43})
+                                                                           "episode_count": 43, "episodes": 43,
+                                                                           "eval_seed": 1, "first_layout": 0})
     scored = J.score(_row(TASK), out)
     assert scored["score"] == pytest.approx(40 / 43)
     assert scored["feedback"] == "40/43 on official LIBERO init states 0-42"
@@ -1462,7 +1465,9 @@ def test_the_judge_scores_raxs_formal_batch_and_nothing_without_the_ledgers_sess
               "/n": {"task": row["id"], "root": str(root), "finished": 1.0, "submitted_bundle": None},
               "/u": {"task": row["id"], "root": str(root), "finished": None}}
     (state / "ledger.json").write_text(json.dumps(ledger))
-    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "interrupted", "success_count": 12})
+    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "interrupted", "success_count": 12,
+                                                    "episode_count": 50, "eval_seed": 2, "first_layout": 0,
+                                                    "episodes": 50})
     scored = J.score(row, output("/w"))
     assert scored["score"] == 12 / 50 and scored["gemini_usd"] == 0.25
     assert scored["feedback"] == "12/50 on LIBERO-Pro swap init states 0-49; the batch is interrupted"
@@ -1476,7 +1481,8 @@ def test_the_judge_scores_raxs_formal_batch_and_nothing_without_the_ledgers_sess
         (state / "ledger.json").write_text(json.dumps(ledger))
     monkeypatch.setattr(J, "_finish", finish)
     assert "submitted no bundle" in J.score(row, output("/u"))["feedback"] and ended == ["/u"]
-    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "completed", "task_complete": True})
+    monkeypatch.setattr(J, "_formal", lambda root_: {"status": "completed", "task_complete": True,
+                                                    "eval_seed": 2, "first_layout": 0, "episodes": 1})
     assert J.score({**row, "formal_episodes": 1}, output("/w"))["score"] == 1.0
 
 
@@ -1630,7 +1636,9 @@ def _formal_stand_in(root: Path) -> None:
         "services/controller/frontend.py": (
             "from pathlib import Path\nfrom types import SimpleNamespace\n\n\n"
             "def load_configuration(path):\n"
-            "    return SimpleNamespace(root=Path(path).parent, external_perception=False, formal_collection=1,\n"
+            "    import json\n"
+            "    collection = json.loads(Path(path).read_text())['formal_collection']\n"
+            "    return SimpleNamespace(root=Path(path).parent, external_perception=False, formal_collection=collection,\n"
             "                           formal_seed=0, formal_episodes=2)\n"),
         "services/controller/gemini.py": "class GeminiRouter:\n    pass\n\n\ndef load_key(path):\n    return None\n",
         "services/controller/storage.py": (
@@ -1732,3 +1740,52 @@ def test_a_session_whose_cli_fails_before_it_starts_is_ended_when_its_worker_is_
     _until(lambda: all(e["finished"] for e in ledger().values()))
     assert all(e.get("abandoned") for e in ledger().values())
     assert service.frontends_started and all(f.stops == 1 for f in service.frontends_started)
+
+
+@pytest.mark.parametrize("changes", [
+    {"eval_seed": 1}, {"first_layout": 1}, {"episodes": 1}, {"episode_count": 1},
+    {"success_count": 51}, {"success_count": -1}, {"success_count": 1.5}, {"eval_seed": None},
+    {"success_count": None, "task_complete": True},
+])
+def test_the_judge_refuses_the_wrong_formal_batch_or_impossible_counts(tmp_path, monkeypatch, changes):
+    judge = _load("rax_schedule", EXAMPLE / "judge.py")
+    row = _row("test-libero_goal_3")
+    output = SimpleNamespace(extra={"task": {"workspace": "/w"}})
+    entry = {"task": row["id"], "root": str(tmp_path), "finished": 1.0, "submitted_bundle": "b"}
+    monkeypatch.setattr(judge, "_ledger", lambda: {"/w": entry})
+    batch = {"status": "completed", "success_count": 2, "episode_count": 50, "eval_seed": 2,
+             "first_layout": 0, "episodes": 50, **changes}
+    monkeypatch.setattr(judge, "_formal", lambda root: batch)
+    with pytest.raises(RuntimeError, match="formal"):
+        judge.score(row, output)
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_service_cleans_retained_projects_even_if_collect_never_runs(tmp_path, monkeypatch, service, abandoned):
+    secret = "synthetic-test-only-" + "a" * 20
+    monkeypatch.setenv("RAX_TEST_API_KEY", secret)
+    work = _registration(tmp_path, f"{TASK}-0a1b2c3d", f"{TASK}-4e5f6a7b")
+    session = service.register({"workspace": str(work), "task": TASK})
+    service.lease({"workspace": str(work), "session": session["session"]})
+    snapshot = service.made[0] / "bundles" / "bundle-1"
+    outside = tmp_path / "outside"
+    outside.write_text(secret)
+    for project in (work / "code" / "project", snapshot):
+        project.mkdir(parents=True)
+        (project / "controller.py").write_text(secret)
+        L.git("init", "-q", cwd=project)
+        L.git("add", "-A", cwd=project)
+        L.git("commit", "-q", "-m", "fixture", cwd=project, env=L.BASE_IDENTITY)
+    (work / "external").symlink_to(outside)
+    if not abandoned:
+        service.finish({"workspace": str(work)})
+    service.lease_ended(str(work))
+    assert not (work / "code" / "project" / ".git" / "objects").exists()
+    assert not (snapshot / ".git" / "objects").exists()
+    assert secret not in (snapshot / "controller.py").read_text() and outside.read_text() == secret
+    entry = service.ledger.data[str(work)]
+    assert entry["finished"] and entry["cleanup_error"]
+    judge = _load("rax_cleanup", EXAMPLE / "judge.py")
+    monkeypatch.setattr(judge, "_ledger", lambda: service.ledger.data)
+    with pytest.raises(RuntimeError, match="cleanup"):
+        judge.score(_row(TASK), SimpleNamespace(extra={"task": {"workspace": str(work)}}))

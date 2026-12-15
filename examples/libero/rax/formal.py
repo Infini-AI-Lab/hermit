@@ -36,7 +36,8 @@ def main():
             outcome = _outcome(supervisor.state.get("formal_batch"), supervisor.state, submission["bundle"])
         batch = supervisor.state.get("formal_batch") or {}
         outcome = {**(outcome or {"status": "no_result"}),
-                   **{k: batch.get(k) for k in ("error_count", "unsuccessful_count", "interrupted_count")
+                   **{k: batch.get(k) for k in ("error_count", "unsuccessful_count", "interrupted_count",
+                                               "infrastructure_error_count", "completed_episodes")
                       if k in batch},
                    "eval_seed": config.formal_collection, "first_layout": config.formal_seed,
                    "episodes": config.formal_episodes}

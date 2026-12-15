@@ -53,7 +53,9 @@ def _formal(root: str) -> dict:
 
 def score(task: dict, output) -> dict:
     facts = (output.extra or {}).get("task") or {}
-    episodes = int(task["formal_episodes"])
+    episodes = task["formal_episodes"]
+    if type(episodes) is not int or episodes <= 0:
+        raise RuntimeError("invalid formal episode count")
     label = str(task.get("score_label") or "the formal layouts")
     workspace = str(facts.get("workspace") or "")
     entry = _ledger().get(workspace)
@@ -62,15 +64,28 @@ def score(task: dict, output) -> dict:
                 "episodes": episodes}
     if not entry.get("finished"):
         _finish(workspace)
-        entry = _ledger().get(workspace) or entry
+        entry = _ledger().get(workspace) or {}
+    if not entry.get("finished") or entry.get("task") != task["id"]:
+        raise RuntimeError("the RAX session did not finish for this task")
+    if entry.get("cleanup_error"):
+        raise RuntimeError("RAX cleanup failed or changed a snapshot, refusing this session")
     if not entry.get("submitted_bundle"):
         return {"score": 0.0, "feedback": f"0/{episodes} on {label}: the session submitted no bundle",
                 "episodes": episodes, "successes": 0}
     outcome = _formal(entry["root"])
-    if outcome.get("success_count") is not None:
-        successes = int(outcome["success_count"])
-    else:
-        successes = 1 if outcome.get("task_complete") else 0
+    expected = {"eval_seed": task["formal_collection"], "first_layout": task["formal_first"], "episodes": episodes}
+    for name, wanted in expected.items():
+        if type(outcome.get(name)) is not int or outcome[name] != wanted:
+            raise RuntimeError(f"RAX formal {name} is {outcome.get(name)!r}, expected {wanted}")
+    # The upstream single-episode path reports a boolean without a batch.
+    successes = outcome.get("success_count")
+    if (successes is None and episodes == 1 and "episode_count" not in outcome
+            and type(outcome.get("task_complete")) is bool):
+        successes = int(outcome["task_complete"])
+    elif type(outcome.get("episode_count")) is not int or outcome["episode_count"] != episodes:
+        raise RuntimeError("RAX formal batch size differs from the requested schedule")
+    if type(successes) is not int or not 0 <= successes <= episodes:
+        raise RuntimeError(f"invalid RAX formal success count {successes!r} for {episodes} episodes")
     status = outcome.get("status")
     note = "" if status == "completed" else f"; the batch is {status}"
     return {"score": successes / episodes, "feedback": f"{successes}/{episodes} on {label}{note}",
