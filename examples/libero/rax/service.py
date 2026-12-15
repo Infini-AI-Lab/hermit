@@ -69,7 +69,7 @@ import uuid
 # The service runs under RAX's Python. These two Hermit helpers use the standard library only.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from hermit.agent.evolver.methods.rax import library  # noqa: E402
-from hermit.redact import key_values, redact_file, redact_tree  # noqa: E402
+from hermit.redact import key_values, redact_tree  # noqa: E402
 
 HOME_NAME = "agent-home"       # RAX's CLI home of the session, unused here (the CLI is Hermit's)
 STOP_SECONDS = 120             # RAX's SERVER_STOP_SECONDS
@@ -173,33 +173,26 @@ def clean_session(entry: dict) -> str | None:
     """
     if not key_values():
         return None
-    root = Path(entry["root"])
-    bundles = root / "bundles"
-    changed = False
-    failed = False
-    # A session can put a Git repository inside a controller project. Compressed objects need
-    # the same separate check as the repositories inside the actor workspace.
-    directories = [bundles]
-    if entry.get("rollout"):
-        directories.append(Path(entry["rollout"]))
-    for top in directories:
+    changed = failed = False
+    # Rehearsals copy the controller, exports and logs into the separate published tree.
+    # Hermit already redacts plain files in the rollout. Check compressed Git objects
+    # separately in all three places, including repos nested inside a project.
+    for name in ("root", "tree", "rollout"):
+        if not entry.get(name):
+            continue
+        top = Path(entry[name])
         try:
             if top.resolve() != top.absolute():
                 failed = True
                 continue
             for store in library.git_stores(top):
                 if library.scrub(store):
-                    changed |= top == bundles
+                    changed |= name != "rollout"
                     failed |= os.path.lexists(store / "objects")
+            if name != "rollout":
+                changed |= bool(redact_tree(top))
         except (OSError, RuntimeError):
             failed = True
-    try:
-        if bundles.resolve() == bundles.absolute():
-            changed |= bool(redact_tree(bundles))
-        # Manifests also contain project paths and filenames.
-        changed |= redact_file(root / "state.json")
-    except (OSError, RuntimeError):
-        failed = True
     if failed:
         return "could not complete cleanup"
     if changed:
@@ -222,7 +215,8 @@ class Service:
         self.ledger = Ledger(args.state / "ledger.json")
         self.frontends: dict[str, Frontend] = {}
         self.leased: dict[str, int] = {}                   # each workspace's open leases (`lease`)
-        self.registering = threading.Lock()                 # one registration at a time
+        self.registering = threading.Lock()                 # serialize registration, session end and shutdown
+        self.stopping = False
         self.links = args.socket_links.resolve()
         self.links.mkdir(parents=True, exist_ok=True, mode=0o700)
         # The sessions' run trees, outside every sandbox: the task sandbox shows this directory read-only, and without
@@ -260,7 +254,7 @@ class Service:
         its directory and kept in the ledger."""
         if frontend is not None:
             frontend.stop()
-        cleanup_error = entry.get("cleanup_error") or clean_session(entry)
+        cleanup_error = clean_session(entry) or entry.get("cleanup_error")
         if cleanup_error:
             mark["cleanup_error"] = cleanup_error
         state = _json(Path(entry["root"]) / "state.json")
@@ -405,6 +399,8 @@ class Service:
         workspace, mine, rollout, row = self._session_dirs(body)
         key = str(workspace)
         with self.registering:
+            if self.stopping:
+                raise ValueError("the RAX service is stopping")
             with self.ledger.lock:
                 others = [k for k, e in self.ledger.data.items() if e.get("rollout") == str(rollout) and k != key]
                 previous = self.ledger.data.get(key)
@@ -442,12 +438,13 @@ class Service:
 
     def finish(self, body: dict) -> dict:
         key = str(Path(str(body.get("workspace", ""))).resolve())
-        with self.ledger.lock:
-            entry = self.ledger.data.get(key)
-            frontend = self.frontends.pop(key, None)
-        if entry is None:
-            return {"ok": False, "error": "no session registered for this workspace"}
-        return {"ok": True, **self._end(entry, frontend)}
+        with self.registering:
+            with self.ledger.lock:
+                entry = self.ledger.data.get(key)
+                frontend = self.frontends.pop(key, None)
+            if entry is None:
+                return {"ok": False, "error": "no session registered for this workspace"}
+            return {"ok": True, **self._end(entry, frontend)}
 
     def lease(self, body: dict) -> str:
         """A session's lease (the task's `prepare`, once the session is wired): its workspace's key, or a refusal.
@@ -502,20 +499,24 @@ class Service:
     def stop(self) -> None:
         """The service's end (launch.sh's trap): every session still open is ended, and the run trees' directory can be
         listed again (a run is removed with `rm -rf`; a service started on the same state hides it again)."""
-        with self.ledger.lock:
-            open_ = [(self.ledger.data.get(k), f) for k, f in self.frontends.items()]
-            self.frontends.clear()
-        try:
-            for entry, frontend in open_:
-                if entry is not None:
-                    self._end(entry, frontend)
-                else:
-                    frontend.stop()
-        finally:
+        # A request thread may already have taken a frontend out of the map. Wait for
+        # its cleanup and ledger write before the main thread exits and drops the handlers.
+        with self.registering:
+            self.stopping = True
+            with self.ledger.lock:
+                open_ = [(self.ledger.data.get(k), f) for k, f in self.frontends.items()]
+                self.frontends.clear()
             try:
-                self.trees.chmod(0o700)
-            except OSError:                                 # removed under it: nothing to show again
-                pass
+                for entry, frontend in open_:
+                    if entry is not None:
+                        self._end(entry, frontend)
+                    else:
+                        frontend.stop()
+            finally:
+                try:
+                    self.trees.chmod(0o700)
+                except OSError:                                 # removed under it: nothing to show again
+                    pass
 
 
 def handler(service: Service):

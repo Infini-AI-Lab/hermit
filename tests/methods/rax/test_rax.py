@@ -1789,3 +1789,61 @@ def test_service_cleans_retained_projects_even_if_collect_never_runs(tmp_path, m
     monkeypatch.setattr(judge, "_ledger", lambda: service.ledger.data)
     with pytest.raises(RuntimeError, match="cleanup"):
         judge.score(_row(TASK), SimpleNamespace(extra={"task": {"workspace": str(work)}}))
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_service_cleans_the_published_rehearsal_copy(tmp_path, monkeypatch, service, abandoned):
+    secret = "synthetic-rehearsal-" + "a" * 20
+    monkeypatch.setenv("RAX_TEST_API_KEY", secret)
+    work = _registration(tmp_path, f"{TASK}-0a1b2c3d", f"{TASK}-4e5f6a7b")
+    session = service.register({"workspace": str(work), "task": TASK})
+    service.lease({"workspace": str(work), "session": session["session"]})
+    run = Path(session["tree"]) / "runs" / "rehearsal-1"
+    run.mkdir(parents=True)
+    for name in ("controller.py", "stdout.log"):
+        (run / name).write_text(secret)
+    external = tmp_path / "external"
+    external.write_text(secret)
+    (run / "outside").symlink_to(external)
+    if not abandoned:
+        service.finish({"workspace": str(work)})
+    service.lease_ended(str(work))
+    assert external.read_text() == secret
+    assert all(secret not in (run / name).read_text() for name in ("controller.py", "stdout.log"))
+    assert service.ledger.data[str(work)]["cleanup_error"]
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_shutdown_waits_for_cleanup_already_in_progress(tmp_path, monkeypatch, service, abandoned):
+    work = _registration(tmp_path, f"{TASK}-0a1b2c3d", f"{TASK}-4e5f6a7b")
+    session = service.register({"workspace": str(work), "task": TASK})
+    service.lease({"workspace": str(work), "session": session["session"]})
+    frontend = service.frontends_started[0]
+    stop = frontend.stop
+    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_stop():
+        entered.set()
+        assert release.wait(10)
+        stop()
+
+    def shutdown():
+        service.stop()
+        stopped.set()
+
+    monkeypatch.setattr(frontend, "stop", slow_stop)
+    end = threading.Thread(target=service.lease_ended, args=(str(work),)) if abandoned else threading.Thread(
+        target=service.finish, args=({"workspace": str(work)},))
+    end.start()
+    assert entered.wait(5)
+    closing = threading.Thread(target=shutdown)
+    closing.start()
+    try:
+        assert not stopped.wait(0.2)
+    finally:
+        release.set()
+        end.join(5)
+        closing.join(5)
+    assert stopped.is_set() and service.ledger.data[str(work)]["finished"] and frontend.stops == 1
+    with pytest.raises(ValueError, match="stopping"):
+        service.register({"workspace": str(work), "task": TASK})
