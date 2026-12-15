@@ -1,0 +1,73 @@
+"""Exercise the LIBERO comparison report with constructed episodes, without a simulator or model."""
+
+import csv
+import io
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from examples.libero.comparison import report
+
+
+SCRIPT = Path(report.__file__)
+PROTOCOL = yaml.safe_load(SCRIPT.with_name("protocol.yaml").read_text())
+KEYS = list(report.instances(PROTOCOL["evaluation"]))
+
+
+def test_the_comparison_lists_the_same_sixty_tasks_in_each_of_ten_saved_states():
+    result = subprocess.run([sys.executable, str(SCRIPT), "--list-instances"], capture_output=True,
+                            text=True, check=True)
+    rows = list(csv.DictReader(io.StringIO(result.stdout)))
+    assert len(rows) == 600
+    for state in range(10):
+        group = rows[60 * state:60 * (state + 1)]
+        assert {r["init_state"] for r in group} == {str(state)}
+        assert {(r["suite"], r["task"]) for r in group} == {
+            (f"libero_{suite}_{change}", str(task))
+            for suite in ("object", "spatial", "goal") for change in ("swap", "task") for task in range(10)
+        }
+
+
+def test_the_report_keeps_zero_steps_and_rejected_programs_in_the_denominator(tmp_path):
+    for name, settings in PROTOCOL["runs"].items():
+        with (tmp_path / f"{name}.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["suite", "task", "init_state", "success", "steps", "model_usd", "note"])
+            for i, key in enumerate(KEYS):
+                if i == 0 and settings["evaluation"].get("rejection_counts_as_failure"):
+                    writer.writerow([*key, 0, "", 0, "no program: rejected"])
+                else:
+                    writer.writerow([*key, int(i >= 300), int(i > 0), "0.01", ""])
+    result = subprocess.run([sys.executable, str(SCRIPT), "--results", str(tmp_path)],
+                            capture_output=True, text=True, check=True)
+    rows = {r["method"]: r for r in csv.DictReader(io.StringIO(result.stdout))}
+    assert len(rows) == 7
+    assert rows["RATs"]["missing_steps"] == "1"
+    assert rows["RATs"]["in_episode_usd"] == "5.9900"
+    assert rows["ASPIRE"]["missing_steps"] == "0"
+    assert rows["ASPIRE"]["in_episode_usd"] == "6.0000"
+    for row in rows.values():
+        assert row["rate"] == "50.0%" and row["successes"] == "300"
+        assert row["swap"] == row["task"] == "150"
+        assert row["positive_step_episodes"] == row["steps"] == "599"
+
+
+@pytest.mark.parametrize("invalid, message", [
+    ({"steps": ""}, "missing steps"), ({"success": "2"}, "success"), ({"steps": "-1"}, "steps outside"),
+    ({"steps": "281"}, "steps outside"), ({"init_state": "10"}, "unexpected"), ({"model_usd": "NaN"}, "charge")
+])
+def test_a_malformed_episode_cannot_be_scored(invalid, message):
+    row = dict(suite="libero_object_swap", task="0", init_state="0", steps="1", success="0", model_usd="0")
+    with pytest.raises(ValueError, match=message):
+        report.summarize([row | invalid], KEYS[:1], {"max_steps": {"libero_object": 280}})
+
+
+def test_a_repeated_instance_cannot_replace_a_missing_instance():
+    row = dict(suite="libero_object_swap", task="0", init_state="0", steps="1", success="1", model_usd="0")
+    with pytest.raises(ValueError, match="duplicate"):
+        report.summarize([row, row], KEYS[:2], {"max_steps": 1000})
+    with pytest.raises(ValueError, match="missing 1"):
+        report.summarize([row], KEYS[:2], {"max_steps": 1000})

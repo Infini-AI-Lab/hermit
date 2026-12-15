@@ -143,6 +143,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- [LIBERO-Pro comparison](examples/libero/README.md#results) on 600 saved episodes, with the protocol, model costs,
+  simulator counts and a script to check the episode records.
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter

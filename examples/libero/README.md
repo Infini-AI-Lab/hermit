@@ -1,13 +1,14 @@
 # LIBERO
 
-LIBERO's five suites ([Liu et al., 2023](https://arxiv.org/abs/2306.03310)): Object, Spatial, Goal, Long
-(`libero_10`) and LIBERO-90, 130 tasks, and LIBERO-Pro's perturbations of the four ten-task suites, the eighty
-(suite, task) pairs ASPIRE's harness requires: `_swap` (the objects' positions exchanged) and `_task` (the
-instruction and goal changed, so a task's name no longer states it). A task is a program: a Codex session writes a
-Python program against [ASPIRE](https://research.nvidia.com/labs/gear/aspire/)'s Code-as-Policy API (perception,
-grasping, motion, the gripper; [code](https://github.com/NVlabs/ASPIRE), `cap-harness --benchmark libero-pro`, whose
-pinned LIBERO registers these suites), develops it in simulation on development seeds, and the judge scores it once
-on held-out seeds by the task's own success check.
+Train on [LIBERO](https://arxiv.org/abs/2306.03310) and test on LIBERO-Pro. In `_swap`, two objects trade
+places. In `_task`, the scene stays the same and the goal changes. For example, one task asks for the black
+bowl between the plate and the ramekin. Its variant asks for the bowl that is **not** between them.
+
+[Results](#results) · [Shared settings](#shared-settings) · [Costs and simulator use](#model-costs-and-simulator-use) · [Recipe](../../docs/recipes/libero.md)
+
+The example covers 130 LIBERO tasks and 80 Pro variants. The comparison uses 60 of those variants.
+The ASPIRE example runs Python programs against the [Code-as-Policy API](https://github.com/NVlabs/ASPIRE).
+The judge checks each program on scenes held out from development.
 
 | Folder | What it is |
 |---|---|
@@ -87,3 +88,73 @@ ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=run_pro.yaml ./launch.sh      # LIBERO-Pro
 is a folder of configs beside these: `utils/agent/task.py` as its prompt and the engine's workspace, or its own (and a
 `tasks.sh` if it adds rows of its own, as ASPIRE's verifiers). Run one method folder at a time on a checkout and an
 `ASPIRE_OUT`: they share the task rows, the staged docs and the service's ledger, which each launch writes.
+
+## Results
+
+All seven runs used the same 600 LIBERO-Pro episodes. Each change covers 300 episodes.
+RAX with perception succeeded four more times than RHO when objects moved and 22 more times when the goal changed.
+
+| Run | Objects moved | Goal changed | Total | Success |
+|---|---:|---:|---:|---:|
+| No training (empty ASPIRE library) | 79 | 59 | 138/600 | 23.0% |
+| [RAX](https://github.com/Infini-AI-Lab/hermit/pull/134) with perception | 253 | 273 | 526/600 | **87.7%** |
+| [RHO](https://github.com/Infini-AI-Lab/hermit/pull/135) | 249 | 251 | 500/600 | 83.3% |
+| [ASPIRE](aspire/) | 240 | 243 | 483/600 | 80.5% |
+| RAX without perception | 208 | 210 | 418/600 | 69.7% |
+
+**Evaluation capped at USD 60 per run.** These two methods prepared one final program per task and reused it
+on all ten states. Neither could revise it after seeing it run. Their usual interactive evaluation costs more.
+
+| Run | Objects moved | Goal changed | Total | Success |
+|---|---:|---:|---:|---:|
+| [CaP-Agent0](https://github.com/Infini-AI-Lab/hermit/pull/136) | 126 | 135 | 261/600 | 43.5% |
+| [RATs](https://github.com/Infini-AI-Lab/hermit/pull/133) | 66 | 76 | 142/600 | 23.7% |
+
+### Shared settings
+
+| Setting | Value |
+|---|---|
+| Model | Claude Opus 5.5 in Claude Code, high reasoning effort, for acting and learning |
+| Training | Original LIBERO only. Each method chose tasks within Object, Spatial, Goal and Long and started without learned skills. |
+| Budget | USD 400 in model calls per training run. Work already in progress could finish. We counted evaluation separately. |
+| Test | Object, Spatial and Goal × two changes × ten tasks × saved initial states 0–9. One pass per run. |
+| Scoring | Freeze training outputs before the test. Read the goal from each task’s BDDL file. Score the first attempt on each instance. |
+| Repetitions | One run per setting. Training tasks, tools, time limits and episode lengths varied. |
+
+### Model costs and simulator use
+
+USD amounts are estimates at API list prices. They include writing programs for the test tasks and paid perception
+calls. They exclude local services and hardware. Training hours exclude recorded pauses.
+
+| Run | Train USD | Eval USD | Total USD | Train hours |
+|---|---:|---:|---:|---:|
+| No training | 0.00 | 61.44 | 61.44 | 0 |
+| RAX with perception | 401.58 | 48.74 | 450.32 | 10.94 |
+| RHO | 73.47 | 0.00 | 73.47 | 144.07 |
+| ASPIRE | 240.75 | 38.15 | 278.90 | 91.87 |
+| RAX without perception | 403.55 | 52.53 | 456.08 | 13.18 |
+| CaP-Agent0, capped | 390.24 | 44.88 | 435.12 | 93.72 |
+| RATs, capped | 418.53 | 47.33 | 465.86 | 68.51 |
+| **Seven runs** | **1,928.12** | **293.07** | **2,221.19** | |
+
+Each row has 600 scored test episodes. “Eval episodes with steps” counts trials with at least one recorded simulator step.
+Zero-step trials and rejected programs stay in the denominator.
+
+| Run | Train episodes | Train steps | Eval episodes with steps | Eval steps |
+|---|---:|---:|---:|---:|
+| No training | 0 | 0 | 310 | 165,147 |
+| RAX with perception | 2,772 | 282,808–422,968 | 590 | 83,422 |
+| RHO | 11,716 | 4,958,110 | 600 | 344,166 |
+| ASPIRE | 4,895 | 2,375,431 | 585 | 289,631 |
+| RAX without perception | 3,235 | 333,422–488,042 | 600 | 90,337 |
+| CaP-Agent0, capped | 3,246 | 1,986,352 | 580 | 525,359 |
+| RATs, capped | 355 recorded | ≥591,228 | 530 | 1,415,156 |
+
+RAX discarded some exploration logs. The ranges use the recorded steps and each missing episode’s step limit.
+RATs lacks step counts for 153 practice episodes. Its checker rejected seven test programs before execution,
+accounting for 70 failures. CaP-Agent0 retained 3,200 trials from 3,246 collection attempts.
+
+See the [recipe](../../docs/recipes/libero.md) for the training and evaluation settings, model sessions,
+step accounting and partial interactive runs. The [comparison settings](comparison/protocol.yaml) and
+[report script](comparison/report.py) describe the measured runs. The seeded ASPIRE commands above
+exercise a different evaluation protocol.
