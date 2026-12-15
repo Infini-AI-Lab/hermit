@@ -589,6 +589,7 @@ def main() -> None:
         sys.exit(str(exc))
 
     def _bye(sig, frame):                                   # launch.sh's trap: the sessions go with the service
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)       # the launcher may signal again during cleanup
         service.stop()
         sys.exit(0)
     signal.signal(signal.SIGTERM, _bye)

@@ -1847,3 +1847,36 @@ def test_shutdown_waits_for_cleanup_already_in_progress(tmp_path, monkeypatch, s
     assert stopped.is_set() and service.ledger.data[str(work)]["finished"] and frontend.stops == 1
     with pytest.raises(ValueError, match="stopping"):
         service.register({"workspace": str(work), "task": TASK})
+
+
+def test_launcher_repeated_termination_during_frontend_stop(tmp_path, monkeypatch, service):
+    """A group SIGTERM can be followed by the launcher's EXIT trap signalling the service again."""
+    work = _registration(tmp_path, f"{TASK}-0a1b2c3d", f"{TASK}-4e5f6a7b")
+    service.register({"workspace": str(work), "task": TASK})
+    frontend = service.frontends_started[0]
+    stop = frontend.stop
+    handlers = {}
+
+    def terminate():
+        handler = handlers[signal.SIGTERM]
+        if handler != signal.SIG_IGN:
+            handler(signal.SIGTERM, None)
+
+    def during_stop():
+        # Check before reentering so a regression cannot deadlock the test process.
+        assert handlers[signal.SIGTERM] == signal.SIG_IGN
+        terminate()
+        stop()
+
+    module = service.module
+    monkeypatch.setattr(frontend, "stop", during_stop)
+    monkeypatch.setattr(module, "Service", lambda *args: service)
+    monkeypatch.setattr(module, "rows_of", lambda path: service.rows)
+    monkeypatch.setattr(module, "signal", SimpleNamespace(SIGTERM=signal.SIGTERM, SIG_IGN=signal.SIG_IGN,
+                                                          signal=handlers.__setitem__))
+    monkeypatch.setattr(module, "ThreadingHTTPServer", lambda *args: SimpleNamespace(serve_forever=terminate))
+    monkeypatch.setattr(sys, "argv", ["service.py", "--state", str(tmp_path), "--sim-gpu", "0", "--rax-root", ".",
+                                      "--tasks", ".", "--workspaces", ".", "--socket-links", "/tmp"])
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 0 and frontend.stops == 1 and service.ledger.data[str(work)]["finished"]
