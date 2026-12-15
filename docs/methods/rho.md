@@ -73,8 +73,9 @@ template's own bundler, never the adapter's copy, and hands the program to the e
 the row's seeds, one episode each, with `--init-mode seeded` (a seed is a scene of its own), and scores the success
 rate: 1.0 or 0.0 for an instance, which has one seed. A training row asks for the runs' evidence (`diagnostics: true`)
 and the judge returns it as `side_info`: its feedback, whether the task was completed, and per seed the episode's
-outcome and the trace of every primitive call the program made (inputs, outputs, errors), its result and its stdout.
-That is the per-instance side information HELIX's mutation prompt shows.
+outcome, a digest of primitive calls, the program's result and its stdout. The judge calls `sim.digest`, which
+clips long values and includes up to 80 call entries by default. For longer traces it keeps the first 40 and
+last 40 and marks the gap. HELIX includes this evidence in the mutation prompt.
 
 The rows are RHO's own, written beside the benchmark's tasks before a run (`rows.py`, which the RHO folder's
 `tasks.sh` runs): an instance `<task>__s<seed>` per training task and seed (HELIX's `<task_family>__<trial_id>`, its
@@ -132,7 +133,7 @@ flowchart TD
 3. The simulator (RHO's REaaS, `reaas`): a fresh workspace per training task where the engine's simulator service
    serves sessions, registered by the engine's own `prepare` on that task's REaaS row, so that `bin/sim` runs the
    mutator's programs there on that task's training seeds only (the service refuses every other seed), each run
-   leaving its outcome, the trace of every call and keyframes; `bin/bundle` writes the repository as the program the
+   saving its outcome, call trace files and keyframes. `bin/bundle` writes the repository as the program the
    harness runs; `docs/` holds ASPIRE's API reference, its run-artifact page, LIBERO's page and the scene-exploration
    procedure. The workspaces are writable to the session, and the service's loopback port is forwarded into its
    sandbox. A run does not start without the service: `setup`, which the Trainer calls when a run starts (not when
@@ -196,8 +197,8 @@ from the first lane's final adapter.
 | Staged validation | the first `val_stage_size` validation ids in the dataset's own order (a JSONL file's lines, or a folder's file names sorted: HELIX's robotics example names them `<task>__<trial>`, so task by task), against the parent's frontier result | the same, in `data.val`'s order, which `rows.py` lists seed by seed so that the first 45 cover all 30 tasks | the paper takes "the first 45 deterministic validation IDs" but does not give its LIBERO ids; task by task, the first 45 would be the trials of the first seven of the 30 tasks: a decision |
 | Mutation prompt and launch | `build_mutation_prompt`; the backend launched with one line naming the prompt file | the same function and line; the background is the run's, then a page of this workspace and its simulator | — |
 | Objective and background | the run's objective, verbatim in A.1.4: "Maximize the environment-provided shaped reward for simulated Franka manipulation tasks. ..." (no benchmark named: the paper does not tell the agent which benchmark it is solving), and a background of the API pointer, the runtime primitives, a closed-loop preference, integrity rules and observable verification gates | `objective.md` is the paper's objective, with task success for the shaped reward and `solver/main.py run(task)` for `solver.main.run(ctx)`; `background.md` has those parts for this harness (its API reference and the benchmark's page in the simulator workspaces) | the score is success; the template's entry point |
-| The benchmark's name | not told to the agent (A.1.5) | not in the objective, the background or RHO's task info; but the rows carry the engine's benchmark key (`libero-pro`, its name for LIBERO and LIBERO-Pro) and LIBERO's suite names, and each simulator workspace's benchmark page (ASPIRE's `docs/libero-pro.md`, cut by the engine before its worked solutions) is titled LIBERO-Pro; its recorded-run example and the run-artifact page's command examples name perturbed suites, test tasks among them (`libero_object_swap` task 0 on seed 1, a test seed, in the saved-state mode rather than the test's seeded scenes; `libero_goal_swap` task 0), with no instruction or result | the engine runs a row by its benchmark (its profile, its page, the judge's simulator), and the page documents the scene, the robot and the frames. The mutator can tell the benchmark and that perturbed suites exist, not what the test's perturbations are, and it cannot run one (the service refuses every row but its workspace's training task) |
-| Diagnostics | each minibatch instance's side information (A.1.2, A.1.4): a gpt-5.1 judge's five capability scores with their evidence, its failure hypotheses, next experiments, behaviour to preserve, API-misuse notes and an integrity warning (its hard-coding flag caps the scores), with `task_completed`, a `diagnostic_focus`, the top-K accepted ancestors' history and the visual-difference narration; the judge's channels never enter acceptance | the engine judge's evidence: `task_completed`, the seed's outcome (success, whether the program ran, how the episode ended, its steps, its error), the trace of every primitive call, the program's result and stdout; no model reads the run, and no top-K history or visual-difference narration is built (the learning material holds every earlier step's records of its training instances: the Isolation row) | the paper's evaluator and its judge prompt are not in HELIX's repository (the prompt is in the paper's supplementary artifact); the engine records the calls and keyframes. The mutator reads the raw evidence instead of a model's reading of it, and no integrity warning reaches it; acceptance and selection are as in the paper |
+| The benchmark's name | not told to the agent (A.1.5) | not in the objective, the background or RHO's task info; but the rows carry the engine's benchmark key (`libero-pro`, its name for LIBERO and LIBERO-Pro) and LIBERO's suite names, and each simulator workspace's benchmark page (ASPIRE's `docs/libero-pro.md`, cut by the engine before its worked solutions) is titled LIBERO-Pro; its recorded-run example and the run-artifact page's command examples name perturbed suites, test tasks among them (`libero_object_swap` task 0 on seed 1, a test seed, in the saved-state mode rather than the test's seeded scenes; `libero_goal_swap` task 0), with no instruction or result | the engine runs a row by its benchmark (its profile, its page, the judge's simulator), and the page documents the scene, the robot and the frames. the exploration guide also explains that the instruction takes precedence over the name in `_task` variants. The service limits each workspace to its training task and seeds |
+| Diagnostics | each minibatch instance's side information (A.1.2, A.1.4): a gpt-5.1 judge's five capability scores with their evidence, its failure hypotheses, next experiments, behaviour to preserve, API-misuse notes and an integrity warning (its hard-coding flag caps the scores), with `task_completed`, a `diagnostic_focus`, the top-K accepted ancestors' history and the visual-difference narration; the judge's channels never enter acceptance | the engine judge's evidence: `task_completed`, the seed's outcome (success, whether the program ran, how the episode ended, its steps, its error), a digest of up to 80 call entries, the program's result and stdout; no model reads the run, and no top-K history or visual-difference narration is built (the learning material holds every earlier step's records of its training instances: the Isolation row) | the paper's evaluator and its judge prompt are not in HELIX's repository (the prompt is in the paper's supplementary artifact); the engine records the calls and keyframes. The mutator reads the simulator evidence directly. It receives no model-generated integrity warning |
 | The mutator | HELIX's backend CLI in a fresh worktree, Codex on gpt-5.5 at `xhigh`, 150 turns | the framework's Base Agent on the adapter in the evolver sandbox, a fresh home per mutation; the turn budget in the prompt, and a hard cap for Claude Code (`--max-turns`, its limit a partial success, as HELIX takes it) and for Hermes (its `agent.max_turns`: a session it cuts off fails and its edits are discarded, since Hermes's record does not tell its limit from a model that stopped answering) | the three agent layers |
 | The robot environment in training | REaaS: reset, observe, call (one primitive), run (a candidate), vdm | `bin/sim` in a workspace per training task: whole episodes of a program on that task's training seeds, with the trace and keyframes of each; a probe program (one call, printed) stands in for `call` and `observe`; no visual-difference module | the engine's service runs programs, not a live scene |
 | Isolation | the evaluator, the REaaS and the mutator separated; the agent's sandbox omits the validation ids (`omit_from_agent` in HELIX's robotics example) | the judge on the host; the simulator service outside the evolver sandbox, on the training seeds; the learning material shown to the mutator (`/w/material`: every step's records of its two training instances, the program that ran included, and each step's minibatch mean); the validation rows (ids, tasks, seeds: there are no labels) shown to the mutator, their scores not: out of the session's view and out of the commit messages, whose generation outcomes name the gate that rejected a child, never a score; the test split never given to the Evolver. A warm restart's starting adapter (lane 2's: lane 1's checkout) carries lane 1's card, which names lane 1's best and seed validation means, and its test mean once lane 1 is evaluated: the README evaluates lane 1 only after lane 2 has finished | the framework's sandboxes; the evolver sandbox shows every learner the learning material and the validation rows; a `start_from` adapter is taken whole, its card included. The mutator can read every earlier generation's parent on its minibatch, which HELIX's mutator never gets, all of it on training instances |
@@ -212,37 +213,28 @@ from the first lane's final adapter.
 
 ## What the learner sees
 
-The mutator sees the adapter (the parent's repository), the objective and background, the diagnostics of the
-minibatch's training instances, its simulator workspaces on the training seeds, the adapter's commit history and the
-`check_spec` tool. As every Agent Evolver's session, it also sees the learning material (`/w/material`): the records
-of each step's two training instances, this step's and every earlier one's (the program that ran, its outcome, the
-trace of every primitive call), and `index.jsonl`, each step's minibatch mean. HELIX's mutator has its parent's
-minibatch evaluation alone, in its prompt (the paper's adds its judge's top-K history); here the mutator can also read
-how earlier generations' parents did on their minibatches, all of it training data.
-The evolver sandbox shows every learner the validation rows (`data.val` at `/w/validation`: their
-ids, tasks and seeds; a LIBERO row has no label), where HELIX's own robotics example hides them from its agent
-(`omit_from_agent` lists `splits/val`); the mutator cannot run them, since the simulator refuses their seeds. Their
-scores are in Training State, which is out of the session's view while it runs, and no step summary names one: the
-summaries are the history's commit messages, and a generation's outcome names the gate that rejected its child (the
-minibatch, the validation stage), never a score. The state directory is the session's to write, but nothing it
-leaves there is kept (the directory is emptied after the session and Training State written back alone), so no note
-passes from one generation's session to another's but through the repository, as in HELIX. A program can read its
-episode's seed (`get_task_metadata()`); the background tells the mutator never to special-case one, and the test
-seeds (1-50) are on no row the Evolver is shown. A warm restart's starting adapter carries the first lane's card
-(`.hermit/CARD.md`, in the adapter and in its history's first commit), as any `start_from` adapter does: its summary
-names the first lane's best and seed validation means, and once the first lane is evaluated its test mean too, which
-is why the example's README evaluates the first lane only after the second has finished.
+**Training.** The mutator can read the parent repository, its history, the objective, the background and
+the current minibatch diagnostics. It can use `check_spec` and run programs in its simulator workspaces
+on training seeds. Each workspace stores call trace files and keyframes. The judge supplies a shorter
+digest in the prompt. In addition, `/w/material` holds the programs and records for this step and earlier
+training minibatches, and `index.jsonl` records their means. HELIX's own prompt covers the current parent
+minibatch alone.
 
-The task info the configs give (`task_info: task-info`, the folder beside them) is RHO's own: what an instance is and
-what its record holds. The benchmark's shared task info, which the other LIBERO methods read, describes LIBERO-Pro's
-perturbations, which are the test split here, so it is not given. The engine's own pages in each simulator workspace
-(`docs/`, as every method on the engine has them) include the benchmark's page, cut before its worked solutions,
-which is titled LIBERO-Pro, and the run-artifact page. Their command examples name perturbed suites, test tasks
-among them: both run `libero_object_swap` task 0 on seed 1, a test task on a test seed, though in the saved-state mode
-(the test's scenes are seeded), and the run-artifact page names `libero_goal_swap` task 0 too. Neither shows an
-instruction or a result. The exploration guide also explains that the language instruction in a
-`_task` perturbation takes precedence over the task name. The rows name the engine's benchmark key (`libero-pro`) too. The simulator runs only the
-workspace's training task, on its training seeds.
+**Validation.** The sandbox exposes validation ids, tasks and seeds under `/w/validation`. HELIX's
+robotics example hides those rows. Here the simulator rejects validation seeds, the host keeps the
+checkpoint private and the session gets a disposable `/w/state`. Commit messages name the gate that
+rejected a candidate and omit its score.
+
+**Warm restart.** The second run inherits the first run's `.hermit/CARD.md` and its summary of the
+starting and best validation scores. Evaluating the first run also puts a test score on that card.
+Finish the second run before evaluating the first.
+
+**Test.** The Evolver receives no test split. Programs can read the current seed via `get_task_metadata()`,
+and the background forbids special-casing a seed. The configs use RHO's `task-info/` in place of the
+shared description of the perturbations. Rows still name `libero-pro`. The simulator's benchmark page
+omits worked solutions, but the documentation names `libero_object_swap` task 0 on seed 1 in saved-state
+mode and `libero_goal_swap` task 0. These examples omit the task instructions and outcomes. The exploration
+guide says to follow the language instruction when it conflicts with the name in a `_task` variant.
 
 ## What it is not
 
