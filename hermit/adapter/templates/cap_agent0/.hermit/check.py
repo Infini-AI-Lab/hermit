@@ -91,7 +91,8 @@ def _literal(node) -> bool:
     if isinstance(node, ast.Constant):
         return True
     if isinstance(node, ast.UnaryOp):
-        return isinstance(node.op, (ast.USub, ast.UAdd)) and isinstance(node.operand, ast.Constant)
+        return (isinstance(node.op, (ast.USub, ast.UAdd)) and isinstance(node.operand, ast.Constant)
+                and type(node.operand.value) in (int, float, complex))
     if isinstance(node, (ast.Tuple, ast.List)):
         return all(_literal(e) for e in node.elts)
     return False

@@ -10,7 +10,7 @@ Two settings, on the same trials:
 
 | | `paper.yaml`: the paper's pipeline | `continual.yaml`: our continual setting |
 |---|---|---|
-| Training rollouts | the collection (`splits/collect.txt`): the single-turn, low-level tier, no VDM, no ensemble, no library (the paper names its S3 rollouts, with usage examples in the API's documentation, and cap-x's compile pools S3 and S4; the engine's has no examples, as S4) | CaP-Agent0 with the library as it stands (`splits/train.txt`) |
+| Training rollouts | single-turn collection (`splits/collect.txt`) with no VDM, ensemble or library | CaP-Agent0 with the library as it stands (`splits/train.txt`) |
 | The library | synthesized once, at the epoch's end, from the collection's successful trials | synthesized again after every step of fifty trials, from every successful trial so far |
 | Selection | none: the one library | the best validation mean of every step's library and the starting one (`splits/val.txt`, run only by the Evolver) |
 | Test | `eval --adapter final`: CaP-Agent0 with the library, frozen (`splits/test.txt`) | the same |
@@ -20,6 +20,11 @@ takes S3 and S4) on CaP-Bench's Robosuite tasks, pooled across twelve models, an
 iterative"; the continual setting is that iteration, and is ours. A trial the agent or the judge failed (an outage, a
 rerun that ran no episode) is an error row, never pooled and run again in validation; `hermit eval` counts it in
 `errors` and as 0 in `mean_score`.
+
+The collection prompt allows one code submission. The cap-harness reference includes high-level helpers
+and a generic pose example, so the interface differs from the paper’s S3 and S4. The actor filters out a
+measurement from a held-out Long task. If no candidate receives a validation score in continual mode,
+the starting library is restored.
 
 ## The splits
 
@@ -69,7 +74,7 @@ ASPIRE_CONFIG=paper.yaml ./launch.sh eval --adapter final          # CaP-Agent0 
 ASPIRE_CONFIG=paper.yaml ./launch.sh eval --adapter root           # the same without a library
 ASPIRE_CONFIG=continual.yaml ./launch.sh                           # ours
 ASPIRE_CONFIG=continual.yaml ./launch.sh eval --adapter final
-ASPIRE_CONFIG=paper.yaml ./launch.sh eval --adapter final data.test=splits/test_sample.txt   # seeds 1-5 only
+ASPIRE_CONFIG=paper.yaml ./launch.sh eval data.test=splits/test_sample.txt --adapter cap-agent0-paper/final   # seeds 1-5 only
 ```
 
 `ASPIRE_OUT` puts the runs on a large disk (default `../runs`). The two settings' runs are apart

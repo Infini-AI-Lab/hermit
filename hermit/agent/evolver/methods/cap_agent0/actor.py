@@ -93,6 +93,28 @@ _WRAP = ('print("<<<cap-agent0 block {i}>>>")\n'
 _ENGINE_LOAD = threading.Lock()
 
 
+TEMPLATE_CHECK = Path(__file__).resolve().parents[4] / "adapter" / "templates" / "cap_agent0" / ".hermit" / "check.py"
+
+
+def template_check():
+    """The cap-agent0 template's own check (.hermit/check.py), loaded from the package."""
+    spec = importlib.util.spec_from_file_location("_cap_agent0_template_check", TEMPLATE_CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def program_reference(reference: str) -> str:
+    """Keep the API contract and generic examples, excluding ASPIRE's held-out gripper measurement."""
+    public, heading, _ = reference.partition(API_SECTIONS_END)
+    if not heading:
+        raise RuntimeError(f"the engine's api-reference.md has no '{API_SECTIONS_END}' heading to cut at")
+    public = re.sub(r"(?m)^Measured on `libero_10_swap/task_7`:.*(?:\n[^\n]+)*\n?", "", public)
+    if re.search(r"libero_\w+/(?:task_)?\d+", public):
+        raise RuntimeError("the engine's api-reference.md contains task-specific details")
+    return public.strip()
+
+
 def compile_error(source: str) -> str | None:
     """`SyntaxError: ...` when the engine's compile refuses `source` (ASPIRE runtime.py compiles a program, after its
     validator, with its own `from __future__ import annotations`), or None."""
@@ -552,12 +574,12 @@ class _Trial:
             path = self.scratch / "skill_library.py"
             path.write_text(self.library["source"])
             why = self.engine.validate(path) or compile_error(self.library["source"])
+            if not why:
+                why = next(iter(template_check().library_problems(self.library["source"])), None)
             if why:
                 raise RuntimeError(f"the engine refuses the skill library: {why}")
         reference = self.sim.workspace_docs(self.engine.root, self.engine.benchmark)["api-reference.md"]
-        if API_SECTIONS_END not in reference:     # another ASPIRE commit moved it: never the host-only part too
-            raise RuntimeError(f"the engine's api-reference.md has no '{API_SECTIONS_END}' heading to cut at")
-        docs = [reference.split(API_SECTIONS_END)[0].strip()]
+        docs = [program_reference(reference)]
         self.probe()
         if vdm and self.initial is None:
             raise RuntimeError(f"the probe recorded no frame on seed {self.seed}: the VDM has no initial image")
@@ -566,7 +588,8 @@ class _Trial:
         apis = P.APIS + "\n".join(f"\n{d}" for d in docs)
         # the first user text, the goal filled (cap-x _patch_libero_goal formats the whole text; the goal is filled
         # in the task prompt alone here, the engine's API reference holding braces)
-        task_description = P.TASK_PROMPT.format(libero_environment_goal=self.language) + apis
+        prompt = P.TASK_PROMPT if multi_turn else P.SINGLE_TURN_TASK_PROMPT
+        task_description = prompt.format(libero_environment_goal=self.language) + apis
         first = task_description
         if vdm:
             first += "\n\n" + P.INITIAL_FEEDBACK.format(description=self.describe(task_description))
@@ -579,7 +602,7 @@ class _Trial:
             base = initial
         else:
             base = [{"role": "system", "content": P.SYSTEM_PROMPT},
-                    {"role": "user", "content": [{"type": "text", "text": P.TASK_PROMPT + apis}]}]
+                    {"role": "user", "content": [{"type": "text", "text": prompt + apis}]}]
         (self.log / "prompt.json").write_text(json.dumps({"initial": first, "decision_base": base[-1]["content"][0]
                                                           ["text"]}, indent=1))
         reply = self.generate(initial, is_multiturn=False, stage="initial")

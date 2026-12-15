@@ -21,10 +21,12 @@ ADAPTED_LAST_LINE = ("The functions (APIs) below are already imported to the env
                      "import is math (`import math`, without an alias): numpy and every other module are "
                      "unavailable, and code may not define classes, use `with`, `global`, `nonlocal`, `del` or "
                      "`async`, or use names or attributes that start with `_`.\n")
-TASK_PROMPT = ("You are controlling a Franka Emika robot with API described below.\n"
+TASK_PREFIX = ("You are controlling a Franka Emika robot with API described below.\n"
                "Goal: {libero_environment_goal}\n"
                "You may write python code comments for reasoning but ONLY write the executable Python code and do "
-               "not write it in code fences.\n"
+               "not write it in code fences.\n")
+SINGLE_TURN_TASK_PROMPT = TASK_PREFIX + ADAPTED_LAST_LINE
+TASK_PROMPT = (TASK_PREFIX +
                "After this code executes, you will be able to get a new observation of the environment and write "
                "new code to complete the task if needed.\n"
                + ADAPTED_LAST_LINE)

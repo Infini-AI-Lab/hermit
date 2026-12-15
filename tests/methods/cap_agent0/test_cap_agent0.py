@@ -564,6 +564,8 @@ def test_a_collection_row_runs_the_single_turn_tier_and_a_refused_block_is_its_r
     assert turn["replay_matches"] is None and "decision" not in turn and out.output == 0.0
     assert "numpy" not in out.extra["task"]["fix_code"]
     assert P.INITIAL_FEEDBACK.split("{")[0] not in script.calls[0]["text"]
+    assert "After this code executes" not in script.calls[0]["text"]
+    assert "After this code executes" in P.TASK_PROMPT
 
 
 @needs_bwrap
@@ -1520,3 +1522,35 @@ def test_the_templates_engine_rules_are_aspires():
     libero = src / "libero" / "adapter.py"
     if libero.is_file():
         assert 'return "libero"' in libero.read_text() and "libero" in CHECK.EXTENSIONS
+
+
+@pytest.mark.parametrize("default", ['-"inf"', '+None', '[-"broken"]', '(+b"foo",)'])
+def test_signed_nonnumeric_defaults_are_rejected_before_the_library_is_loaded(default):
+    source = f'def approach(limit={default}):\n    """Approach the object."""\n    return limit\n'
+    assert any("default" in why for why in CHECK.library_problems(source))
+    assert not CHECK.library_problems(source.replace(default, "[-2, +1.5]"))
+
+
+def test_when_no_library_scores_validation_restores_the_start(tmp_path):
+    adapter = seed(tmp_path)
+    original = (adapter / "skill_library.py").read_text()
+
+    def unavailable(task_ids, adapter):
+        return {"results": [{"id": task, "status": "error"} for task in task_ids]}
+
+    ctx = context(tmp_path, adapter, Curator(CURATED), STEP1, run_agent=unavailable, val_ids=["v1"])
+    evolver = E.CapAgent0Evolver()
+    evolver.step(ctx)
+    assert (adapter / "skill_library.py").read_text() != original
+    result = evolver.finalize(ctx)
+    assert (result.adapter / "skill_library.py").read_text() == original
+    assert "no library was scored" in result.summary
+
+
+def test_the_api_reference_omits_the_held_out_measurement_and_host_section():
+    reference = ("Gripper motion.\nMeasured on `libero_10_swap/task_7`: `set_gripper(0.669)`\n"
+                 "60 ticks and finished fully open.\n\nPrefer open_gripper().\n"
+                 + A.API_SECTIONS_END + "\nHost only.")
+    assert A.program_reference(reference) == "Gripper motion.\n\nPrefer open_gripper()."
+    with pytest.raises(RuntimeError, match="task-specific"):
+        A.program_reference("Changed text about libero_10_swap/task_7.\n" + A.API_SECTIONS_END)

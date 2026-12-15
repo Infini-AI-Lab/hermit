@@ -41,7 +41,6 @@ import ast
 from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -53,14 +52,13 @@ from hermit.agent.evolver.base import Evolver, FinalResult, StepContext, StepRes
 from hermit.trainer.budget import BudgetExceeded
 
 from hermit.agent.evolver.methods.cap_agent0 import prompts as P
-from hermit.agent.evolver.methods.cap_agent0.actor import engine_module
+from hermit.agent.evolver.methods.cap_agent0.actor import engine_module, template_check
 from hermit.agent.evolver.methods.cap_agent0.upstream.compile_skill_library import (
     SKILL_LIBRARY_PROMPT, AggregatedFunction, filter_functions, format_functions_for_prompt, parse_functions_file)
 from hermit.agent.evolver.methods.cap_agent0.upstream.parse_outputs import compile_successful_functions
 
 LIBRARY = "skill_library.py"
 STATE = "cap_agent0.json"
-TEMPLATE_CHECK = Path(__file__).resolve().parents[4] / "adapter" / "templates" / "cap_agent0" / ".hermit" / "check.py"
 SETTINGS = ("paper", "continual")
 SELECTS = ("validation", "last")
 ATTEMPTS = 2
@@ -74,14 +72,6 @@ class TrialData:
     """What compile_successful_functions reads of a trial (capx/utils/eval_utils.py TrialData)."""
     task_completed: bool
     summary_txt: Path
-
-
-def template_check():
-    """The cap-agent0 template's own check (.hermit/check.py), loaded from the package."""
-    spec = importlib.util.spec_from_file_location("_cap_agent0_template_check", TEMPLATE_CHECK)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def fenced_blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
@@ -470,8 +460,14 @@ class CapAgent0Evolver(Evolver):
             return FinalResult(adapter=ctx.workspace.adapter, summary=self._current(ctx, state))
         scored = [e for e in libraries if "val" in e]
         if not scored:
+            # Trainer falls back to the current adapter if finalize raises. Restore the original
+            # explicitly so an unscored synthesis cannot become the selected library.
+            start = next(entry for entry in libraries if entry["name"] == "start")
+            (ctx.workspace.adapter / LIBRARY).write_text((ctx.workspace.state / start["file"]).read_text())
+            state["final"] = "start"
+            self._save(ctx, state)
             return FinalResult(adapter=ctx.workspace.adapter,
-                               summary=f"no library was scored on validation; {self._current(ctx, state)}")
+                               summary="no library was scored on validation, restored the starting library")
         best = max(scored, key=lambda e: (e["val"]["mean"], e["step"]))      # a tie: the later, from more trials
         (ctx.workspace.adapter / LIBRARY).write_text((ctx.workspace.state / best["file"]).read_text())
         state["final"] = best["name"]

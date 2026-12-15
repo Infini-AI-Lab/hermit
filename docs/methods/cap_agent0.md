@@ -19,7 +19,12 @@ CaP-Bench, CaP-Gym and CaP-RL, the paper's benchmark, environment suite and RL t
 ```yaml
 template: cap-agent0@1.0                      # the skill library: skill_library.py
 data:                                         # one row per trial (rows.py): a task and one seed
-  {tasks: tasks, train: splits/train.txt, val: splits/val.txt, test: splits/test.txt, step_size: 50}
+  tasks: tasks
+  view: ../../cap_harness/utils/agent/fields.py:task_row
+  train: splits/train.txt
+  val: splits/val.txt
+  test: splits/test.txt
+  step_size: 50
 agent:
   name: hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor
   params:
@@ -33,7 +38,10 @@ evolver:
   name: cap_agent0
   base: direct                                # the curation: one call of the run's model
   model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
-  params: {setting: continual}                # or paper
+  params:
+    setting: continual                        # or paper
+    engine: ../../cap_harness/utils/agent/sim.py
+    aspire_root: $ASPIRE_ROOT
 environment: {runner: host}                   # the actor starts the GPU simulator; every program runs in its sandbox
 sandbox: {enabled: true, enforce: required}
 ```
@@ -82,6 +90,9 @@ flowchart TD
 2. **The prompt.** cap-x's system message and LIBERO task prompt (env_configs/libero/franka_libero_cap_agent0.yaml),
    then `APIs:` with the engine's API reference (its generated-program part) and the library's functions. With the
    VDM, its description of the initial frame is appended to the first request.
+   Only multi-turn trials promise a follow-up observation. The actor drops ASPIRE's gripper measurement
+   from a held-out Long task before it builds either prompt. The reference retains a generic pose example
+   and high-level helpers such as `move_to_pose`. This changes the information available relative to S3 and S4.
 3. **The initial program.** One request, or the parallel ensemble (`query_single_model_ensemble`,
    `query_model_ensemble`): the candidates in parallel, failed ones left out, a synthesis request at temperature 0.2.
    The code is the reply's fenced block (`_extract_code`).
@@ -157,10 +168,13 @@ flowchart TD
 
 | | `paper` (the paper's pipeline) | `continual` (ours) |
 |---|---|---|
-| Training rollouts | the collection: the single-turn, low-level tier with no VDM, no ensemble and no library (the paper names its S3 rollouts, whose documentation adds usage examples; cap-x's compile pools the S3 and S4 experiments; the engine's API reference has no usage examples, as S4); each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
+| Training rollouts | single-turn collection with the cap-harness API and no library. Each collection row sets `multi_turn: false`, `vdm: false`, `ensemble: none` itself | CaP-Agent0 with the library as it stands |
 | Syntheses | one, at the epoch's last step, over every collected success | one after every step, over every success so far |
 | Selection | none | the best validation mean among the starting library and every step's |
 | Test | `eval --adapter final`: CaP-Agent0 with the library, frozen | the same |
+
+If all validation attempts fail in continual mode, finalization restores the starting library and reports
+that selection had no scores. A synthesized library needs a validation score to win.
 
 Both are train / test splits: the library is learned on the training trials and evaluated frozen on test trials whose
 seeds no training or validation trial uses ([the splits](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero/cap_agent0#the-splits)).
@@ -215,7 +229,7 @@ and the copies, with a cap-x checkout.
 | Reasoning effort | `reasoning_effort` sent to GPT models only (medium by default); other models get none | `effort` (medium) sent to the run's model, GLM 5.3 Flash included, on every call (code, VDM, ensemble, curation) | one setting for every call of the first evaluation's row |
 | Failed requests | retried without end | the client's retries, then `unserved_retries` with pauses, then the trial fails: an error row, which `hermit eval` counts in `errors` and as 0 in `mean_score` | an outage must not stall a run |
 | Score | the trial's own `task_completed` | the engine's judge: the final program once more on the seed; a rerun that ran no episode, or that refused the program the trial ran, is a judge error, not a 0; the actor's own success is `output` | the existing environment's judge |
-| Synthesis input | the paper: successful S3 rollouts (the low-level API with usage examples) of 12 models on 7 Robosuite tasks; the code (`is_reduced_api_experiment`) and its shipped LIBERO library: the S3 and S4 experiments (`_reduced_api`, `_reduced_api_exampleless`) | the successful trials of one acting model on LIBERO's four suites: the single-turn, low-level tier on the engine's API reference, which has no usage examples (as S4; `paper`), or CaP-Agent0 (`continual`) | the request: training on LIBERO-Pro; examples for the engine's API would be ours |
+| Synthesis input | the paper: successful S3 rollouts (the low-level API with usage examples) of 12 models on 7 Robosuite tasks; the code (`is_reduced_api_experiment`) and its shipped LIBERO library: the S3 and S4 experiments (`_reduced_api`, `_reduced_api_exampleless`) | the successful trials of one acting model on LIBERO's four suites: single-turn collection with the filtered engine reference (`paper`), or CaP-Agent0 (`continual`) | the engine provides high-level helpers and a generic pose example |
 | Extraction | each trial's summary.txt (its code and its log) | each trial's annotated code alone | a log's text is not code |
 | Curation | `SKILL_LIBRARY_PROMPT` to Gemini-3.1-Pro (no `max_tokens`); the released code stops at the curated text | the prompt verbatim with the engine's rules after it, to the run's model with `max_tokens` 20,480; the reply's functions, as written and checked, become the library; a reply cut off or with none kept is tried once more | the step from the text to a module is not in the code; the rules are the engine's; an endpoint's default may cut the reply short |
 | When learning happens | one synthesis pass ("inherently iterative") | `paper`: once, at the epoch's end; `continual`: after every step of fifty trials | `continual` is the setting the request adds |
