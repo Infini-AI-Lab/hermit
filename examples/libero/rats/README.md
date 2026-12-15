@@ -5,8 +5,8 @@
 with the library frozen on LIBERO-PRO, as the paper's Table 1 does. RATs' own code runs every row, in its own Python
 environment, inside a sandbox the actor starts (`hermit/agent/evolver/methods/rats/`). It is a different engine from
 the [cap-harness](../../cap_harness/) one the other LIBERO folders use: RATs' API, RATs' LIBERO-PRO checkout and
-LIBERO's 50 fixed init states per task (its own protocol), so its numbers compare with results reported on those
-states, not with the cap-harness seeds.
+LIBERO's 50 saved states per task. The runner requests states by index. The upstream reset can then
+resample placements, so the same index does not guarantee a matching physical layout.
 
 | File | What it is |
 |---|---|
@@ -162,10 +162,15 @@ tokens and cost are in its record.
 
 ## First evaluation
 
+In **Playground** training, RATs proposes its own tasks without test instructions or saved test states.
+In evaluation the indices above identify requested states. The pinned simulator can resample object positions
+when it resets after loading the state. The two runs below used the same task rows and requested state 0.
+Matching physical layouts across runs remain unverified.
+
 2026-11-29 and 30, the [reproduction guide](../../../docs/developer/reproducing-a-method.md)'s first-evaluation row:
 GLM 5.3 Flash (`fireworks/accounts/fireworks/models/glm-5p3-flash`) in every RATs role at effort medium (RATs' own is
 low), reduced in size with `RATS_ROWS_ARGS="--play 10 --tasks 0-4 --test-states 0-0"`: 10 play iterations
-(`train.yaml`, concurrency 1), then one trial of tasks 0-4 of each of Table 1's six suites in init state 0 (30
+(`train.yaml`, concurrency 1), then one trial of tasks 0-4 of each of Table 1's six suites requesting init state 0 (30
 trials, `test.yaml`, concurrency 4) for the final library and for `--adapter none`. RATs at `1fd2ef5` (with its
 LIBERO and LIBERO-PRO), rendering on the CPU (`RATS_RENDER=cpu`), no Molmo. Play and `none` ran at this branch's
 "scale RATs' execution timeout" (`ddad5a1`), `final` at "correct the docs on Molmo" (`a43afa7`), which the rebase onto

@@ -28,6 +28,7 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${RATS_OUT:-$HERE/runs}"
 LOGS="$OUT/services"
 mkdir -p "$LOGS"
+LOGS="$(cd -- "$LOGS" && pwd)"
 up() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 if [[ "${1:-}" == stop ]]; then

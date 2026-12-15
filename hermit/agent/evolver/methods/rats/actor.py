@@ -453,10 +453,15 @@ class RatsActor(Agent):
         if failure and not output.get("error"):
             output["error"] = result["error"] = failure
         extra = {"rats": result}
-        if output.get("error") and ((output.get("iteration") is None or result.get("running")) if mode == "play"
+        # The upstream loop catches exceptions and may exit successfully. Preserve the trial log,
+        # but surface the row as an infrastructure error to Trainer, including for a mixed batch.
+        errors = [r for r in result["iterations"] if r.get("error")]
+        if errors:
+            first = errors[0]
+            why = f"{len(errors)} iteration(s) failed, first at {first['iteration']}: {first['error']}"
+            output["error"] = result["error"] = "; ".join(filter(None, (output.get("error"), why)))
+        if errors or output.get("error") and ((output.get("iteration") is None or result.get("running")) if mode == "play"
                                     else not output.get("ran")):
-            # Nothing of RATs' ran to an outcome, or (play) the runner was stopped before its hand-back was whole: not
-            # the method's result but a failed run (an error in the records, its cost and log kept)
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         down = unanswered(services)
         if down:
@@ -623,10 +628,14 @@ class RatsActor(Agent):
     def _collect(self, task: dict, mode: str, out: Path, log: Path) -> dict:
         """What the row produced, read on the host from what the sandboxed process left: the runner's result, RATs'
         records of the iterations it ran, and (play) the handed-back adapter."""
-        result = _json(out / "hermit" / "result.json") or {}
+        path = out / "hermit" / "result.json"
+        result = _json(path)
+        if not (isinstance(result, dict) and isinstance(result.get("iterations"), list)
+                and all(isinstance(r, dict) and type(r.get("iteration")) is int for r in result["iterations"])):
+            result = {"iterations": [], "error": "invalid runner result.json" if path.exists() else None}
         stopped = bool(result.get("running"))           # the runner was stopped before RATs' run ended (run)
-        iterations = [r for r in (result.get("iterations") or []) if isinstance(r, dict)]
-        ran = {int(r["iteration"]) for r in iterations if isinstance(r.get("iteration"), int)}
+        iterations = result["iterations"]
+        ran = {r["iteration"] for r in iterations}
         for f in sorted(out.glob("iteration_*.json")):
             m = re.fullmatch(r"iteration_(\d+)\.json", f.name)
             if m and int(m.group(1)) in ran and not f.is_symlink():
@@ -644,7 +653,7 @@ class RatsActor(Agent):
         if mode == "play":
             last = iterations[-1] if iterations else {}
             handed = 0
-            if _plain_dir(out, "hermit/adapter") and not stopped:      # a stopped runner's may be cut short
+            if _plain_dir(out, "hermit/adapter") and not stopped and not record["error"] and not last.get("error"):      # a stopped runner's may be cut short
                 try:
                     handed = copy_regular(out / "hermit" / "adapter", log / "adapter", HANDED_BACK_MAX)
                 except ValueError as exc:
@@ -665,8 +674,8 @@ class RatsActor(Agent):
             native = r.get("native") if isinstance(r.get("native"), dict) else {}
             # LIBERO's own check: RATs' verdict (its native vote alone, seam 4) and the last verification's native
             # check of the scene the trial ended in
-            trials.append({"init_state": first + j, "iteration": first + j + 1, "ran": bool(r),
-                           "success": bool(r.get("success")) and bool(native.get("success")),
+            trials.append({"init_state": first + j, "iteration": first + j + 1, "ran": bool(r) and not r.get("error"),
+                           "success": not r.get("error") and bool(r.get("success")) and bool(native.get("success")),
                            "rats_success": bool(r.get("success")), "native": native or None,
                            "attempts": r.get("total_attempts"), "error": r.get("error")})
         record["trials"] = trials

@@ -1758,3 +1758,42 @@ def test_a_cpu_rendered_row_binds_no_gpu_and_renders_on_mesas_software_device(tm
     env = json.loads(probe.read_text())["env"]
     assert env["MUJOCO_EGL_DEVICE_ID"].isdigit() and env["CUDA_VISIBLE_DEVICES"] == ""
     assert env["__EGL_VENDOR_LIBRARY_FILENAMES"] == A.MESA_EGL_VENDOR
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap")
+@pytest.mark.parametrize("failed", ["2", "1,2"])
+def test_caught_iteration_exceptions_fail_the_session_and_keep_completed_trials(tmp_path, provider, monkeypatch, failed):
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {"FAKE_RATS_FAIL": failed}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 2}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert "RuntimeError" in out.extra["session_failed"]
+    assert out.output["ran"] == out.output["successes"] == (1 if failed == "2" else 0)
+    assert out.extra["rats"]["trials"][1]["error"] and out.output["error"]
+
+
+@pytest.mark.parametrize("text", ['{"iterations":', '[]', '{}', '{"iterations": [null]}'])
+def test_a_corrupt_runner_result_reports_an_error(tmp_path, text):
+    (tmp_path / "hermit").mkdir()
+    (tmp_path / "hermit" / "result.json").write_text(text)
+    record = A.RatsActor({}, tmp_path)._collect({"suite": "s", "task_id": 1}, "exec", tmp_path, tmp_path)
+    assert "result.json" in record["output"]["error"] and record["output"]["ran"] == 0
+
+
+def test_interrupted_checkpoint_keeps_the_previous_trials(tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    saved = {"iterations": [{"iteration": 1}], "running": True}
+    path.write_text(json.dumps(saved))
+
+    def interrupt(*args):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, "replace", interrupt)
+    with pytest.raises(OSError):
+        R.write_checkpoint(path, {"iterations": [{"iteration": 1}, {"iteration": 2}]})
+    assert json.loads(path.read_text()) == saved
+    assert list(tmp_path.iterdir()) == [path]

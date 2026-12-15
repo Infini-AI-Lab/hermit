@@ -7,7 +7,8 @@ environment creator writes the task's BDDL and checks that it instantiates, and 
 writer, verifiers, failure diagnoser) solves it with a Code-as-Policy program over a Franka arm's API, up to six
 attempts. A memory team then turns each success into reusable skills in a skill library L (Python functions over the
 API, each with a reliability tier: experimental, verified or deprecated), each failure into a failure memory M with
-distilled lessons, and every five iterations curates both and proposes helpers. At test time the library is frozen
+distilled lessons, and every five iterations curates both. On a failed iteration it can propose helpers
+after two iterations since the last proposal and at least two recorded failures. At test time the library is frozen
 and RATs' execution team solves the benchmark's tasks with it (RATs Exec). Here RATs' own code does all of that, in
 its own Python environment, unchanged: Hermit runs one play iteration per training step, keeps L and RATs' play
 state as the adapter, and evaluates the frozen library with RATs Exec on LIBERO-PRO. What differs from the paper:
@@ -20,7 +21,13 @@ Gemini 3.1 Pro); the plug-in evaluation mode (the library inside CaP-Agent0) is 
 ```yaml
 template: rats                                 # skills.json (RATs' library L) and RATs' play state under state/
 data:                                          # rows.py writes tasks/ and splits/ (launch.sh)
-  {tasks: tasks, train: splits/train.txt, test: splits/test.txt, step_size: 1, shuffle: false}
+  tasks: tasks
+  view: ../../cap_harness/utils/agent/fields.py:task_row
+  train: splits/train.txt
+  test: splits/test.txt
+  step_size: 1
+  shuffle: false
+judge: {path: judge.py}
 agent:
   name: hermit.agent.evolver.methods.rats.actor:RatsActor   # RATs' run_rats.py on one row, in a sandbox of its own
   concurrency: 1                               # play: one iteration at a time, each from the last one's state
@@ -55,7 +62,8 @@ RATs at four seams only:
    `RATS_DIAGNOSER_VISUAL_INPUT=frames`); RATs' own `_strip_videos_from_messages` drops any video left.
 2. **The init states.** An exec row's trial j runs in the task's init state `first_state + j`: RATs resets each
    iteration's environment with seed = the iteration's number, and its LIBERO environment takes init state
-   `(seed - 1) % 50`, so the loop starts after iteration `first_state`.
+   `(seed - 1) % 50`, so the loop starts after iteration `first_state`. Upstream resets the environment again
+   after loading the state. The indices here identify requests, since that reset can resample object positions.
 3. **The loop's memory.** A play iteration is one process. What a continuous RATs run keeps in memory between
    iterations is restored before the iteration and saved after it: the curation and skill-proposal counters, the
    curator's rolling history, the bootstrap task's name and the failure memory's distillation counter
@@ -119,13 +127,17 @@ row whose runner was stopped before RATs' run ended (its timeout, a signal, the 
 finished, the rest counted as failed, with the reason in its output and the judge's feedback; a play row's hand-back,
 which may then be cut short, is not taken (a failed run).
 
+The runner replaces its checkpoint atomically after each iteration. A malformed checkpoint or an iteration
+exception fails the session even if the upstream loop exits normally. Completed trials remain in the actor log
+for diagnosis. Rerun the whole row in that case.
+
 ## The step
 
 ```mermaid
 flowchart TD
     A["adapter: skills.json (L) + state/ (M, retry bank,<br/>proposer counts, curator history, loop.json, scene, iteration digests)"]
     P["play row: the actor lays the adapter out as RATs' output directory<br/>and runs run_rats.py --explore --resume for one iteration"]
-    I["RATs, in the sandbox: PROPOSE_TASK, create + verify the env,<br/>RUN_TASK (up to 6 attempts), UPDATE_MEMORY<br/>(skills, tiers, failures, lessons; every 5: curators, skill proposer)"]
+    I["RATs, in the sandbox: PROPOSE_TASK, create + verify the env,<br/>RUN_TASK (up to 6 attempts), UPDATE_MEMORY<br/>(skills, tiers, failures, lessons; curators every 5, helper proposals on eligible failures)"]
     H["handed back: skills.json + state/ (digests of the iterations)"]
     C{"template check<br/>(the library's records and code, the state's files)"}
     U["the Evolver replaces skills.json and state/"]
@@ -284,7 +296,7 @@ which only Gemini 3.1 Pro has; RATs gives the request up after its 200 s all the
 | What one iteration does | PROPOSE_TASK, environment creation and verification, RUN_TASK (up to six attempts), UPDATE_MEMORY | RATs' own code, unchanged | — |
 | When the memory updates | inside the iteration, interleaved with the attempts (a lesson after one attempt reaches the next) | the same, in the rollout's RATs process; the Evolver checks and applies what it hands back | the update cannot leave the iteration without changing RATs; acceptable |
 | In-memory loop state | kept in the process: curation and skill-proposal counters, the curator's rolling history, the bootstrap task's name, the distillation counter, the current scene and its custom verifier | saved to and restored from `state/loop.json` and `state/scene/` around each iteration; the scene rebuilt from its BDDL with RATs' `EnvironmentCreator` | one process per iteration; acceptable |
-| Curation, skill proposal | every five iterations, by the iteration number | the same: the iteration numbers continue across steps | — |
+| Curation, skill proposal | curation every five iterations, proposals on eligible failures as above | the same: the iteration numbers continue across steps | — |
 | The update's check | `add_skill`'s validation and semantic dedup, RATs' program checker | the same, plus the template check on what an iteration hands back | a decision: what reaches the adapter is screened |
 | Selection | none: the library after the last iteration | the same | — |
 | Models | gemini-3.1-pro-preview in play; per-role variables | one model in every role (GLM 5.3 Flash in the examples, which takes images) | the first-evaluation row; a decision |
@@ -312,7 +324,7 @@ condition ([record](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/l
 
 | Evaluation | `none` | `final` | Final − none (paired) |
 |---|---|---|---|
-| LIBERO-PRO, Table 1's suites, tasks 0-4, init state 0, LIBERO's own check (2026-11-29 and 30) | 0.167 | 0.133 | −3.3 points, SE 7.6 |
+| LIBERO-PRO, Table 1's suites, tasks 0-4, requested state 0, LIBERO's own check (2026-11-29 and 30) | 0.167 | 0.133 | −3.3 points, SE 7.6 |
 
 The final library does not act at test: nine of its ten skills call a primitive of play's full API that the test's
 reduced API lacks, so they raise a `NameError` or return a failure (RATs' own pairing of its play and LIBERO-PRO

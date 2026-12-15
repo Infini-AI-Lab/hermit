@@ -9,7 +9,7 @@ RATs' venv inside the RATs actor's sandbox (actor.py), with four seams and nothi
         [--timeout-scale X]
         RATs Exec on one task with the library frozen, as RATs' LIBERO-PRO batch driver runs a job
         (scripts/run_rats_libero_pro_batch.py: --fixed-task --no-skill-reuse --no-failure-memory, one process for
-        all of the task's trials); trial j runs in the task's init state F + j.
+        all of the task's trials); trial j requests the task's init state F + j.
     python runner.py worker SCRIPT [ARG ...]
         one of RATs' parallel sub-agent workers (SCRIPT is RATs' scripts/run_subagent_worker.py), with seam 1: RATs
         starts each as a process of its own (LifelongLoop._dispatch_parallel_subagents), which this runner's play
@@ -27,7 +27,7 @@ The seams:
    generator's (on LIBERO it attaches none); RATs' own `_strip_videos_from_messages` drops any video left.
 2. In exec, LifelongLoop.run starts after iteration F (--first-state): RATs resets each iteration's env with seed =
    the iteration's number, and its LIBERO env puts a task in init state (seed - 1) % 50
-   (rats/envs/simulators/libero.py), so trial j (iteration F + j + 1) runs in init state F + j.
+   (rats/envs/simulators/libero.py), so trial j requests state F + j. The subsequent reset may resample it.
 3. A play iteration is one process: what a continuous RATs run keeps in memory between iterations is restored before
    it and saved after it: the curation and skill-proposal counters, the curator's rolling history, the bootstrap
    task's name and the failure memory's distillation counter (state/loop.json), and the scene the last iteration
@@ -69,6 +69,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 import traceback
 
 LOOP_STATE = "loop.json"
@@ -530,6 +531,18 @@ def argv_problem(parser, rats_argv: list[str], want: dict, defaults=None) -> str
     return None
 
 
+def write_checkpoint(path: Path, result: dict) -> None:
+    """Publish a complete snapshot so stopping a worker cannot truncate the previous trial."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            json.dump(jsonable(result), stream, indent=1)
+            stream.close()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["worker"]:
@@ -576,7 +589,7 @@ def main(argv=None) -> int:
             result.update(suite=a.suite, task=a.task, first_state=a.first_state, trials=a.trials)
         else:
             result["scene"] = scene
-        (out / "hermit" / "result.json").write_text(json.dumps(jsonable(result), indent=1))
+        write_checkpoint(out / "hermit" / "result.json", result)
     hook_loop(None if a.mode == "play" else a.first_state, out, results, lambda: write(None, running=True), scene)
     from scripts import run_rats
     if hasattr(run_rats, "_apply_rats_runtime_defaults") and hasattr(run_rats, "_load_run_config_payload"):
