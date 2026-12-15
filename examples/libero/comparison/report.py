@@ -34,6 +34,7 @@ def episodes(source):
 def summarize(records, expected, settings):
     remaining = set(expected)
     wins = Counter()
+    rejected_by_task = {}
     steps = blocked = positive = 0
     cost = Decimal(0)
     for line, row in enumerate(records, 2):
@@ -50,7 +51,10 @@ def summarize(records, expected, settings):
             limit = settings["max_steps"]
             if isinstance(limit, dict):
                 limit = limit[base]
-            if row["note"].startswith("no program:"):
+            rejected = row["note"].startswith("no program:")
+            if settings.get("rejection_counts_as_failure") and rejected_by_task.setdefault(key[:2], rejected) != rejected:
+                raise ValueError(f"inconsistent rejection across states of {key[:2]}")
+            if rejected:
                 if success or row["steps"] or not settings.get("rejection_counts_as_failure"):
                     raise ValueError("a rejected program must be a RATs failure with blank steps")
                 blocked += 1

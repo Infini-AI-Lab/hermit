@@ -51,8 +51,8 @@ python examples/libero/comparison/report.py --results /path/to/episode-files
 
 Each CSV needs exactly seven columns, `suite,task,init_state,success,steps,model_usd,note`. Use 0 or 1
 for success and an integer for steps. Quote notes containing commas. A rejected RATs program must have
-success 0, a blank step count and a note beginning with `no program:`. A recorded zero is distinct from
-a missing count. Only RAX with perception may report a nonzero in-episode charge.
+success 0, a blank step count and a note beginning with `no program:` on all ten states of that task.
+A recorded zero is distinct from a missing count. Only RAX with perception may report a nonzero in-episode charge.
 The report checks keys, outcomes, step limits and in-episode charges.
 It cannot verify the frozen programs, training isolation or pre-episode costs from these files alone.
 

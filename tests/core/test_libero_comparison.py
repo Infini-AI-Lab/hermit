@@ -37,7 +37,7 @@ def test_the_report_keeps_zero_steps_and_rejected_programs_in_the_denominator(tm
             writer = csv.writer(stream)
             writer.writerow(["suite", "task", "init_state", "success", "steps", "model_usd", "note"])
             for i, key in enumerate(KEYS):
-                if i == 0 and settings["evaluation"].get("rejection_counts_as_failure"):
+                if key[:2] == KEYS[0][:2] and settings["evaluation"].get("rejection_counts_as_failure"):
                     writer.writerow([*key, 0, "", 0, "no program: rejected"])
                 else:
                     charge = "0.01" if i and settings["evaluation"].get("perception") else "0"
@@ -47,8 +47,12 @@ def test_the_report_keeps_zero_steps_and_rejected_programs_in_the_denominator(tm
     rows = {r["method"]: r for r in csv.DictReader(io.StringIO(result.stdout))}
     assert len(rows) == 7
     assert rows["opus 5.5 high+claudecode"]["steps"] == "599"
-    assert rows["RATs"]["missing_steps"] == "1"
-    assert rows["RATs"]["in_episode_usd"] == "0.0000"
+    rats = rows.pop("RATs")
+    assert rats["missing_steps"] == "10"
+    assert rats["rate"] == "49.2%" and rats["successes"] == "295"
+    assert rats["swap"] == "145" and rats["task"] == "150"
+    assert rats["positive_step_episodes"] == rats["steps"] == "590"
+    assert rats["in_episode_usd"] == "0.0000"
     assert rows["RAX with perception"]["in_episode_usd"] == "5.9900"
     assert rows["ASPIRE"]["missing_steps"] == "0"
     assert rows["ASPIRE"]["in_episode_usd"] == "0.0000"
@@ -95,3 +99,12 @@ def test_a_rejected_rats_program_must_be_a_failure_without_a_step_count(steps, s
                model_usd="0", note="no program: rejected")
     with pytest.raises(ValueError, match="rejected program"):
         report.summarize([row], KEYS[:1], PROTOCOL["runs"]["rats-60-dollar"]["evaluation"])
+
+
+def test_a_static_rejection_applies_to_every_state_of_the_same_rats_task():
+    rejected = dict(suite="libero_object_swap", task="0", init_state="0", steps="", success="0",
+                    model_usd="0", note="no program: rejected")
+    played = rejected | dict(init_state="1", steps="10", success="1", note="program ran")
+    keys = [("libero_object_swap", 0, i) for i in (0, 1)]
+    with pytest.raises(ValueError, match="inconsistent rejection"):
+        report.summarize([rejected, played], keys, PROTOCOL["runs"]["rats-60-dollar"]["evaluation"])
