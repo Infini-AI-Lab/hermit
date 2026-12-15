@@ -40,11 +40,12 @@ ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval --adapter root
 
 | Config | Generations | Acceptance and validation |
 |---|---:|---|
-| [`smoke.yaml`](smoke.yaml) | 2 | Allow ties. Check two validation instances first. Limit the mutator to 40 turns. |
+| [`smoke.yaml`](smoke.yaml) | 2 | Allow ties. Check two validation instances first. Request 40 turns in the prompt. |
 | [`run.yaml`](run.yaml) | 31 | Require a strict improvement on two training instances from different tasks. Validate in one pass. |
 | [`run_warm.yaml`](run_warm.yaml) | 32 | Allow ties. Check the first 45 validation instances, covering all 30 tasks, before the rest. |
 
-Both full runs use Codex with GLM 5.3 Flash at medium effort and up to 150 turns.
+Both full runs use Codex with GLM 5.3 Flash at medium effort. The prompt requests a 150-turn
+budget. Codex does not enforce a hard turn limit.
 [`run_luna.yaml`](run_luna.yaml) is an alternative first run using GPT-5.6-Luna and a ChatGPT login.
 
 Run one launch at a time per checkout and `ASPIRE_OUT`. Each launch regenerates `tasks/` and `splits/`.
