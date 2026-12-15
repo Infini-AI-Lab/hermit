@@ -185,10 +185,11 @@ URL, default `RAX_SERVICE_URL`) and `bin` (the CLI). The session's settings are 
 
 ## Boundaries
 
-The session never sees its formal layouts, their scores or another session's: the judge plays them on the host, and the
-Evolver reads only what each session merged (no scores, no evaluation frames). The test split's swap states are neither
-played nor scored by any training or validation session; `TASK.md` says, as RAX's does for every LIBERO-PRO session,
-that formal layouts may swap objects. The session's working directory, which Claude Code puts in the model's context,
+The coding session has no access to formal layouts or scores. The judge and supervisor run on the host.
+Each controller episode runs in RAX's bundle sandbox. Hermit stores scores and feedback in the task
+records that the Evolver loads. The merge decision uses the session's library changes and ignores scores
+and feedback. Training and validation never run on the test split's swap states. As in RAX, `TASK.md`
+warns that formal layouts may swap objects. The session's working directory, which Claude Code puts in the model's context,
 names its task's row and so its split (`.../test-libero_spatial_0-<hex>/work`), as for every method run by Hermit's CLI
 agents; the rows' layouts and collections are not in the sandbox (`rows.py`, these pages). The library is the only thing
 a session leaves the next, and every skill in it passed RAX's merge in the Evolver (over each skill a session changed)

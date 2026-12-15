@@ -74,9 +74,10 @@ Each formal batch runs up to four episodes at once.
 # Repeat validation for each candidate checkpoint. Step 20 is an example.
 RAX_CONFIG=eval_val.yaml ./launch.sh eval --adapter rax-libero/ckpt-step-20
 
-# Substitute the selected checkpoint and compare it with an empty library
+# Compare the selected checkpoint, an empty library and no library on the same swap split
 ./launch.sh eval --adapter rax-libero/ckpt-step-20
 ./launch.sh eval --adapter root
+./launch.sh eval --adapter none
 
 # Run the published protocol separately, with no library or merge tool
 RAX_CONFIG=eval_official.yaml ./launch.sh eval --adapter none
@@ -102,8 +103,9 @@ The judge loads saved states separately for scoring.
 | smoke_test | `smoke_test-libero_spatial_0` | 302-303 | LIBERO-Pro swap, init states 0-1 | `smoke.yaml`: its evaluation |
 
 Training and validation share tasks but use disjoint official states. Only test uses the full
-position-swap set. The Evolver reads library merges. It receives no formal episodes. The official
-split overlaps training and validation states, so use it with `--adapter none`. The optional second
+position-swap set. Training records include scores and feedback. The merge ignores those fields
+and uses only the session's library changes. The official split overlaps training and validation
+states, so use it with `--adapter none`. The optional second
 stage of up to five adaptation episodes on swap layouts is outside this protocol.
 
 ## Outputs
