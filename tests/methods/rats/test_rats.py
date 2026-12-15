@@ -277,11 +277,19 @@ FAKE_RATS = {
                     self._iteration = i + 1
                     try:
                         result = self._run_one_iteration()
+                        self._save_iteration_result(result)
                     except Exception as e:
                         result = {"iteration": self._iteration, "error": str(e), "error_type": type(e).__name__,
                                   "success": False}
-                    (self.out / f"iteration_{self._iteration:03d}.json").write_text(json.dumps(result))
+                        self._save_iteration_result(result)
+                if os.environ.get("FAKE_RATS_SUMMARY_ERROR"):
+                    raise OSError("summary failed")
                 return {}
+
+            def _save_iteration_result(self, result):
+                if os.environ.get("FAKE_RATS_SAVE_ERROR") == str(self._iteration) and "error" not in result:
+                    raise OSError("iteration save failed")
+                (self.out / f"iteration_{self._iteration:03d}.json").write_text(json.dumps(result))
 
             def probe(self, n):
                 closed = int(os.environ.get("FAKE_RATS_CLOSED_PORT", "9"))
@@ -1776,7 +1784,8 @@ def test_caught_iteration_exceptions_fail_the_session_and_keep_completed_trials(
     assert out.extra["rats"]["trials"][1]["error"] and out.output["error"]
 
 
-@pytest.mark.parametrize("text", ['{"iterations":', '[]', '{}', '{"iterations": [null]}'])
+@pytest.mark.parametrize("text", ['{"iterations":', '[]', '{}', '{"iterations": [null]}', '{"iterations":[]}',
+                                  '{"iterations":[{"iteration":1,"success":"false","native":{"success":"false"}}]}'])
 def test_a_corrupt_runner_result_reports_an_error(tmp_path, text):
     (tmp_path / "hermit").mkdir()
     (tmp_path / "hermit" / "result.json").write_text(text)
@@ -1797,3 +1806,26 @@ def test_interrupted_checkpoint_keeps_the_previous_trials(tmp_path, monkeypatch)
         R.write_checkpoint(path, {"iterations": [{"iteration": 1}, {"iteration": 2}]})
     assert json.loads(path.read_text()) == saved
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap")
+@pytest.mark.parametrize("mode", ["play", "exec"])
+def test_a_late_iteration_save_error_overrides_the_provisional_success(tmp_path, provider, monkeypatch, mode):
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {"FAKE_RATS_SAVE_ERROR": "1"}}
+    row = {"id": "exec", "mode": mode, "suite": "libero_goal_swap", "task_id": 1, "first_state": 0, "trials": 2}
+    play = {"id": "play-001", "mode": "play"}
+    adapter = adapter_of(tmp_path)
+    out = A.RatsActor(params, tmp_path).run(play if mode == "play" else row, adapter)
+    assert "iteration save failed" in out.extra["session_failed"]
+    assert not out.extra["rats"]["iterations"][0]["success"]
+    if mode == "exec":
+        assert out.output["ran"] == 1 and len(out.extra["rats"]["iterations"]) == 2
+    else:
+        assert not out.output["state"]
+        params["env"] = {"FAKE_RATS_SUMMARY_ERROR": "1"}
+        out = A.RatsActor(params, tmp_path).run(play, adapter)
+        assert "summary failed" in out.extra["session_failed"] and not out.output["state"]

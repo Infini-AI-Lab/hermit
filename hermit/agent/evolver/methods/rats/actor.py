@@ -8,10 +8,10 @@ A row is one of two modes (examples/libero/rats/rows.py writes them):
   `run_rats.py --explore` on LIBERO), resumed from the adapter: the skill library and the play-time state under
   state/, laid out as RATs' output directory. RATs' memory team updates its copy as RATs does in each iteration
   (skills extracted from a success, the reliability counters, failure records and lessons, and every
-  RATS_CURATE_EVERY iterations the curators and the skill proposer); the copy comes back in the log, under adapter/,
+  RATS_CURATE_EVERY iterations the curators, with separate proposals on eligible failures); the copy comes back in the log, under adapter/,
   and the Evolver makes it the adapter.
 - `exec`: RATs Exec on one LIBERO task with the library frozen (the LIBERO-PRO batch driver's job:
-  --fixed-task --no-skill-reuse --no-failure-memory), its `trials` trials in one process, trial j in the task's init
+  --fixed-task --no-skill-reuse --no-failure-memory), its `trials` trials in one process, trial j requesting init
   state `first_state` + j. The output is the number of trials that LIBERO's own check passed: RATs' Verifier counts
   its native vote alone (the runner's seam 4, what RATs' docs set RATS_VERIFIER_STRICT_BENCHMARK=1 for), and a trial
   counts when RATs' verdict and its last verification's native check both say success.
@@ -286,6 +286,21 @@ def _json(path: Path, limit: int = RECORD_MAX):
         return None
 
 
+def valid_result(result) -> bool:
+    """A missing verdict or a string like 'false' cannot stand for a trial outcome."""
+    if not isinstance(result, dict) or not isinstance(result.get("iterations"), list):
+        return False
+    if not result["iterations"] and not result.get("error"):
+        return False
+    for row in result["iterations"]:
+        if not isinstance(row, dict) or type(row.get("iteration")) is not int or type(row.get("success")) is not bool:
+            return False
+        native = row.get("native")
+        if native is not None and (not isinstance(native, dict) or type(native.get("success")) is not bool):
+            return False
+    return True
+
+
 class RatsActor(Agent):
     supports = ()                       # the adapter is RATs' own library file, read by RATs' loop
 
@@ -460,8 +475,7 @@ class RatsActor(Agent):
             first = errors[0]
             why = f"{len(errors)} iteration(s) failed, first at {first['iteration']}: {first['error']}"
             output["error"] = result["error"] = "; ".join(filter(None, (output.get("error"), why)))
-        if errors or output.get("error") and ((output.get("iteration") is None or result.get("running")) if mode == "play"
-                                    else not output.get("ran")):
+        if errors or (output.get("error") and (mode == "play" or not output.get("ran"))):
             extra["session_failed"] = f"{output['error']} (see {log / 'runner.log'})"
         down = unanswered(services)
         if down:
@@ -630,8 +644,7 @@ class RatsActor(Agent):
         records of the iterations it ran, and (play) the handed-back adapter."""
         path = out / "hermit" / "result.json"
         result = _json(path)
-        if not (isinstance(result, dict) and isinstance(result.get("iterations"), list)
-                and all(isinstance(r, dict) and type(r.get("iteration")) is int for r in result["iterations"])):
+        if not valid_result(result):
             result = {"iterations": [], "error": "invalid runner result.json" if path.exists() else None}
         stopped = bool(result.get("running"))           # the runner was stopped before RATs' run ended (run)
         iterations = result["iterations"]

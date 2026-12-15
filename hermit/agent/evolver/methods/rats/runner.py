@@ -265,7 +265,7 @@ def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambd
     restored from and saved to out/scene/; each iteration's returned record kept in `results`, and `flush` called
     after each one (a row stopped at its timeout keeps the iterations it finished)."""
     from rats.loop.lifelong_loop import LifelongLoop
-    run, one = LifelongLoop.run, LifelongLoop._run_one_iteration
+    run, save = LifelongLoop.run, LifelongLoop._save_iteration_result
 
     def run_hooked(self, num_iterations: int = 10):
         if first_iteration is not None and self._iteration < first_iteration:
@@ -280,18 +280,26 @@ def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambd
             if scene is not None:
                 scene["saved"] = save_scene(self, out)
 
-    def one_hooked(self):
+    def save_hooked(self, result):
+        # The pinned run() sends both normal outcomes and its own error records here.
+        # A failure in save, flush, snapshot or logging can yield a second record for
+        # the same iteration. That record supersedes the provisional verdict.
+        row = outcome(result)
+        if result.get("error_type"):
+            row["error"] = f"{result['error_type']}: {result.get('error', '')}"
+        if results and results[-1]["iteration"] == row["iteration"]:
+            results[-1] = row
+        else:
+            results.append(row)
         try:
-            record = one(self)
-        except BaseException as exc:
-            results.append({"iteration": self._iteration, "success": False, "error": f"{type(exc).__name__}: {exc}"})
+            save(self, result)
+        except Exception as exc:
+            row.update(success=False, error=f"{type(exc).__name__}: {exc}")
             flush()
             raise
-        results.append(outcome(record))
         flush()
-        return record
 
-    LifelongLoop.run, LifelongLoop._run_one_iteration = run_hooked, one_hooked
+    LifelongLoop.run, LifelongLoop._save_iteration_result = run_hooked, save_hooked
 
 
 def restore_loop(loop, path: Path) -> None:
