@@ -86,8 +86,17 @@ The services run as the user who starts [`serve.sh`](serve.sh), outside the sand
 
 ## Run
 
-Return to the Hermit checkout. Start the services, then try one play iteration and one test trial.
-Adjust the GPU ids for your host.
+Return to the Hermit checkout and reactivate its Python 3.12+ environment. The launcher uses
+that Python for Hermit and the separate Python 3.10 environment for RATs. Adjust the GPU ids
+for your host. If GraspGen is unavailable, export both variables below before starting services.
+This selects Contact-GraspNet for evaluation and skips the GraspGen server.
+
+```bash
+export RATS_GRASP=graspnet
+export RATS_SERVICES="sam3 graspnet pyroki"
+```
+
+Start the services, then try one play iteration and one test trial.
 
 ```bash
 cd examples/libero/rats
@@ -131,8 +140,9 @@ excludes this task but shares objects and fixtures with play. Use it to choose a
 hides test BDDL files, initial states and perturbation specs. The actor rejects play rows that enable
 `--proposer-include-eval-task-context` or `--catalog`. See [split details](../../../docs/methods/rats.md#data-splits).
 
-A failed iteration leaves the previous state intact and the next row retries it. A 50-row run can
-therefore finish fewer than 50 iterations. Set `RATS_ROWS_ARGS` to change the sizes, for example
+An unsuccessful task can still teach a skill or a lesson and advances the iteration. If the run fails
+or returns invalid state, the adapter stays unchanged and the next row retries the iteration.
+A 50-row run can therefore finish fewer than 50 iterations. Set `RATS_ROWS_ARGS` to change the sizes, for example
 `--play 20 --test-states 0-4`. [`rows.py`](rows.py) lists the available options.
 
 ## Outputs
@@ -153,7 +163,9 @@ and loaded saved states **after** reset. The smaller experiment below used the u
 On November 29–30, 2026, we ran ten play iterations and compared the resulting library with
 `--adapter none`. Both conditions used the same 30 rows, tasks 0–4 from each of six suites,
 requesting state 0. The simulator could resample placements on reset. The physical layouts
-were not verified across runs.
+were not verified across runs. The play library starts with 12 primitive records. The `none`
+condition supplies 26 from the reduced API. The comparison changes both the primitive records
+and the learned skills.
 
 - `RATS_ROWS_ARGS="--play 10 --tasks 0-4 --test-states 0-0"`, one play row or four test rows at a time.
 - GLM 5.3 Flash at medium effort in every role, RATs `1fd2ef5`, `RATS_RENDER=cpu` and no Molmo.

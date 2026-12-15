@@ -326,12 +326,12 @@ condition ([record](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/l
 |---|---|---|---|
 | LIBERO-PRO, Table 1's suites, tasks 0-4, requested state 0, LIBERO's own check (2026-11-29 and 30) | 0.167 | 0.133 | −3.3 points, SE 7.6 |
 
-The final library does not act at test: nine of its ten skills call a primitive of play's full API that the test's
-reduced API lacks, so they raise a `NameError` or return a failure (RATs' own pairing of its play and LIBERO-PRO
-configs, see Evaluation), and RATs' quality checker rejected more programs (34 against 14), most of them calling the
-library's verifying skills. Molmo, which no LIBERO config of RATs' starts, shaped the library: RATs' diagnoser read its
-failed requests as a perception outage in 22 of 28 play diagnoses, and two of the skills guard against that outage. No
-experiment of the paper's size has run (50 play iterations, 600 trials, its model).
+The planner chose learned skills on 25 of 30 rows. Nine of ten skills depended on a primitive missing
+from the reduced API and could raise a `NameError` or return a failure. One successful program called
+`grasp_lift_and_verify` and completed the grasp through its own `plan_grasp` fallback. The quality
+checker rejected 34 programs with the library and 14 without it. The diagnoser interpreted failed
+Molmo requests as a perception outage in 22 of 28 play diagnoses. Two skills guarded against that
+outage. A run with the paper's model, 50 play iterations and 600 test trials remains pending.
 
 ## What it is not
 
