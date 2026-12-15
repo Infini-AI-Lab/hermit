@@ -42,7 +42,7 @@ try:
     _ProgramValidator().visit(ast.parse(src))
 except (SyntaxError, ValueError) as exc:
     print(f"{type(exc).__name__}: {exc}")
-    sys.exit(1)
+    sys.exit(65)  # Distinct from interpreter, import and sandbox startup errors.
 """
 
 
@@ -243,17 +243,24 @@ class Engine:
             env[key] = os.path.expandvars(os.path.expanduser(value))
         return env
 
-    def validate(self, program: Path) -> str | None:
+    def validate(self, program: Path, *, strict: bool = False) -> str | None:
         """The sandbox's own static check of a program (ASPIRE's _ProgramValidator): None, or why it is refused."""
         box, args, env = confine([str(self.python), "-c", _VALIDATE, str(program)], root=self.root, env=self._env(),
                                  readable=[Path(program).parent], gpu=[], hidden=self.hidden, record_dir=self.records)
         try:
             done = subprocess.run(args, capture_output=True, text=True, cwd=self.root, env=env, timeout=300)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if strict:
+                raise RuntimeError("program validator timed out") from exc
             return None   # the check could not run in time: the sweep's own validation still refuses a bad program
         finally:
             box.close()
-        return None if done.returncode == 0 else (done.stdout.strip() or done.stderr.strip()[-2000:])
+        if done.returncode == 0:
+            return None
+        diagnostic = done.stdout.strip()
+        if strict and not (done.returncode == 65 and diagnostic.startswith(("SyntaxError:", "ValueError:"))):
+            raise RuntimeError(f"program validator failed (exit {done.returncode}): {done.stderr.strip()[-600:]}")
+        return diagnostic or done.stderr.strip()[-2000:]
 
     def run(self, program: Path, *, suite: str, seeds: list[int], out: Path, task_id: int = 0,
             videos: bool = False) -> list[dict]:

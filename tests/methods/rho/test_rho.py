@@ -1073,7 +1073,8 @@ def test_rho_rejects_incomplete_sweeps_and_keeps_genuine_program_failures(tmp_pa
         def __init__(self, *args, **kwargs):
             pass
 
-        def validate(self, path):
+        def validate(self, path, *, strict):
+            assert strict
             return None
 
         def run(self, *args, **kwargs):
@@ -1095,3 +1096,64 @@ def test_rho_rejects_incomplete_sweeps_and_keeps_genuine_program_failures(tmp_pa
     assert judge.score(task, output)["score"] == 0
     with pytest.raises(RuntimeError, match="eval_seeds"):
         judge.score({**task, "eval_seeds": ""}, output)
+
+
+@needs_helix
+@pytest.mark.parametrize("at", ["report", "state"])
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_cancelling_while_publishing_cannot_select_an_uncommitted_child(tmp_path, monkeypatch, mutator, at, bootstrap):
+    world = World(tmp_path)
+    world.cancel = threading.Event()
+    evolver = E.RHOEvolver()
+    if not bootstrap:
+        batch = world.bootstrap(evolver).next_tasks
+        before = world.state()
+        _spending(monkeypatch, mutator)
+    parent = E.repository(world.ws.adapter)
+    replace = E.os.replace
+    published = False
+
+    def interrupt(src, dst):
+        nonlocal published
+        replace(src, dst)
+        if Path(dst) == world.ws.output / "report.md":
+            published = True
+            if at == "report":
+                world.cancel.set()
+        if published and at == "state" and Path(dst) == world.ws.state / E.STATE:
+            world.cancel.set()
+
+    monkeypatch.setattr(E.os, "replace", interrupt)
+    result = world.bootstrap(evolver) if bootstrap else world.step_with(evolver, batch)
+    assert world.cancel.is_set() and result.status == "failed"
+    assert E.repository(world.ws.adapter) == parent
+    if bootstrap:
+        assert not (world.ws.state / E.STATE).exists()
+    else:
+        assert result.usage == SPENT and world.state() == before
+        assert evolver.finalize(world.ctx(world.step)).extra["candidate"] == E.SEED_ID
+
+
+@pytest.mark.parametrize("failure", ["import", "startup", "timeout"])
+def test_rho_validator_failures_cannot_be_scored_as_a_refused_program(tmp_path, monkeypatch, failure):
+    judge = F._load("rho_validation", ENGINE / "benchmark" / "judge.py")
+    task = {"id": "trial", "suite": "libero_object", "eval_seeds": "51"}
+    output = P.run(task, seed(tmp_path))
+    monkeypatch.setenv("ASPIRE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ASPIRE_OUT", str(tmp_path / "results"))
+    monkeypatch.setattr(judge.sim, "harness", lambda *args: (Path(sys.executable), Path(sys.executable)))
+    monkeypatch.setattr(judge.sim.Engine, "_env", lambda self: {})
+    monkeypatch.setattr(judge.sim, "confine", lambda args, **kw: (SimpleNamespace(close=lambda: None), args, {}))
+
+    def failed(args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 300)
+        error = "ImportError: missing runtime" if failure == "import" else "bwrap: startup failed"
+        return subprocess.CompletedProcess(args, 1, "", error)
+
+    monkeypatch.setattr(judge.sim.subprocess, "run", failed)
+    with pytest.raises(RuntimeError, match="validator"):
+        judge.score(task, output)
+    refusal = subprocess.CompletedProcess([], 65, "SyntaxError: invalid syntax", "")
+    monkeypatch.setattr(judge.sim.subprocess, "run", lambda *a, **kw: refusal)
+    assert judge.score(task, output)["score"] == 0.0

@@ -485,8 +485,8 @@ class RHOEvolver(AgentEvolver):
                  "pool": [seed], "steps": [], "rng": rng_state(rng), "sampler": None, "plan": None}
         record = {"generation": 0, "outcome": f"seed {SEED_ID} scored on the validation split",
                   "report": f"seed {SEED_ID}: validation mean {_mean(seed['val']):.4f} on {len(val_ids)} instances"}
-        return self._close(ctx, p, state, rng, frontier_of(state["pool"], rng, p["frontier_type"]),
-                           make_sampler(p, rng, None), record, [])
+        return self._publish(ctx, p, state, rng, frontier_of(state["pool"], rng, p["frontier_type"]),
+                             make_sampler(p, rng, None), record, [], snapshot(ctx.workspace.adapter), None)
 
     def step(self, ctx: StepContext) -> StepResult:
         p = self._params(ctx)
@@ -531,12 +531,27 @@ class RHOEvolver(AgentEvolver):
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer", usage=usage)
         state["generation"] = gen
+        return self._publish(ctx, p, state, rng, frontier, sampler, record, usage, saved, start)
+
+    def _publish(self, ctx, p, state, rng, frontier, sampler, record, usage, saved, start) -> StepResult:
+        """A cancelled or failed step has no commit. Keep its candidate out of resume and finalize."""
         try:
-            return self._close(ctx, p, state, rng, frontier, sampler, record, usage)
+            result = self._close(ctx, p, state, rng, frontier, sampler, record, usage)
+            if ctx.cancel is None or not ctx.cancel.is_set():
+                return result
+            why = "stopped by the Trainer"
         except OSError as exc:
-            # The mutation was paid for even when publishing the next parent or report failed.
-            problem = self._undo(ctx, saved, start)
-            return StepResult("failed", problem or f"could not finish generation {gen}: {exc}"[:300], usage=usage)
+            why = f"could not finish generation {state['generation']}: {exc}"[:300]
+        # A timeout can arrive inside either file replacement, including the very last one.
+        if start is None:                        # bootstrap has no previous frontier
+            try:
+                _remove(ctx.workspace.state / STATE)
+                _restore(ctx.workspace.adapter, saved)
+            except OSError as exc:
+                why = f"could not restore the starting repository: {exc}"[:300]
+        else:
+            why = self._undo(ctx, saved, start) or why
+        return StepResult("failed", why, usage=usage)
 
     def finalize(self, ctx) -> FinalResult:
         state = self._load(ctx)

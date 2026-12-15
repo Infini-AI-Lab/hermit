@@ -49,7 +49,8 @@ def score(task: dict, output) -> dict:
     engine = sim.Engine(os.environ["ASPIRE_ROOT"], env=json.loads(os.environ.get("ASPIRE_SIM_ENV") or "{}"),
                         workers=int(os.environ.get("ASPIRE_WORKERS", 4)), max_steps=facts.get("max_steps"),
                         timeout_s=7200, benchmark=task.get("benchmark") or "robosuite")
-    refused = engine.validate(out / "program.py")
+    program_path = out / "program.py"
+    refused = engine.validate(program_path, strict=True) if facts.get("require_outcomes") else engine.validate(program_path)
     records = [] if refused else engine.run(out / "program.py", suite=task["suite"], seeds=seeds, out=out / "runs",
                                             task_id=int(task.get("task_id", 0)))
     passed = sum(r["task_success"] for r in records)

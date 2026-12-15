@@ -48,8 +48,10 @@ trainer: {epochs: 1, allow_early_stop: true}  # the search's `stop` ends the run
 
 The view exposes `eval_seeds` to the judge. For a bundled RHO policy, missing seeds, missing
 simulator outcomes, harness errors and user interruptions produce a judge error even on validation rows.
-An ordinary unsuccessful episode or a refused program still scores zero. A step publishes its report
-before advancing the saved generation. If that write fails, the step keeps its usage and restores the parent.
+The static checker identifies a syntax or program-rule refusal explicitly. A validator timeout or startup
+failure raises a judge error. An ordinary unsuccessful episode or a refused program still scores zero.
+A step publishes its report before advancing the saved generation. If the write fails or the Trainer
+cancels during publication, the step keeps its usage and restores the parent and previous frontier.
 
 The template is the paper's candidate: `solver/main.py` defines `run(task)`, the entry point, called once per episode
 with the episode's `get_task_context()`; every other `solver/**/*.py` is a module of the policy (helpers, task
