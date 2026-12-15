@@ -1041,3 +1041,57 @@ def test_the_rho_configs_read_its_rows_and_name_the_policy_the_judge_and_the_eng
         text = f.read_text().lower()
         assert not any(w in text for w in ("swap", "libero-pro", "libero_pro", "1-50")), f
     assert all("libero" not in f.read_text().lower() for f in shown[:3])
+
+
+@needs_helix
+def test_a_report_write_failure_preserves_parent_state_and_mutation_usage(tmp_path, monkeypatch, mutator):
+    world = World(tmp_path)
+    evolver = E.RHOEvolver()
+    batch = world.bootstrap(evolver).next_tasks
+    before = world.state()
+    parent = E.repository(world.ws.adapter)
+    _spending(monkeypatch, mutator)
+    fresh = world._fresh
+
+    def blocked_report():
+        fresh()
+        (world.ws.output / "report.md").mkdir()
+
+    monkeypatch.setattr(world, "_fresh", blocked_report)
+    result = world.step_with(evolver, batch)
+    assert (result.status, result.usage) == ("failed", SPENT)
+    assert "report.md" in result.summary
+    assert world.state() == before and E.repository(world.ws.adapter) == parent
+
+
+@pytest.mark.parametrize("diagnostics", [True, False])
+def test_rho_rejects_incomplete_sweeps_and_keeps_genuine_program_failures(tmp_path, monkeypatch, diagnostics):
+    judge = F._load("rho_outcomes", ENGINE / "benchmark" / "judge.py")
+    rows = []
+
+    class Engine:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def validate(self, path):
+            return None
+
+        def run(self, *args, **kwargs):
+            return rows
+
+    monkeypatch.setattr(judge.sim, "Engine", Engine)
+    monkeypatch.setenv("ASPIRE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ASPIRE_OUT", str(tmp_path))
+    task = {"id": "trial", "suite": "libero_object", "diagnostics": diagnostics, "eval_seeds": "51"}
+    output = P.run(task, seed(tmp_path))
+    with pytest.raises(RuntimeError, match="seed"):
+        judge.score(task, output)
+    rows.append({"seed": 51, "task_success": False, "error": "no result for seed 51"})
+    for reason in (None, "harness_error", "user_interrupt"):
+        rows[0]["termination_reason"] = reason
+        with pytest.raises(RuntimeError, match="seed 51"):
+            judge.score(task, output)
+    rows[0].update(termination_reason="program_error", error="bad program")
+    assert judge.score(task, output)["score"] == 0
+    with pytest.raises(RuntimeError, match="eval_seeds"):
+        judge.score({**task, "eval_seeds": ""}, output)

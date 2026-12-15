@@ -20,7 +20,13 @@ environment's shaped reward.
 ```yaml
 template: rho                                 # the policy repository: solver/main.py run(task) and its modules
 data:                                         # RHO's instances (tasks.sh: rows.py), one row per (task, seed)
-  {tasks: tasks, train: splits/train.txt, val: splits/val.txt, test: splits/test.txt, step_size: 2, shuffle: true}
+  tasks: tasks
+  view: ../../cap_harness/utils/agent/fields.py:task_row
+  train: splits/train.txt
+  val: splits/val.txt
+  test: splits/test.txt
+  step_size: 2
+  shuffle: true
 agent:                                        # the deployed policy (S4): the repository bundled, no model
   name: hermit.agent.evolver.methods.rho.policy:run
 judge: {path: ../../cap_harness/utils/benchmark/judge.py}    # the engine's, on the host: the program on the row's seeds
@@ -39,6 +45,11 @@ evolver:
     max_generations: 31
 trainer: {epochs: 1, allow_early_stop: true}  # the search's `stop` ends the run
 ```
+
+The view exposes `eval_seeds` to the judge. For a bundled RHO policy, missing seeds, missing
+simulator outcomes, harness errors and user interruptions produce a judge error even on validation rows.
+An ordinary unsuccessful episode or a refused program still scores zero. A step publishes its report
+before advancing the saved generation. If that write fails, the step keeps its usage and restores the parent.
 
 The template is the paper's candidate: `solver/main.py` defines `run(task)`, the entry point, called once per episode
 with the episode's `get_task_context()`; every other `solver/**/*.py` is a module of the policy (helpers, task
@@ -219,7 +230,8 @@ perturbations, which are the test split here, so it is not given. The engine's o
 which is titled LIBERO-Pro, and the run-artifact page. Their command examples name perturbed suites, test tasks
 among them: both run `libero_object_swap` task 0 on seed 1, a test task on a test seed, though in the saved-state mode
 (the test's scenes are seeded), and the run-artifact page names `libero_goal_swap` task 0 too. Neither shows an
-instruction or a result. The rows name the engine's benchmark key (`libero-pro`) too. The simulator runs only the
+instruction or a result. The exploration guide also explains that the language instruction in a
+`_task` perturbation takes precedence over the task name. The rows name the engine's benchmark key (`libero-pro`) too. The simulator runs only the
 workspace's training task, on its training seeds.
 
 ## What it is not

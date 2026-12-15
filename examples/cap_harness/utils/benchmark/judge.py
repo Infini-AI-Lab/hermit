@@ -31,6 +31,8 @@ def score(task: dict, output) -> dict:
     if facts.get("not_scored"):
         return _diagnosed(task, {"score": 0.0, "feedback": str(facts["not_scored"]), "seeds": len(seeds)})
     program = facts.get("fix_code")
+    if facts.get("require_outcomes") and not seeds:
+        raise RuntimeError("no eval_seeds for the policy, check data.view")
     if not program or not seeds:
         return _diagnosed(task, {"score": 0.0, "feedback": f"0/{len(seeds)} {what} seeds; not scored: "
                                                            f"{'no program' if not program else 'no seeds'}{note}"})
@@ -52,6 +54,16 @@ def score(task: dict, output) -> dict:
                                             task_id=int(task.get("task_id", 0)))
     passed = sum(r["task_success"] for r in records)
     (out / "stage2.json").write_text(json.dumps({"refused": refused, "records": records}, indent=1))
+    # RHO selects policies from these scores. Missing outcomes must take its judge_error path,
+    # even for validation rows without diagnostics. A refused program is still a scored failure.
+    if facts.get("require_outcomes") and not refused:
+        if [r.get("seed") for r in records] != list(seeds):
+            raise RuntimeError(f"incomplete simulator results for seeds {seeds}")
+        for record in records:
+            reason = record.get("termination_reason")
+            if not reason or reason in ("harness_error", "user_interrupt"):
+                detail = record.get("error") or reason or "no outcome"
+                raise RuntimeError(f"simulator failed on seed {record['seed']}: {detail}"[:600])
     return _diagnosed(task, {"score": passed / len(seeds),
                              "feedback": f"{passed}/{len(seeds)} {what} seeds{note}" +
                                          (f"; refused: {refused}" if refused else ""),

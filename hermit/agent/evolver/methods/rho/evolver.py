@@ -531,7 +531,12 @@ class RHOEvolver(AgentEvolver):
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer", usage=usage)
         state["generation"] = gen
-        return self._close(ctx, p, state, rng, frontier, sampler, record, usage)
+        try:
+            return self._close(ctx, p, state, rng, frontier, sampler, record, usage)
+        except OSError as exc:
+            # The mutation was paid for even when publishing the next parent or report failed.
+            problem = self._undo(ctx, saved, start)
+            return StepResult("failed", problem or f"could not finish generation {gen}: {exc}"[:300], usage=usage)
 
     def finalize(self, ctx) -> FinalResult:
         state = self._load(ctx)
@@ -814,13 +819,18 @@ class RHOEvolver(AgentEvolver):
         state["rng"] = rng_state(rng)
         state["sampler"] = sampler_state(sampler)
         state["steps"].append(record)
-        self._save(ctx, state)
         tail = f"generation {gen + 1}: parent {state['plan']['parent']}" if state["plan"] else f"stopped: {stop}"
         summary = f"generation {gen}: {record['outcome']}; {tail}" if gen else f"{record['outcome']}; {tail}"
         report = [summary, "", f"best validation mean: {best_mean:.4f} ({best.id}), {len(state['pool'])} candidates"]
         report += [record["report"]] if record.get("report") else []
         report += [f"child validation mean: {record['child_val_mean']:.4f}"] if "child_val_mean" in record else []
-        (ctx.workspace.output / "report.md").write_text("\n".join(report) + "\n")
+        # Replace the report rather than following a path left by the mutator. Commit state last.
+        path = ctx.workspace.output / "report.md"
+        tmp = path.with_suffix(".md.tmp")
+        _remove(tmp)
+        tmp.write_text("\n".join(report) + "\n")
+        os.replace(tmp, path)
+        self._save(ctx, state)
         return StepResult("stop" if stop else "done", summary[:300], usage=usage, next_tasks=next_tasks,
                           extra={"generation": gen, "pool_size": len(state["pool"]), "parent": record.get("parent"),
                                  "best": best.id, "best_val_mean": best_mean,

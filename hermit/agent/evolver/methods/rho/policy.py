@@ -50,7 +50,8 @@ def run(task: dict, adapter: Path | None, params: dict | None = None) -> RunOutp
     program = b.bundle_text(Path(adapter))
     modules = [path for path, _ in b.modules(Path(adapter))]
     digest = b.digest(program)
-    facts.update(scored_program=f"{b.REPOSITORY}/ bundled ({len(modules)} modules)", fix_code=program,
+    facts.update(require_outcomes=True,
+                 scored_program=f"{b.REPOSITORY}/ bundled ({len(modules)} modules)", fix_code=program,
                  bundle={"modules": modules, "bytes": len(program.encode()), "sha256": digest})
     return RunOutput(output={"bundled": True, "modules": modules, "sha256": digest}, extra={"task": facts})
 
