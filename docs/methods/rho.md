@@ -162,7 +162,8 @@ flowchart TD
 
 The Trainer can declare a timeout after the worker returns. It saves the step's state even then, but only
 commits an adapter on success. During training, RHO pairs the state and adapter with a random identifier in
-`rho-step.txt`. This creates a commit even when the next parent stays the same. The identifier carries no scores,
+`solver/.rho-step.md`. The note uses one of the template's 64 files, leaving 63 for policy code and notes.
+This creates a commit even when the next parent stays the same. The identifier carries no scores,
 is removed before mutation and final delivery, and never enters the Python bundle. RHO keeps one previous
 frontier in `rho.json` so a subsequent step, a resumed run or final selection can use the state that matches
 the committed adapter.

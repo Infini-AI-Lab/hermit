@@ -12,8 +12,6 @@ structure:
   learnable:
     - path: solver/**                  # the policy: Python modules (bundled and run) and Markdown notes (kept)
       format: {text: true, max_bytes: 200000, max_files: 64}
-    - path: rho-step.txt               # training only, pairs the committed adapter with its search state
-      format: {text: true, max_bytes: 64}
   fixed:
     - README.md                        # the repository's contract, which the mutator reads
     - exports.yaml                     # nothing is exported: the method's acting function runs the bundle

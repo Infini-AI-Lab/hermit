@@ -77,7 +77,7 @@ from hermit.trainer.budget import BudgetExceeded
 
 HERE = Path(__file__).resolve().parent
 STATE = "rho.json"
-RECEIPT = "rho-step.txt"
+RECEIPT = "solver/.rho-step.md"  # an unbundled note allowed by existing rho v1.0 trees
 REPOSITORY = "solver"
 SEED_ID = "g0-s0"
 PROMPT = "agent_task_prompt.md"
@@ -465,6 +465,9 @@ class RHOEvolver(AgentEvolver):
         p = self._params(ctx)
         val_ids = self._val_ids(ctx)
         train_ids = sorted(ctx.progress.remaining) if ctx.progress else []
+        files = repository(ctx.workspace.adapter)
+        if ctx.cancel is not None and (RECEIPT in files or len(files) >= 64):
+            return StepResult("failed", f"RHO training needs one free file for {RECEIPT}")
         if not val_ids:
             return StepResult("failed", "rho needs validation instances: set data.val")
         if not train_ids:
@@ -480,7 +483,7 @@ class RHOEvolver(AgentEvolver):
             return StepResult("failed", f"the seed's validation failed: {exc}"[:300])
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer")
-        seed = {"id": SEED_ID, "parent": None, "generation": 0, "files": repository(ctx.workspace.adapter), "val": val}
+        seed = {"id": SEED_ID, "parent": None, "generation": 0, "files": files, "val": val}
         rng = random.Random(int(p.get("rng_seed") or 0))
         state = {"version": 1, "train_ids": train_ids, "val_ids": val_ids, "i": -1, "mutations": 0, "generation": 0,
                  "pool": [seed], "steps": [], "rng": rng_state(rng), "sampler": None, "plan": None}
@@ -505,6 +508,8 @@ class RHOEvolver(AgentEvolver):
         plan = state.get("plan") or {}
         gen = int(plan.get("generation") or int(state["generation"]) + 1)
         files = repository(adapter)
+        if "receipt" in state:
+            files.pop(RECEIPT, None)
         pool = {c["id"]: c for c in state["pool"]}
         parent = pool.get(plan.get("parent"))
         if parent is None or parent["files"] != files:   # the rollouts ran the committed adapter: which candidate it is
@@ -545,10 +550,10 @@ class RHOEvolver(AgentEvolver):
                 if previous:
                     previous.pop("previous", None)
                 state.update(receipt=secrets.token_hex(16), previous=previous)
-                receipt = ctx.workspace.adapter / RECEIPT
-                _remove(receipt)
-                receipt.write_text(state["receipt"])
             result = self._close(ctx, p, state, rng, frontier, sampler, record, usage)
+            if ctx.cancel is not None:
+                # _close has replaced the solver directory with the next parent.
+                (ctx.workspace.adapter / RECEIPT).write_text(state["receipt"])
             if ctx.cancel is None or not ctx.cancel.is_set():
                 return result
             why = "stopped by the Trainer"
@@ -567,13 +572,7 @@ class RHOEvolver(AgentEvolver):
 
     def finalize(self, ctx) -> FinalResult:
         state = self._load(ctx)
-        if state and "receipt" in state:
-            state.pop("previous", None)
-            state.pop("receipt")
-            self._save(ctx, state)
-        elif state is None:
-            _remove(ctx.workspace.state / STATE)
-        _remove(ctx.workspace.adapter / RECEIPT)
+        # Selection only needs to read state. Writing the chosen policy removes the note.
         if not state or not state.get("pool"):
             return FinalResult(adapter=ctx.workspace.adapter, summary="no RHO generation ran; current adapter")
         p = self._params(ctx)
@@ -606,8 +605,10 @@ class RHOEvolver(AgentEvolver):
             record["outcome"] = "skipped: the parent is perfect on its minibatch"
             return None
         program = _program(ctx.workspace.adapter)           # the parent's, as the harness runs it
-        session = self._mutate(ctx, p, parent, records, start)
-        usage.extend(session.usage)
+        try:
+            session = self._mutate(ctx, p, parent, records, start, usage)
+        except OSError as exc:
+            return StepResult("failed", f"mutation failed: {exc}"[:300], usage=usage)
         record["mutation"] = {"status": session.status, "summary": session.summary}
         if ctx.cancel is not None and ctx.cancel.is_set():
             return StepResult("failed", "stopped by the Trainer", usage=usage)
@@ -638,6 +639,8 @@ class RHOEvolver(AgentEvolver):
         adapter = ctx.workspace.adapter
         _owned(adapter, skip=(".git",))              # a folder the session closed is read (and copied) as it is
         child_files = repository(adapter)
+        if ctx.cancel is not None and (RECEIPT in child_files or len(child_files) >= 64):
+            return f"rejected: RHO training needs one free file for {RECEIPT}"
         child_dir = _copy(adapter, ctx.workspace.scratch / "child")
         _copy(child_dir, ctx.workspace.output / "child")             # kept with the step's record, accepted or not
         if child_files == parent["files"]:
@@ -677,7 +680,8 @@ class RHOEvolver(AgentEvolver):
         return f"accepted as {child['id']}"
 
     # --- the mutation ----------------------------------------------------------------------------------------------
-    def _mutate(self, ctx: StepContext, p: dict, parent: dict, records: list[dict], start: str) -> StepResult:
+    def _mutate(self, ctx: StepContext, p: dict, parent: dict, records: list[dict], start: str, usage: list) \
+            -> StepResult:
         """One mutator session over the adapter (the parent's repository), as HELIX's `mutate` runs its backend: the
         prompt (helix.mutator.build_mutation_prompt) in a file, the session launched with the one line naming it.
         Training State (`start`, its text) is out of the session's view while it runs, and written back after it."""
@@ -716,6 +720,7 @@ class RHOEvolver(AgentEvolver):
             _empty(ctx.workspace.state)
             try:
                 result = AgentEvolver.step(self, dataclasses.replace(ctx, params=params, session=None))
+                usage.extend(result.usage)             # charge the completed session even if cleanup raises
             finally:
                 # Everything in this directory now belongs to the session. Discard it before
                 # restoring the in-memory copy. There is no trusted file here to replace.

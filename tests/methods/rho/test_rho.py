@@ -1191,8 +1191,10 @@ def test_trainer_timeout_after_the_worker_returned(tmp_path, monkeypatch, mutato
 
 
 @needs_helix
-def test_persistent_state_replace_failure_preserves_last_frontier(tmp_path, monkeypatch, mutator):
+@pytest.mark.parametrize("trainer_cancel", [False, True])
+def test_persistent_state_replace_failure_preserves_last_frontier(tmp_path, monkeypatch, mutator, trainer_cancel):
     world = World(tmp_path)
+    world.cancel = threading.Event() if trainer_cancel else None
     evolver = E.RHOEvolver()
     batch = world.bootstrap(evolver).next_tasks
     before = world.state()
@@ -1231,3 +1233,54 @@ def test_rollback_restores_state_even_if_adapter_restoration_fails(tmp_path, mon
     result = world.step_with(evolver, batch)
     assert result.status == "failed" and "adapter unavailable" in result.summary
     assert world.state() == before
+
+
+@needs_helix
+def test_training_on_an_existing_solver_only_tree(tmp_path, mutator):
+    """Reusing a v1.0 tree keeps its immutable root, which only accepts solver/**."""
+    from hermit.tree import Tree
+    trainer = toy_trainer(tmp_path, max_generations=1)
+    root = seed(tmp_path, "old-root")
+    tree = Tree.open_or_create(trainer.config.tree_dir("rho"), root)
+    assert [p["path"] for p in tree.root_manifest()["structure"]["learnable"]] == ["solver/**"]
+    summary = trainer.train()
+    records = [json.loads(line) for line in (trainer.run_dir / "steps.jsonl").read_text().splitlines()]
+    assert [r["status"] for r in records] == ["done", "stop"]
+    assert all(not r["repaired"] for r in records)
+    assert summary["finalize"].startswith("g1-s1,") and not (trainer.ws.adapter / E.RECEIPT).exists()
+
+
+@needs_helix
+def test_a_failed_post_mutation_state_write_keeps_usage(tmp_path, monkeypatch, mutator):
+    world = World(tmp_path)
+    world.cancel = threading.Event()
+    evolver = E.RHOEvolver()
+    batch = world.bootstrap(evolver).next_tasks
+    before = world.state()
+    _spending(monkeypatch, mutator)
+    original = Path.open
+
+    def fail_restore(path, mode="r", *args, **kwargs):
+        if path == world.ws.state / E.STATE and mode == "x":
+            raise OSError("state storage unavailable")
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_restore)
+    result = world.step_with(evolver, batch)
+    assert result.status == "failed" and result.usage == SPENT
+    assert "state storage unavailable" in result.summary and world.state() == before
+
+
+@needs_helix
+def test_rho_reserves_room_for_the_training_note_without_overwriting_policy_files(tmp_path):
+    world = World(tmp_path)
+    world.cancel = threading.Event()
+    note = world.ws.adapter / E.RECEIPT
+    note.write_text("existing note")
+    evolver = E.RHOEvolver()
+    assert world.bootstrap(evolver).status == "failed" and note.read_text() == "existing note"
+    note.unlink()
+    for i in range(64 - len(E.repository(world.ws.adapter))):
+        (note.parent / f"note-{i}.md").write_text("note")
+    result = world.bootstrap(evolver)
+    assert result.status == "failed" and E.RECEIPT in result.summary and not world.calls
