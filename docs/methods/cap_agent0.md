@@ -42,7 +42,7 @@ agent:
     engine: ../../cap_harness/utils/agent/sim.py   # the engine the programs run on
     aspire_root: $ASPIRE_ROOT
     model: fireworks/accounts/fireworks/models/glm-5p3-flash
-    multi_turn: true                               # cap-x's multi-turn loop, at most 10 regenerations
+    multi_turn: true                               # cap-x's multi-turn loop
     vdm: true                                      # the Visual Differencing Module
     ensemble: single                               # nine temperatures and a synthesis request
 judge: {path: judge.py}                       # the engine's judge: the final program once more on the row's seed
@@ -115,9 +115,9 @@ flowchart TD
    `return` outside a function), is left out and the refusal is its stderr. After each turn the model reads cap-x's
    multi-turn prompt (the executed code, the newest block's stdout and stderr), the VDM's description of the difference
    between the newest two frames, and cap-x's decision instructions (`_build_multi_turn_decision_prompt`), and answers
-   REGENERATE with new code or FINISH (`_parse_multi_turn_decision`), at most ten regenerations after the first block
-   (`MULTITURN_LIMIT`). A turn whose episode ended (the task done, the environment terminated or truncated, the step
-   limit) ends the loop, as cap-x's "terminated episode" does.
+   REGENERATE with new code or FINISH (`_parse_multi_turn_decision`). With `multiturn_limit: 10` the actor
+   executes the first block and up to ten more. A final nonterminal turn can generate another block that
+   never runs. The loop stops when the task succeeds, the environment ends or the step limit is reached.
 5. **The score.** The final program (the library and the executed blocks) is the one the engine's judge runs once
    more on the row's seed. The model never sees that score. A rerun that ran no episode (an infrastructure end: no
    termination reason, `harness_error`, `user_interrupt`), or a refusal of the program the trial itself ran, is the
@@ -155,8 +155,8 @@ flowchart TD
 2. A synthesis writes each experiment's `functions.txt` (`compile_successful_functions`: the top-level `def`s the
    regular expression finds in the successful trials' code), reads them back and pools them by name
    (`parse_functions_file`, `collect_all_functions`'s loop), and filters them (`filter_functions`: at least
-   `min_occurrences` trials, three lines, no task-specific name). With nothing left the library stays, as cap-x's
-   compile stops there.
+   `min_occurrences` definitions, three lines, no task-specific name). The upstream counter includes duplicate
+   definitions in one trial. If no function passes the filter, the library stays unchanged.
 3. The run's model gets `SKILL_LIBRARY_PROMPT` with the list (`format_functions_for_prompt`, most frequent first), and
    after it the engine's rules (`prompts.ENGINE_RULES`, ours), with `max_tokens` 20,480 (cap-x sends none). Every
    top-level function of the reply's Python blocks (` ```python `, ` ```py ` or bare), the first of each name, as

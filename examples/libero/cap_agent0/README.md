@@ -31,7 +31,7 @@ collects on LIBERO. The collection API includes high-level helpers and a generic
 actor removes a measurement from a held-out Long task. This differs from the authors' S3 and S4 inputs.
 Continual selection is an additional experiment.
 
-Try a smoke run first. It uses three ensemble temperatures, two regenerations and `min_occurrences: 1`.
+Try a smoke run first. It uses three ensemble temperatures, `multiturn_limit: 2` and `min_occurrences: 1`.
 
 ```bash
 ASPIRE_CONFIG=smoke_paper.yaml ./launch.sh
@@ -77,9 +77,11 @@ Continual selection sees scores on the test **tasks** at a different seed. It re
 trajectories. The smoke splits use Object and Spatial task 0 at seed 51, Object swap task 0 at seed 66
 for validation, and the two Object task 0 variants at seed 1 for testing.
 
-Set seeds through `rows.py` (`--train-seeds`, `--val-seeds`, `--test-seeds`, `--sample-seeds`).
-It checks for overlap between training, validation and test. `ASPIRE_SEEDS` and `ASPIRE_EVAL_SEEDS`
-affect the shared benchmark rows only. The [engine](../README.md#the-engine-and-the-protocol) samples
+Each launch regenerates the splits with the defaults in [`rows.py`](rows.py). For a custom split,
+pass `--train-seeds`, `--val-seeds`, `--test-seeds` or `--sample-seeds` to the `rows.py` invocation
+in `tasks.sh`. Running the generator manually affects only the files until the next launch.
+The generator checks for overlap between training, validation and test. `ASPIRE_SEEDS` and
+`ASPIRE_EVAL_SEEDS` affect the shared benchmark rows only. The [engine](../README.md#the-engine-and-the-protocol) samples
 a seeded scene, whereas Table 2 uses saved initial states.
 
 ## Outputs
@@ -90,8 +92,10 @@ Start with `$ASPIRE_OUT/actor-logs/<trial>-<stamp>/` or the step's `trajectories
   and `replay_matches`. Perception and planning can vary between the actor's run and the judge's replay.
 - `programs/turnNN.py` shows what ran. `code.py` holds the blocks used for synthesis. Smoke runs retain
   `images/`. Set `agent.params.keep_images=true` to retain frames in a full run.
-- In each step's `output/`, inspect `skill_library_raw.txt`, `prompt.md`, `skill_library.attemptN.txt`
-  and `skill_library.txt`. The step's `extra.record` explains selection. The adapter holds `skill_library.py`.
+- When curation runs, `output/` contains `skill_library_raw.txt`, `prompt.md` and the replies in
+  `skill_library.attemptN.txt`. An accepted reply produces `skill_library.txt`. Collection-only steps
+  and steps with no qualifying functions skip curation. Check `extra.record` for the decision and
+  `skill_library.py` for the library in the adapter.
 
 Failed trials stay out of the synthesis pool. Evaluation counts errors in `errors` and as zero in `mean_score`.
 
