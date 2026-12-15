@@ -64,8 +64,9 @@ def _trainer(tmp_path, **params):
 
 @needs_sandbox
 @needs_helix
-def test_a_sandboxed_mutator_reads_helixs_prompt_and_its_child_is_gated(stand, tmp_path):
-    stand.play({"case": "reply", "text": "edited", "probe": "scratch",
+@pytest.mark.parametrize("probe", ["scratch", "state"])
+def test_a_sandboxed_mutator_reads_helixs_prompt_and_its_child_is_gated(stand, tmp_path, probe):
+    stand.play({"case": "reply", "text": "edited", "probe": probe,
                 "edit": ["adapter/solver/common.py", "\n# SOLVES t0\n# SOLVES t1\n# SOLVES t2\n"]})
     trainer = _trainer(tmp_path)
     summary = trainer.train()
@@ -75,7 +76,10 @@ def test_a_sandboxed_mutator_reads_helixs_prompt_and_its_child_is_gated(stand, t
     mutator = json.loads((trainer.ws.scratch / "agent_home" / "seen.json").read_text())
     assert mutator["prompt"].strip() == ("Read scratch/agent_task_prompt.md in the current workspace and follow those "
                                          "instructions exactly.")       # HELIX's line, the path as the learner sees it
-    assert "agent_task_prompt.md" in mutator["probe"]["listing"]         # from the session's working directory
+    if probe == "state":
+        assert mutator["probe"]["listing"] == []
+    else:
+        assert "agent_task_prompt.md" in mutator["probe"]["listing"]
     assert mutator["args"][mutator["args"].index("--max-turns") + 1] == "150"
     assert steps[1]["evolver"]["summary"] == "generation 1: accepted as g1-s1; stopped: max_generations 1 reached"
     assert summary["finalize"].startswith("g1-s1, the best validation mean (1.0000")

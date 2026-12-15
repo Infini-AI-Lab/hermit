@@ -50,10 +50,10 @@ def score(task: dict, output) -> dict:
                         workers=int(os.environ.get("ASPIRE_WORKERS", 4)), max_steps=facts.get("max_steps"),
                         timeout_s=7200, benchmark=task.get("benchmark") or "robosuite")
     program_path = out / "program.py"
-    refused = engine.validate(program_path, strict=True) if facts.get("require_outcomes") else engine.validate(program_path)
-    records = [] if refused else engine.run(out / "program.py", suite=task["suite"], seeds=seeds, out=out / "runs",
-                                            task_id=int(task.get("task_id", 0)))
-    passed = sum(r["task_success"] for r in records)
+    strict = {"strict": True} if facts.get("require_outcomes") else {}
+    refused = engine.validate(program_path, **strict)
+    records = [] if refused else engine.run(program_path, suite=task["suite"], seeds=seeds, out=out / "runs",
+                                            task_id=int(task.get("task_id", 0)), **strict)
     (out / "stage2.json").write_text(json.dumps({"refused": refused, "records": records}, indent=1))
     # RHO selects policies from these scores. Missing outcomes must take its judge_error path,
     # even for validation rows without diagnostics. A refused program is still a scored failure.
@@ -65,6 +65,9 @@ def score(task: dict, output) -> dict:
             if not reason or reason in ("harness_error", "user_interrupt"):
                 detail = record.get("error") or reason or "no outcome"
                 raise RuntimeError(f"simulator failed on seed {record['seed']}: {detail}"[:600])
+            if type(record.get("task_success")) is not bool:
+                raise RuntimeError(f"simulator returned no boolean success verdict for seed {record['seed']}")
+    passed = sum(r["task_success"] for r in records)
     return _diagnosed(task, {"score": passed / len(seeds),
                              "feedback": f"{passed}/{len(seeds)} {what} seeds{note}" +
                                          (f"; refused: {refused}" if refused else ""),

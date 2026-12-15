@@ -127,8 +127,8 @@ flowchart TD
    (the run's, then a page that says where the repository is and lists the simulator workspaces), HELIX's task and its
    turn budget. HELIX's launch line names the prompt file. Each session has a fresh agent home (HELIX clears the
    CLI's session state between generations). Training State, which holds the validation scores, is out of the
-   session's view while it runs, and nothing the session leaves in the state directory is kept: it is emptied after
-   the session, and Training State written back alone.
+   session's view while it runs. The sandbox mounts an empty directory at `/w/state` for each mutation.
+   The previous checkpoint stays in place on the host until the next checkpoint is ready.
 3. The simulator (RHO's REaaS, `reaas`): a fresh workspace per training task where the engine's simulator service
    serves sessions, registered by the engine's own `prepare` on that task's REaaS row, so that `bin/sim` runs the
    mutator's programs there on that task's training seeds only (the service refuses every other seed), each run

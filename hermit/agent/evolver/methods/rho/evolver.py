@@ -44,7 +44,7 @@ only (`reaas`; HELIX's own check-service pattern, examples/maniskill_pick_place/
 
 Nothing of the validation split reaches the mutator but what the Trainer shows every learner (the validation rows)
 and each generation's outcome: the scores are kept in Training State, which is held out of the session's view while it
-runs (the state directory is visible to it, and nothing the session leaves there is kept), and the step's summary,
+runs (the state directory visible to it is disposable), and the step's summary,
 which becomes the adapter's commit message (visible in the history), names the gate that rejected a child but no
 score; the step's report (output/report.md, kept with the step's record) has the scores.
 
@@ -232,15 +232,6 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path)
     elif path.is_symlink() or path.exists():
         path.unlink()
-
-
-def _empty(folder: Path) -> None:
-    """`folder` with nothing left in it."""
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    _owned(folder)
-    for entry in list(folder.iterdir()):
-        _remove(entry)
 
 
 def _restore(adapter: Path, saved: dict[str, tuple]) -> None:
@@ -527,7 +518,7 @@ class RHOEvolver(AgentEvolver):
         usage: list = []                             # what the session spent, whatever ends the step
         saved = snapshot(adapter)                    # in memory: the session can write scratch/ and state/
         try:
-            ended = self._generation(ctx, p, state, frontier, parent, records, record, before, usage, start)
+            ended = self._generation(ctx, p, state, frontier, parent, records, record, before, usage)
         finally:
             undone = self._undo(ctx, saved, start)
         if undone:
@@ -589,7 +580,7 @@ class RHOEvolver(AgentEvolver):
                                   "pool": [c["id"] for c in state["pool"]]})
 
     # --- one proposal ----------------------------------------------------------------------------------------------
-    def _generation(self, ctx, p, state, frontier, parent, records, record, before, usage, start) -> StepResult | None:
+    def _generation(self, ctx, p, state, frontier, parent, records, record, before, usage) -> StepResult | None:
         """HELIX's proposal for the generation: its outcome in `record`, what the session spent in `usage`; a result
         when the step ends without the generation (stopped by the Trainer, or the run's budget reached), with Training
         State as it was at the step's start."""
@@ -606,7 +597,7 @@ class RHOEvolver(AgentEvolver):
             return None
         program = _program(ctx.workspace.adapter)           # the parent's, as the harness runs it
         try:
-            session = self._mutate(ctx, p, parent, records, start, usage)
+            session = self._mutate(ctx, p, parent, records, usage)
         except OSError as exc:
             return StepResult("failed", f"mutation failed: {exc}"[:300], usage=usage)
         record["mutation"] = {"status": session.status, "summary": session.summary}
@@ -680,11 +671,8 @@ class RHOEvolver(AgentEvolver):
         return f"accepted as {child['id']}"
 
     # --- the mutation ----------------------------------------------------------------------------------------------
-    def _mutate(self, ctx: StepContext, p: dict, parent: dict, records: list[dict], start: str, usage: list) \
-            -> StepResult:
-        """One mutator session over the adapter (the parent's repository), as HELIX's `mutate` runs its backend: the
-        prompt (helix.mutator.build_mutation_prompt) in a file, the session launched with the one line naming it.
-        Training State (`start`, its text) is out of the session's view while it runs, and written back after it."""
+    def _mutate(self, ctx: StepContext, p: dict, parent: dict, records: list[dict], usage: list) -> StepResult:
+        """One session with HELIX's mutation prompt and a disposable state directory."""
         from helix.mutator import build_mutation_prompt
         from helix.population import EvalResult
         try:
@@ -713,20 +701,23 @@ class RHOEvolver(AgentEvolver):
             home = ctx.workspace.scratch / "agent_home"          # fresh: no earlier generation's sessions
             self._session = {"writable": [r["workspace"] for r in reaas], "home": home,
                              "env": {"ASPIRE_SIM_URL": os.environ["ASPIRE_SIM_URL"]} if reaas else {}}
-            # Training State holds the validation scores: out of the session's view while it runs. Nothing the session
-            # leaves in the state directory is kept (it would reach later generations' sessions): Training State is
-            # written back alone after it. The session needs no training receipt either.
+            # Keep the only durable checkpoint in place. Give the mutator an empty
+            # directory at /w/state, including in the context used to launch its CLI.
             _remove(ctx.workspace.adapter / RECEIPT)
-            _empty(ctx.workspace.state)
+            private = ctx.workspace.scratch / "mutation-state"
+            _remove(private)
+            private.mkdir()
+            workspace = dataclasses.replace(ctx.workspace, state=private)
+            sandbox = ctx.sandbox
+            if sandbox is not None:
+                binds = [b._replace(source=private) if b.source == ctx.workspace.state else b for b in sandbox.binds]
+                sandbox = dataclasses.replace(sandbox, binds=binds)
+            call = dataclasses.replace(ctx, params=params, session=None, workspace=workspace, sandbox=sandbox)
             try:
-                result = AgentEvolver.step(self, dataclasses.replace(ctx, params=params, session=None))
-                usage.extend(result.usage)             # charge the completed session even if cleanup raises
+                result = AgentEvolver.step(self, call)
+                usage.extend(result.usage)
             finally:
-                # Everything in this directory now belongs to the session. Discard it before
-                # restoring the in-memory copy. There is no trusted file here to replace.
-                _empty(ctx.workspace.state)
-                with (ctx.workspace.state / STATE).open("x") as stream:
-                    stream.write(start)
+                _remove(private)
             if result.status == "failed" and backend == "claude" and \
                     max_turns_reached(ctx.workspace.output / "agent-claude.jsonl") and \
                     not (ctx.cancel is not None and ctx.cancel.is_set()):
@@ -920,7 +911,7 @@ class RHOEvolver(AgentEvolver):
             path = ctx.workspace.state / STATE
             # A failed atomic replacement already left the old frontier intact. Never
             # unlink it to retry a write that may still be failing.
-            if path.is_symlink() or not path.is_file() or path.read_text() != start:
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != start.encode("utf-8"):
                 self._write(ctx, start)
         except OSError as exc:
             errors.append(f"Training State could not be written back: {type(exc).__name__}: {exc}")

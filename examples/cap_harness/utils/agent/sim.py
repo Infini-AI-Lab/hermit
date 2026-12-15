@@ -263,7 +263,7 @@ class Engine:
         return diagnostic or done.stderr.strip()[-2000:]
 
     def run(self, program: Path, *, suite: str, seeds: list[int], out: Path, task_id: int = 0,
-            videos: bool = False) -> list[dict]:
+            videos: bool = False, strict: bool = False) -> list[dict]:
         """Run `program` on every seed; one record per seed: seed, task_success, program_ok, termination_reason,
         run_dir, error (ASPIRE's results.jsonl joined with each run's outcome.json)."""
         out.mkdir(parents=True, exist_ok=True)
@@ -322,7 +322,9 @@ class Engine:
                     f"run_dir {row['run_dir']} is not in this run's output"
                 outcome = _read_json(Path(row["run_dir"]) / "outcome.json") if inside else None
                 if outcome:
-                    record.update(task_success=bool(outcome.get("task_success")),
+                    # At a step limit, ASPIRE records null if the success check itself raised.
+                    verdict = outcome.get("task_success")
+                    record.update(task_success=verdict if strict else bool(verdict),
                                   program_ok=bool(outcome.get("program_ok")),
                                   termination_reason=outcome.get("termination_reason"),
                                   steps_executed=outcome.get("steps_executed"),

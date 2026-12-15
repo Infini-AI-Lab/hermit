@@ -1251,7 +1251,8 @@ def test_training_on_an_existing_solver_only_tree(tmp_path, mutator):
 
 
 @needs_helix
-def test_a_failed_post_mutation_state_write_keeps_usage(tmp_path, monkeypatch, mutator):
+@pytest.mark.parametrize("partial", [False, True])
+def test_a_failed_post_mutation_state_write_keeps_usage(tmp_path, monkeypatch, mutator, partial):
     world = World(tmp_path)
     world.cancel = threading.Event()
     evolver = E.RHOEvolver()
@@ -1261,7 +1262,10 @@ def test_a_failed_post_mutation_state_write_keeps_usage(tmp_path, monkeypatch, m
     original = Path.open
 
     def fail_restore(path, mode="r", *args, **kwargs):
-        if path == world.ws.state / E.STATE and mode == "x":
+        if path.parent == world.ws.state and mode in ("x", "w"):
+            if partial:
+                with original(path, "wb") as stream:
+                    stream.write(b'{"label": "\xe2\x80')
             raise OSError("state storage unavailable")
         return original(path, mode, *args, **kwargs)
 
@@ -1284,3 +1288,36 @@ def test_rho_reserves_room_for_the_training_note_without_overwriting_policy_file
         (note.parent / f"note-{i}.md").write_text("note")
     result = world.bootstrap(evolver)
     assert result.status == "failed" and E.RECEIPT in result.summary and not world.calls
+
+
+@pytest.mark.parametrize("diagnostics", [True, False])
+def test_step_limit_needs_an_actual_success_verdict(tmp_path, monkeypatch, diagnostics):
+    """ASPIRE may record null if check_success itself raised at the step limit."""
+    judge = F._load("rho_verdict", ENGINE / "benchmark" / "judge.py")
+    task = {"id": "trial", "suite": "libero_object", "diagnostics": diagnostics, "eval_seeds": "51"}
+    output = P.run(task, seed(tmp_path))
+    monkeypatch.setenv("ASPIRE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ASPIRE_OUT", str(tmp_path / "results"))
+    monkeypatch.setattr(judge.sim, "harness", lambda *args: (Path(sys.executable), Path(sys.executable)))
+    monkeypatch.setattr(judge.sim.Engine, "_env", lambda self: {})
+    monkeypatch.setattr(judge.sim.Engine, "validate", lambda *a, **kw: None)
+    monkeypatch.setattr(judge.sim, "confine", lambda args, **kw: (SimpleNamespace(close=lambda: None), args, {}))
+    outcome = {"termination_reason": "step_limit", "program_ok": False}
+
+    def batch(args, **kwargs):
+        results = Path(args[args.index("--results-jsonl") + 1])
+        run = results.parent / "episode"
+        run.mkdir(exist_ok=True)
+        (run / "outcome.json").write_text(json.dumps(outcome))
+        results.write_text(json.dumps({"seed": 51, "run_dir": str(run)}) + "\n")
+        return SimpleNamespace(wait=lambda **kw: 0)
+
+    monkeypatch.setattr(judge.sim.subprocess, "Popen", batch)
+    for verdict in (False, True):
+        outcome["task_success"] = verdict
+        assert judge.score(task, output)["score"] == int(verdict)
+    for verdict in ({}, {"task_success": None}, {"task_success": "false"}, {"task_success": 0}):
+        outcome.pop("task_success", None)
+        outcome.update(verdict)
+        with pytest.raises(RuntimeError, match="seed 51"):
+            judge.score(task, output)
