@@ -139,25 +139,41 @@ calls. They exclude local services and hardware. Training hours exclude recorded
 | RATs, capped | 418.53 | 47.33 | 465.86 | 68.51 |
 | **Seven runs** | **1,928.12** | **293.07** | **2,221.19** | |
 
-Each row has 600 scored test episodes. “Eval episodes with steps” counts trials with at least one recorded simulator step.
-Zero-step trials and rejected programs stay in the denominator.
+#### Training
 
-| Run | Train episodes | Train steps | Eval episodes with steps | Eval steps |
+**Step coverage** shows how many listed episodes have an exact step count and their share of the row.
+**Recorded training steps** sums only those episodes. **Total training steps** also includes the bounds
+for episodes with incomplete records. The controllers and reset conventions differ across methods.
+
+| Run | Training episodes | Recorded training steps | Step coverage | Total training steps |
 |---|---:|---:|---:|---:|
-| opus 5.5 high+claudecode | 0 | 0 | 310 | 165,147 |
-| RAX with perception | 2,772 | 290,312–420,034 | 590 | 83,422 |
-| RHO | 11,716 | 4,958,110 | 600 | 344,166 |
-| ASPIRE | 4,895 | 2,375,431 | 585 | 289,631 |
-| RAX without perception | 3,235 | 343,363–485,908 | 600 | 90,337 |
-| CaP-Agent0, capped | 3,246 | 1,986,352 | 580 | 525,359 |
-| RATs, capped | 355 recorded | 593,064–1,203,579 | 530 | 1,415,156 |
+| opus 5.5 high+claudecode | 0 | 0 | — | 0 |
+| RAX with perception | 2,772 | 286,094 | 2,263 (81.6%) | 290,438–420,034 |
+| RHO | 11,716 | 4,958,110 | 11,716 (100%) | 4,958,110 |
+| ASPIRE | 4,895 | 2,375,431 | 4,895 (100%) | 2,375,431 |
+| RAX without perception | 3,235 | 336,991 | 2,679 (82.8%) | 343,374–485,531 |
+| CaP-Agent0, capped | 3,246 | 1,986,352 | 3,246 (100%) | 1,986,352 |
+| RATs, capped | 355 | 340,000 | 85 (23.9%) | 593,064–1,203,579 |
 
-Ranges bound the steps in the listed episodes. RAX lost some exploration logs. For RATs, 202 episodes
-account for 591,228–591,579 steps. Another 153 practice episodes lack final counters. The range excludes
-interrupted rounds and any unrecorded attempts. The controllers and reset conventions differ across methods.
+RAX lost some exploration logs. For RATs, frame counts identify 85 episodes that hit the 4,000-step
+limit. The remaining 270 episodes contribute an additional 253,064–863,579 steps. The RATs row covers
+recorded episodes in completed rounds only. CaP-Agent0 retained 3,200 of its 3,246 collection attempts.
 
-RATs rejected seven test programs before execution, accounting for 70 failures.
-CaP-Agent0 retained 3,200 trials from 3,246 collection attempts.
+#### Evaluation
+
+Each run scored 600 episodes. “Episodes with steps” counts trials with at least one recorded simulator step.
+Zero-step trials and rejected programs stay in the denominator. RATs rejected seven programs before
+execution, accounting for 70 failures.
+
+| Run | Episodes with steps | Eval steps |
+|---|---:|---:|
+| opus 5.5 high+claudecode | 310 | 165,147 |
+| RAX with perception | 590 | 83,422 |
+| RHO | 600 | 344,166 |
+| ASPIRE | 585 | 289,631 |
+| RAX without perception | 600 | 90,337 |
+| CaP-Agent0, capped | 580 | 525,359 |
+| RATs, capped | 530 | 1,415,156 |
 
 See the [recipe](../../docs/recipes/libero.md) for the training and evaluation settings, model sessions,
 step accounting and partial interactive runs. The [comparison settings](comparison/protocol.yaml) and

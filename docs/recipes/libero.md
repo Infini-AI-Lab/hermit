@@ -130,18 +130,22 @@ once per changed goal without running the new scene.
 
 | Phase | Episodes with perception | Steps with perception | Episodes without perception | Steps without perception |
 |---|---:|---:|---:|---:|
-| Exploration | 532 | 7,504–137,226 | 579 | 9,941–152,486 |
+| Exploration | 532 | 7,630–137,226 | 579 | 9,952–152,109 |
 | Rehearsal | 380 | 47,502 | 466 | 57,158 |
 | Formal scoring | 1,860 | 235,306 | 2,190 | 276,264 |
 
 Formal scoring also supplied the progress measurements. We counted those episodes once.
 RAX excludes the ten settling steps after each reset.
 
-The RAX judge pruned the exploration traces. Matching episode IDs in tool outputs and workspace logs
-to the training ledger recovered final counts for 23 episodes with perception and 20 without. For another
-23 and 50 episodes, the highest observed step gives a lower bound. A success without a counter requires
-at least one action. For other episodes without a counter the lower bound is zero. Each unresolved episode
-can contribute at most its suite limit of 220, 280 or 300 steps.
+The RAX judge pruned the exploration traces. We matched tool outputs and workspace logs to the
+training ledger by episode ID. When a response reported the remaining budget and an end flag, we checked
+that the current step plus the remaining budget equaled the suite limit. We recovered 23 exact exploration
+counts in each run. They add 3,286 steps with perception and 3,569 without to the rehearsal and formal totals.
+
+Another 24 episodes with perception and 47 without have partial counts. The highest observed step gives
+a lower bound. If the episode was still active at that step and later succeeded, it took at least one
+more step. Without a counter, the lower bound is one for a success and zero otherwise. Each unresolved
+episode can contribute at most 220 steps in Spatial, 280 in Object or 300 in Goal.
 
 The tool run used seven rounds, USD 357.63 in training sessions and 43.95 for perception. Writers cost
 37.92 at test time. The tool cost 10.82 across 480 test episodes. The other run used eight rounds.
@@ -185,11 +189,14 @@ rounds, 23 solved the proposed task. The 355 recorded episodes include the ten s
 
 For the 202 episodes in the first three rows we recovered frame counts. Capture starts at step 10 and adds a frame at
 each multiple of four. A count of *f* frames puts the last step between 4(*f* + 1) and 4(*f* + 1) + 3,
-capped at 4,000. For the 153 parallel attempts, only the recording directories survived. The worker
-created each directory after capturing a second frame, so each of these attempts took 12–4,000 steps.
+capped at 4,000. For 85 episodes, 999 frames pin the count to exactly 4,000 steps. These 340,000 steps
+make up the recorded subtotal. The other 117 episodes account for 251,228–251,579 steps.
+
+The 153 parallel attempts lack frame counts. The worker created each recording directory only after
+capturing a second frame, so each of these attempts took 12–4,000 steps.
 
 The range covers recorded episodes in completed rounds only. Three interrupted rounds added 40 recorded
-episodes and USD 29.48. The cost total includes this amount. Other interrupted workers may have left
+episodes (48,304–152,010 steps) and USD 29.48. The cost total includes this amount. Other interrupted workers may have left
 no record, so the upper bound does not cover the whole job.
 
 For the capped test the agent saw the first frame of state 0. A static check could request two rewrites
