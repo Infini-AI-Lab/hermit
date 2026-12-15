@@ -61,7 +61,7 @@ states or on none of them.
 
 | Run | Object swap | Spatial swap | Goal swap | Object task | Spatial task | Goal task | 10/10 | 0/10 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| No training | 39 | 10 | 30 | 20 | 6 | 33 | 11 | 43 |
+| opus 5.5 high+claudecode | 39 | 10 | 30 | 20 | 6 | 33 | 11 | 43 |
 | RAX with perception | 99 | 76 | 78 | 94 | 90 | 89 | 46 | 3 |
 | RHO | 90 | 75 | 84 | 89 | 87 | 75 | 43 | 7 |
 | ASPIRE | 90 | 86 | 64 | 90 | 79 | 74 | 42 | 7 |
@@ -81,7 +81,7 @@ amounts of work. For example, RHO ran 848 generations but called the mutation ag
 
 | Run | Training work | Model work for the test | Training time limit | Test step limit |
 |---|---|---|---:|---|
-| No training | None | 60 writing sessions | — | 1,000 |
+| opus 5.5 high+claudecode | None | 60 writing sessions | — | 1,000 |
 | RAX with perception | 186 sessions, 2,521 perception calls | 30 writing sessions, 603 perception calls | 72 h | 220 Spatial, 280 Object, 300 Goal |
 | RHO | 22 mutation sessions | None | 144 h | 1,000 |
 | ASPIRE | 123 sessions across three roles | 30 writing sessions | 144 h | 1,000 |
@@ -103,8 +103,14 @@ on seeds 1–50 of the original task. The verifier required four successes on se
 below 90% on the development set. None of the 40 selected programs triggered it.
 
 The session ledger includes 42 actor sessions, 40 coordinator sessions and 41 verifier sessions. Two
-interrupted actor sessions used token estimates. The training count combines 2,696 actor episodes, 2,000
-original-task evaluations, 195 verification episodes and four simulator service records.
+interrupted actor sessions used token estimates. The 2,375,431 training steps break down as follows.
+
+| Phase | Episodes | Steps |
+|---|---:|---:|
+| Actor | 2,696 | 1,259,112 |
+| Scoring on original tasks | 2,000 | 1,016,822 |
+| Verification | 195 | 97,586 |
+| Other simulator service records | 4 | 1,911 |
 
 ASPIRE replayed its programs on swapped scenes. For a changed goal, a writer had the frozen library and the
 corresponding source program. The baseline received the runtime rules and an empty library and wrote all 60
@@ -120,16 +126,24 @@ Ten ASPIRE entries came from a program refused by the runtime, also recorded as 
 episodes per task and later rounds added five at a time. A program was replayed on swapped layouts or rewritten
 once per changed goal without running the new scene.
 
-| Training episodes | With perception | Without perception |
-|---|---:|---:|
-| Exploration | 532 | 579 |
-| Rehearsal | 380 | 466 |
-| Formal and measurement | 1,860 | 2,190 |
+| Phase | Episodes with perception | Steps with perception | Episodes without perception | Steps without perception |
+|---|---:|---:|---:|---:|
+| Exploration | 532 | 7,504–137,226 | 579 | 9,941–152,486 |
+| Rehearsal | 380 | 47,502 | 466 | 57,158 |
+| Formal scoring | 1,860 | 235,306 | 2,190 | 276,264 |
+
+Formal scoring also supplied the progress measurements. We counted those episodes once.
+RAX excludes the ten settling steps after each reset.
+
+The simulator discarded the exploration traces. Matching episode IDs in tool outputs and workspace logs
+to the training ledger recovered final counts for 23 episodes with perception and 20 without. For another
+23 and 50 episodes, the highest observed step gives a lower bound. A success without a counter requires
+at least one action. For other episodes without a counter the lower bound is zero. Each unresolved episode
+can contribute at most its suite limit of 220, 280 or 300 steps.
 
 The tool run used seven rounds, USD 357.63 in training sessions and 43.95 for perception. Writers cost
 37.92 at test time. The tool cost 10.82 across 480 test episodes. The other run used eight rounds.
-Exploration step logs were pruned. The reported upper bounds add at most 140,160 and 154,620 steps,
-respectively, to the observed counts. RAX excludes ten settling steps after each reset.
+The rehearsal and formal counters alone total 282,808 and 333,422 steps, respectively.
 
 ### RHO
 
@@ -140,15 +154,15 @@ The second search started from `g5-s5`, sampled eight tasks per batch, allowed t
 on 45 validation instances. It ran 18 mutation sessions over 788 generations and reached the time limit.
 
 The selected repository, `g99-s99`, supplied one frozen program for all 60 test tasks. Training includes
-4,952 simulator episodes from the mutation workspaces and 6,764 scoring episodes. Evaluation required
-simulator time even though its model cost was zero.
+4,952 simulator episodes in the mutation workspaces (1,618,546 steps) and 6,764 scoring episodes
+(3,339,564 steps). Evaluation required simulator time even though its model cost was zero.
 
 ### CaP-Agent0
 
 [CaP-Agent0](https://github.com/Infini-AI-Lab/hermit/pull/136) collected 16 waves of 200 trials across all
 40 original tasks, using seeds 51–130. It compiled 652 successes into 55 functions. The training ledger includes
 about USD 4.20 of discarded work. Collection cost 389.40 and synthesis 0.84. The simulator count covers
-collection attempts and excludes scratch runs. The first 80 collection prompts promised another observation,
+3,246 collection attempts (1,986,352 steps) and excludes scratch runs. The first 80 collection prompts promised another observation,
 although each trial ended after one turn. We removed that line for the remaining trials and retained the four
 successes from those first 80.
 
@@ -158,10 +172,23 @@ into one program per task. The final 300 sessions cost 39.29. An abandoned six-c
 ### RATs
 
 [RATs](https://github.com/Infini-AI-Lab/hermit/pull/133) played tasks it proposed itself. Of 44 completed
-rounds, 23 solved the proposed task. The 355 recorded episodes cover 92 attempts, 92 rehearsals and 171
-practice episodes. Step counts include settling. We could bound the steps for 202 episodes and lack counts
-for the other 153. Three interrupted rounds added 40 recorded episodes outside the completed rounds and
-USD 29.48 inside the cost ledger. Other interrupted workers may have left no record.
+rounds, 23 solved the proposed task. The 355 recorded episodes include the ten settling steps per reset.
+
+| Phase | Episodes | Steps |
+|---|---:|---:|
+| Official attempts | 92 | 282,980–283,136 |
+| Self-check rehearsals | 92 | 281,144–281,288 |
+| Practice in the main process | 18 | 27,104–27,155 |
+| Parallel practice | 153 | 1,836–612,000 |
+
+For the first 202 episodes we recovered frame counts. Capture starts at step 10 and adds a frame at
+each multiple of four. A count of *f* frames puts the last step between 4(*f* + 1) and 4(*f* + 1) + 3,
+capped at 4,000. For the 153 parallel attempts, only the recording directories survived. The worker
+created each directory after capturing a second frame, so each of these attempts took 12–4,000 steps.
+
+The range covers recorded episodes in completed rounds only. Three interrupted rounds added 40 recorded
+episodes and USD 29.48. The cost total includes this amount. Other interrupted workers may have left
+no record, so the upper bound does not cover the whole job.
 
 For the capped test the agent saw the first frame of state 0. A static check could request two rewrites
 before execution. Writing cost 46.83 and a separate rehearsal outside the test set cost 0.51, rounded

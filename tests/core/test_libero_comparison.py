@@ -45,6 +45,7 @@ def test_the_report_keeps_zero_steps_and_rejected_programs_in_the_denominator(tm
                             capture_output=True, text=True, check=True)
     rows = {r["method"]: r for r in csv.DictReader(io.StringIO(result.stdout))}
     assert len(rows) == 7
+    assert rows["opus 5.5 high+claudecode"]["steps"] == "599"
     assert rows["RATs"]["missing_steps"] == "1"
     assert rows["RATs"]["in_episode_usd"] == "5.9900"
     assert rows["ASPIRE"]["missing_steps"] == "0"

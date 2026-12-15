@@ -24,7 +24,7 @@ evaluation:
 # overrides made by the experiment launchers. Amounts are API list prices.
 runs:
   baseline-no-training:
-    label: No training
+    label: opus 5.5 high+claudecode
     training: false
     evaluation: {library: empty, runtime_rules: true, writers_per_task: 1, max_steps: 1000}
   rax-with-perception-tool:

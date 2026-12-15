@@ -92,11 +92,13 @@ is a folder of configs beside these: `utils/agent/task.py` as its prompt and the
 ## Results
 
 All seven runs used the same 600 LIBERO-Pro episodes. Each change covers 300 episodes.
+The baseline, opus 5.5 high+claudecode, started with the runtime rules and an empty skill library.
+It wrote a program for each test task without training.
 RAX with perception succeeded four more times than RHO when objects moved and 22 more times when the goal changed.
 
 | Run | Objects moved | Goal changed | Total | Success |
 |---|---:|---:|---:|---:|
-| No training (empty ASPIRE library) | 79 | 59 | 138/600 | 23.0% |
+| opus 5.5 high+claudecode | 79 | 59 | 138/600 | 23.0% |
 | [RAX](https://github.com/Infini-AI-Lab/hermit/pull/134) with perception | 253 | 273 | 526/600 | **87.7%** |
 | [RHO](https://github.com/Infini-AI-Lab/hermit/pull/135) | 249 | 251 | 500/600 | 83.3% |
 | [ASPIRE](aspire/) | 240 | 243 | 483/600 | 80.5% |
@@ -128,7 +130,7 @@ calls. They exclude local services and hardware. Training hours exclude recorded
 
 | Run | Train USD | Eval USD | Total USD | Train hours |
 |---|---:|---:|---:|---:|
-| No training | 0.00 | 61.44 | 61.44 | 0 |
+| opus 5.5 high+claudecode | 0.00 | 61.44 | 61.44 | 0 |
 | RAX with perception | 401.58 | 48.74 | 450.32 | 10.94 |
 | RHO | 73.47 | 0.00 | 73.47 | 144.07 |
 | ASPIRE | 240.75 | 38.15 | 278.90 | 91.87 |
@@ -142,17 +144,20 @@ Zero-step trials and rejected programs stay in the denominator.
 
 | Run | Train episodes | Train steps | Eval episodes with steps | Eval steps |
 |---|---:|---:|---:|---:|
-| No training | 0 | 0 | 310 | 165,147 |
-| RAX with perception | 2,772 | 282,808–422,968 | 590 | 83,422 |
+| opus 5.5 high+claudecode | 0 | 0 | 310 | 165,147 |
+| RAX with perception | 2,772 | 290,312–420,034 | 590 | 83,422 |
 | RHO | 11,716 | 4,958,110 | 600 | 344,166 |
 | ASPIRE | 4,895 | 2,375,431 | 585 | 289,631 |
-| RAX without perception | 3,235 | 333,422–488,042 | 600 | 90,337 |
+| RAX without perception | 3,235 | 343,363–485,908 | 600 | 90,337 |
 | CaP-Agent0, capped | 3,246 | 1,986,352 | 580 | 525,359 |
-| RATs, capped | 355 recorded | ≥591,228 | 530 | 1,415,156 |
+| RATs, capped | 355 recorded | 593,064–1,203,579 | 530 | 1,415,156 |
 
-RAX discarded some exploration logs. The ranges use the recorded steps and each missing episode’s step limit.
-RATs lacks step counts for 153 practice episodes. Its checker rejected seven test programs before execution,
-accounting for 70 failures. CaP-Agent0 retained 3,200 trials from 3,246 collection attempts.
+Ranges bound the steps in the listed episodes. RAX lost some exploration logs. For RATs, 202 episodes
+account for 591,228–591,579 steps. Another 153 practice episodes lack final counters. The range excludes
+interrupted rounds and any unrecorded attempts. The controllers and reset conventions differ across methods.
+
+RATs rejected seven test programs before execution, accounting for 70 failures.
+CaP-Agent0 retained 3,200 trials from 3,246 collection attempts.
 
 See the [recipe](../../docs/recipes/libero.md) for the training and evaluation settings, model sessions,
 step accounting and partial interactive runs. The [comparison settings](comparison/protocol.yaml) and
