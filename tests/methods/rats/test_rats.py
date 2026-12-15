@@ -301,6 +301,8 @@ FAKE_RATS = {
                 if os.environ.get("FAKE_RATS_SAVE_ERROR") == str(self._iteration) and "error" not in result:
                     raise OSError("iteration save failed")
                 (self.out / f"iteration_{self._iteration:03d}.json").write_text(json.dumps(result))
+                if result.get("error_type") and os.environ.get("FAKE_RATS_KILL_IN_EXPORT"):
+                    os.kill(os.getpid(), signal.SIGKILL)
 
             def probe(self, n):
                 closed = int(os.environ.get("FAKE_RATS_CLOSED_PORT", "9"))
@@ -1855,3 +1857,19 @@ def test_persistent_checkpoint_failure_cannot_revive_a_provisional_score(tmp_pat
     out = A.RatsActor(params, tmp_path).run(row, None)
     assert out.extra["rats"]["running"] and out.output["ran"] == (1 if trigger == "FAKE_RATS_FAIL" else 2)
     assert "checkpoint" in out.extra["session_failed"]
+
+
+@pytest.mark.skipif(not bwrap_works(), reason="needs bubblewrap")
+@pytest.mark.parametrize("trigger", ["FAKE_RATS_FAIL", "FAKE_RATS_SNAPSHOT_ERROR"])
+def test_interrupted_error_export_cannot_credit_a_failed_trial(tmp_path, provider, monkeypatch, trigger):
+    monkeypatch.setattr(S, "gpu_args", lambda gpus: [])
+    root = fake_rats(tmp_path / "RATs")
+    params = {"rats_root": str(root), "python": sys.executable, "gpus": [0], "logs": str(tmp_path / "logs"),
+              "scratch": str(tmp_path / "scratch"), "model": {"base_url": provider.url, "model": "m-1"},
+              "env": {trigger: "2", "FAKE_RATS_KILL_IN_EXPORT": "1"}}
+    row = {"id": "test-libero_goal_swap-t01", "mode": "exec", "suite": "libero_goal_swap", "task_id": 1,
+           "first_state": 0, "trials": 2}
+    out = A.RatsActor(params, tmp_path).run(row, None)
+    assert out.extra["rats"]["running"] and out.extra["session_failed"]
+    assert out.output["ran"] == out.output["successes"] == 1
+    assert out.extra["rats"]["trials"][1]["error"]

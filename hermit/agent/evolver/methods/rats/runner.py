@@ -291,6 +291,16 @@ def hook_loop(first_iteration: int | None, out: Path, results: list, flush=lambd
             results[-1] = row
         else:
             results.append(row)
+        if row.get("error"):
+            # The upstream saver writes JSON, then exports artifacts and renders a report.
+            # Withdraw any provisional success before a timeout can interrupt that work.
+            try:
+                flush()
+            except Exception as exc:
+                # run() catches ordinary exceptions and continues to the next trial. Never
+                # continue with a score we know is stale if publishing the error also fails.
+                raise SystemExit(os.EX_IOERR) from exc
+            return save(self, result)
         try:
             save(self, result)
         except Exception as exc:
