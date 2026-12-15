@@ -46,10 +46,19 @@ ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval --adapter root
 
 Both full runs use Codex with GLM 5.3 Flash at medium effort. The prompt requests a 150-turn
 budget. Codex does not enforce a hard turn limit.
+
 [`run_luna.yaml`](run_luna.yaml) is an alternative first run using GPT-5.6-Luna and a ChatGPT login.
+It writes to `rho-libero-luna/`. To follow it with the warm search, use a separate output directory
+for this pair of runs and point `start_from` at the Luna checkout.
+
+```bash
+export ASPIRE_OUT=/path/to/luna-runs
+ASPIRE_CONFIG=run_luna.yaml ./launch.sh
+ASPIRE_CONFIG=run_warm.yaml ./launch.sh "start_from=$ASPIRE_OUT/rho-libero-luna/checkout"
+```
 
 Run one launch at a time per checkout and `ASPIRE_OUT`. Each launch regenerates `tasks/` and `splits/`.
-The warm run reads `$ASPIRE_OUT/rho-libero/checkout` and writes to `$ASPIRE_OUT/rho-libero-warm/`.
+By default the warm run reads `$ASPIRE_OUT/rho-libero/checkout` and writes to `$ASPIRE_OUT/rho-libero-warm/`.
 Put overrides before `--adapter`. The tag `rho-libero-warm/final` selects the same policy as `final`
 and writes separate records under `eval/rho-libero-warm_final/`. This keeps `eval/final/` and the
 card's evaluation row reserved for LIBERO-Pro.

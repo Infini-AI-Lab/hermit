@@ -154,8 +154,8 @@ flowchart TD
    generation, with what the session spent, and Training State stays as it was at the step's start. After a failed
    step the Trainer neither commits the step nor takes the Evolver's next tasks, so the next step runs the generation
    again, with its parent and candidate id and a new session, on the two instances the Trainer takes next from its own
-   shuffled order (`data.shuffle: true`) rather than on HELIX's draw; `trainer.call_timeout_min` (720 in the configs)
-   must hold a session and the child's validation.
+   shuffled order (`data.shuffle: true`). The step timeout covers the session and the child's validation.
+   `trainer.call_timeout_min` is 720 in the full runs and 240 in `smoke.yaml`.
 5. The next generation is planned (step 0's draws), its parent is written into the adapter, and the state is saved.
    The step's summary, which becomes the adapter's commit message (the next sessions can read the history), names the
    generation's outcome (the gate that rejected a child) and no validation score; the step's `output/report.md` has
