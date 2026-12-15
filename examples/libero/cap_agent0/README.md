@@ -93,9 +93,11 @@ Start with `$ASPIRE_OUT/actor-logs/<trial>-<stamp>/` or the step's `trajectories
 - `programs/turnNN.py` shows what ran. `code.py` holds the blocks used for synthesis. Smoke runs retain
   `images/`. Set `agent.params.keep_images=true` to retain frames in a full run.
 - When curation runs, `output/` contains `skill_library_raw.txt`, `prompt.md` and the replies in
-  `skill_library.attemptN.txt`. An accepted reply produces `skill_library.txt`. Collection-only steps
-  and steps with no qualifying functions skip curation. Check `extra.record` for the decision and
-  `skill_library.py` for the library in the adapter.
+  `skill_library.attemptN.txt`. An accepted reply produces `skill_library.txt`. The adapter holds
+  the selected `skill_library.py`.
+- Collection-only steps and steps without qualifying functions skip curation. Read the step summary
+  or the `steps` entries in `workspace/state/cap_agent0.json` for the outcome. Collection-only steps
+  omit `extra.record`.
 
 Failed trials stay out of the synthesis pool. Evaluation counts errors in `errors` and as zero in `mean_score`.
 
