@@ -8,3 +8,6 @@ rats/splits/
 # RAX's tasks and splits, written by rax/launch.sh (rax/rows.py)
 rax/tasks/
 rax/splits/
+# CaP-Agent0's trial rows and splits, written by cap_agent0/tasks.sh at launch
+cap_agent0/tasks/
+cap_agent0/splits/
