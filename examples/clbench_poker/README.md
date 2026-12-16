@@ -7,20 +7,25 @@ the benchmark's own baselines.
 
 ## Setup
 
-Install the framework first ([Installation](../../docs/get-started/installation.md)). The benchmark runs from a clbench checkout in its own virtualenv: our fork
-[clbench-mwm](https://github.com/haizhongzheng/clbench-mwm) of
-[continual-learning-bench](https://github.com/pgasawa/continual-learning-bench) (it adds the host-side query channel
-the runs use). Also needed: the Codex CLI on PATH, bubblewrap, and the key of the models' backend: for the default
-(GLM 5.3 Flash on Fireworks) `FIREWORKS_API_KEY` or the key file `~/code/metaworld/.fireworks`. Host and learner
-take any backend reference, `MW_MODEL=<backend>/<model id>` (or `MW_HOST_MODEL` / `MW_EVOLVER_MODEL`); the
-learner's backend must serve the Responses API, which Codex speaks (ReHarness needs no Codex: its learner is the
+Install the framework first ([Installation](../../docs/get-started/installation.md)). The benchmark runs from a checkout of
+[continual-learning-bench](https://github.com/pgasawa/continual-learning-bench) at `5f8c50e`, in its own virtualenv,
+with [`clbench-5f8c50e.patch`](../clbench_database/utils/benchmark/clbench-5f8c50e.patch) applied: the changes the
+runs use (the host-side query channel, environment actions as native tool calls, the `CLB_*` settings and the
+database venue's accuracy scoring), from the fork the reported runs used. The host is MetaWorld's, ported here
+(`utils/agent/host.py`): no MetaWorld checkout is needed. Also needed: the Codex CLI on PATH, bubblewrap, and the key
+of the models' backend: for the default (GLM 5.3 Flash on Fireworks) `FIREWORKS_API_KEY`, or a key file named by
+`MW_KEY_FILE`. Host and learner take any backend reference, `MW_MODEL=<backend>/<model id>` (or `MW_HOST_MODEL` /
+`MW_EVOLVER_MODEL`); the learner's backend must serve the Responses API, which Codex speaks (ReHarness needs no Codex: its learner is the
 run's `llm` tool, chat completions, and its embedding model is `MW_EMBED_MODEL`, default Qwen3-Embedding-8B on
 Fireworks). A local server:
 `MW_MODEL=vllm/Qwen/Qwen3-30B-A3B-Instruct-2507-FP8 VLLM_BASE_URL=http://127.0.0.1:8000/v1`
 ([Model backends](../../docs/guides/model-backends.md)).
 
 ```bash
-git clone git@github.com:haizhongzheng/clbench-mwm.git ~/code/clbench && (cd ~/code/clbench && uv sync)
+git clone https://github.com/pgasawa/continual-learning-bench ~/code/clbench
+git -C ~/code/clbench checkout 5f8c50e
+git -C ~/code/clbench apply "$PWD/examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch"
+(cd ~/code/clbench && uv sync --extra database_exploration --extra poker)   # both venues': uv sync keeps only the extras named
 python examples/clbench_poker/utils/benchmark/prepare.py --clbench ~/code/clbench      # the five ordered streams
 ```
 
