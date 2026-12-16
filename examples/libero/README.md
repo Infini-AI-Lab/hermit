@@ -1,10 +1,52 @@
 # LIBERO
 
-Six training runs used [LIBERO](https://arxiv.org/abs/2306.03310). We tested them and an untrained baseline
-on the same 600 saved LIBERO-Pro episodes. In 300 episodes, two objects switched places. In the other 300,
-the scene stayed the same and the goal changed.
+We tested how well robot programs developed on [LIBERO](https://arxiv.org/abs/2306.03310) handle changes
+in the scene or the goal. We compared six training runs and one untrained baseline on the same 600 saved
+LIBERO-Pro episodes. In 300 episodes, two objects switched places. In the other 300, the goal changed.
 
-[Shared settings](#shared-settings) · [Success rates](#success-rates) · [Costs and simulator use](#model-costs-and-simulator-use) · [Recipe](../../docs/recipes/libero.md)
+**LIBERO to LIBERO-Pro** · [Setup](#setup) · [Run](#run) · [Results](#results) · [Recipe](../../docs/recipes/libero.md)
+
+## Setup
+
+[Install Hermit](../../docs/get-started/installation.md) to run the comparison report. You can list the
+test instances without a GPU or model access. Recomputing scores requires the seven episode CSVs, which
+are stored outside the repository.
+
+For training, [RAX](rax/#setup) and [RATs](rats/#setup) each have their own setup.
+[ASPIRE](aspire/), [RHO](rho/) and [CaP-Agent0](cap_agent0/) share the
+[cap-harness setup](../cap_harness/README.md#setup). For these methods, bootstrap LIBERO in the ASPIRE checkout.
+
+```bash
+cd ASPIRE && git checkout fa00f0ef2bc1d91d594b9aa502c22133c9f538f7
+scripts/bootstrap_libero.sh
+scripts/bootstrap_graspnet.sh
+```
+
+Use SAM3 for segmentation and start Contact-GraspNet on port 8115 alongside the other services.
+Run one method at a time per checkout to avoid overwriting shared task files.
+
+### Initial states
+
+The ASPIRE, RHO and CaP-Agent0 examples use `--init-mode seeded`. Different seeds can produce the same
+layout. All seven runs in the comparison used saved initial states 0–9 for evaluation.
+
+## Run
+
+From the repository root, list the 600 test instances or recompute the scores from the episode files.
+
+```bash
+python examples/libero/comparison/report.py --list-instances
+python examples/libero/comparison/report.py --results /path/to/episode-files
+```
+
+Each key under `runs` in [protocol.yaml](comparison/protocol.yaml) names one CSV, such as `rho.csv`.
+The [recipe](../../docs/recipes/libero.md#recompute-the-scores) describes the columns.
+
+For a new run, follow the instructions for [RAX](rax/#run), [RHO](rho/#run),
+[ASPIRE](../../docs/recipes/libero.md#run-the-existing-aspire-smoke-example),
+[CaP-Agent0](cap_agent0/#run) or [RATs](rats/#run). The reported runs used the
+[comparison settings](comparison/protocol.yaml) and experiment-specific launchers.
+The default examples use different settings.
 
 ## Results
 
@@ -100,26 +142,5 @@ execution, accounting for 70 failures.
 | CaP-Agent0, capped | 580 | 525,359 |
 | RATs, capped | 530 | 1,415,156 |
 
-The [recipe](../../docs/recipes/libero.md) breaks down the counts by phase. The
-[protocol](comparison/protocol.yaml) lists the settings for each run. Use
-[report.py](comparison/report.py) to check the evaluation records and recompute the scores.
-
-## Setup
-
-[RAX](rax/) and [RATs](rats/) each have their own setup. For [ASPIRE](aspire/), [RHO](rho/) and
-[CaP-Agent0](cap_agent0/), follow the [cap-harness setup](../cap_harness/README.md#setup) with
-LIBERO’s environment in the ASPIRE checkout.
-
-```bash
-cd ASPIRE && git checkout fa00f0ef2bc1d91d594b9aa502c22133c9f538f7
-scripts/bootstrap_libero.sh
-scripts/bootstrap_graspnet.sh
-```
-
-Use SAM3 for segmentation and start Contact-GraspNet on port 8115 alongside the other services.
-Run one method at a time per checkout to avoid overwriting shared task files.
-
-### Initial states
-
-The ASPIRE, RHO and CaP-Agent0 examples use `--init-mode seeded`. Different seeds can produce the same
-layout. All seven runs in the comparison used saved initial states 0–9 for evaluation.
+See the [recipe](../../docs/recipes/libero.md) for results by suite, training steps by phase and partial
+interactive evaluations.
