@@ -43,6 +43,22 @@ runs:
       task: rewrite
       perception: claude-opus-5-5
       max_steps: {libero_object: 280, libero_spatial: 220, libero_goal: 300}
+  rax-no-perception-tool:
+    label: RAX without perception
+    training:
+      include_long: false
+      hours_limit: 72
+      adapter: none
+      first_episodes_per_task: 20
+      extra_episodes_per_round: 5
+      sessions_in_parallel: 3
+      environments_per_session: 2
+      perception: false
+    evaluation:
+      swap: replay
+      task: rewrite
+      perception: false
+      max_steps: {libero_object: 280, libero_spatial: 220, libero_goal: 300}
   rho:
     label: RHO
     training:
@@ -71,22 +87,6 @@ runs:
       evosearch_below: 0.9
       tasks_in_parallel: 1
     evaluation: {swap: replay, task: rewrite, max_steps: 1000}
-  rax-no-perception-tool:
-    label: RAX without perception
-    training:
-      include_long: false
-      hours_limit: 72
-      adapter: none
-      first_episodes_per_task: 20
-      extra_episodes_per_round: 5
-      sessions_in_parallel: 3
-      environments_per_session: 2
-      perception: false
-    evaluation:
-      swap: replay
-      task: rewrite
-      perception: false
-      max_steps: {libero_object: 280, libero_spatial: 220, libero_goal: 300}
   cap-agent0-60-dollar:
     label: CaP-Agent0
     training:

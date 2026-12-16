@@ -4,7 +4,7 @@ Train on [LIBERO](https://arxiv.org/abs/2306.03310) and test on LIBERO-Pro. In `
 places. In `_task`, the scene stays the same and the goal changes. For example, one task asks for the black
 bowl between the plate and the ramekin. Its variant asks for the bowl that is **not** between them.
 
-[Results](#results) · [Shared settings](#shared-settings) · [Costs and simulator use](#model-costs-and-simulator-use) · [Recipe](../../docs/recipes/libero.md)
+[Results](#results) · [Shared settings](#shared-settings) · [Success rates](#success-rates) · [Costs and simulator use](#model-costs-and-simulator-use) · [Recipe](../../docs/recipes/libero.md)
 
 The example covers 130 LIBERO tasks and 80 Pro variants. The comparison uses 60 of those variants.
 The ASPIRE example runs Python programs against the [Code-as-Policy API](https://github.com/NVlabs/ASPIRE).
@@ -91,27 +91,6 @@ is a folder of configs beside these: `utils/agent/task.py` as its prompt and the
 
 ## Results
 
-All seven runs used the same 600 LIBERO-Pro episodes. Each change covers 300 episodes.
-The baseline, opus 5.5 high+claudecode, started with the runtime rules and an empty skill library.
-It wrote a program for each test task without training.
-RAX with perception succeeded four more times than RHO when objects moved and 22 more times when the goal changed.
-
-| Run | Objects moved | Goal changed | Total | Success |
-|---|---:|---:|---:|---:|
-| opus 5.5 high+claudecode | 79 | 59 | 138/600 | 23.0% |
-| [RAX](https://github.com/Infini-AI-Lab/hermit/pull/134) with perception | 253 | 273 | 526/600 | **87.7%** |
-| [RHO](https://github.com/Infini-AI-Lab/hermit/pull/135) | 249 | 251 | 500/600 | 83.3% |
-| [ASPIRE](aspire/) | 240 | 243 | 483/600 | 80.5% |
-| RAX without perception | 208 | 210 | 418/600 | 69.7% |
-
-**Evaluation capped at USD 60 per run.** These two methods prepared one final program per task and reused it
-on all ten states. Neither could revise it after seeing it run. Their usual interactive evaluation costs more.
-
-| Run | Objects moved | Goal changed | Total | Success |
-|---|---:|---:|---:|---:|
-| [CaP-Agent0](https://github.com/Infini-AI-Lab/hermit/pull/136) | 126 | 135 | 261/600 | 43.5% |
-| [RATs](https://github.com/Infini-AI-Lab/hermit/pull/133) | 66 | 76 | 142/600 | 23.7% |
-
 ### Shared settings
 
 | Setting | Value |
@@ -123,6 +102,29 @@ on all ten states. Neither could revise it after seeing it run. Their usual inte
 | Scoring | Freeze training outputs before the test. Read the goal from each task’s BDDL file. Score the first attempt on each instance. |
 | Repetitions | One run per setting. Training tasks, tools, time limits and episode lengths varied. |
 
+### Success rates
+
+All seven runs used the same 600 LIBERO-Pro episodes. Each change covers 300 episodes.
+The baseline, opus 5.5 high+claudecode, started with the runtime rules and an empty skill library.
+It wrote a program for each test task without training.
+RAX with perception succeeded four more times than RHO when objects moved and 22 more times when the goal changed.
+
+| Run | Objects moved | Goal changed | Total | Success |
+|---|---:|---:|---:|---:|
+| opus 5.5 high+claudecode | 79 | 59 | 138/600 | 23.0% |
+| [RAX](https://github.com/Infini-AI-Lab/hermit/pull/134) with perception | 253 | 273 | 526/600 | **87.7%** |
+| RAX without perception | 208 | 210 | 418/600 | 69.7% |
+| [RHO](https://github.com/Infini-AI-Lab/hermit/pull/135) | 249 | 251 | 500/600 | 83.3% |
+| [ASPIRE](aspire/) | 240 | 243 | 483/600 | 80.5% |
+
+**Evaluation capped at USD 60 per run.** These two methods prepared one final program per task and reused it
+on all ten states. Neither could revise it after seeing it run. Their usual interactive evaluation costs more.
+
+| Run | Objects moved | Goal changed | Total | Success |
+|---|---:|---:|---:|---:|
+| [CaP-Agent0](https://github.com/Infini-AI-Lab/hermit/pull/136) | 126 | 135 | 261/600 | 43.5% |
+| [RATs](https://github.com/Infini-AI-Lab/hermit/pull/133) | 66 | 76 | 142/600 | 23.7% |
+
 ### Model costs and simulator use
 
 USD amounts are estimates at API list prices. They include writing programs for the test tasks and paid perception
@@ -132,9 +134,9 @@ calls. They exclude local services and hardware. Training hours exclude recorded
 |---|---:|---:|---:|---:|
 | opus 5.5 high+claudecode | 0.00 | 61.44 | 61.44 | 0 |
 | RAX with perception | 401.58 | 48.74 | 450.32 | 10.94 |
+| RAX without perception | 403.55 | 52.53 | 456.08 | 13.18 |
 | RHO | 73.47 | 0.00 | 73.47 | 144.07 |
 | ASPIRE | 240.75 | 38.15 | 278.90 | 91.87 |
-| RAX without perception | 403.55 | 52.53 | 456.08 | 13.18 |
 | CaP-Agent0, capped | 390.24 | 44.88 | 435.12 | 93.72 |
 | RATs, capped | 418.53 | 47.33 | 465.86 | 68.51 |
 | **Seven runs** | **1,928.12** | **293.07** | **2,221.19** | |
@@ -148,16 +150,24 @@ for episodes with incomplete records. The controllers and reset conventions diff
 | Run | Training episodes | Recorded training steps | Step coverage | Total training steps |
 |---|---:|---:|---:|---:|
 | opus 5.5 high+claudecode | 0 | 0 | — | 0 |
-| RAX with perception | 2,772 | 286,094 | 2,263 (81.6%) | 290,438–420,034 |
+| RAX with perception | 2,772 | 286,094 | 2,263 (81.6%) | 290,438–420,034\* |
+| RAX without perception | 3,235 | 336,991 | 2,679 (82.8%) | 343,374–485,531\*\* |
 | RHO | 11,716 | 4,958,110 | 11,716 (100%) | 4,958,110 |
 | ASPIRE | 4,895 | 2,375,431 | 4,895 (100%) | 2,375,431 |
-| RAX without perception | 3,235 | 336,991 | 2,679 (82.8%) | 343,374–485,531 |
 | CaP-Agent0, capped | 3,246 | 1,986,352 | 3,246 (100%) | 1,986,352 |
-| RATs, capped | 355 | 340,000 | 85 (23.9%) | 593,064–1,203,579 |
+| RATs, capped | 355 | 340,000 | 85 (23.9%) | 593,064–1,203,579\*\*\* |
 
-RAX lost some exploration logs. For RATs, frame counts identify 85 episodes that hit the 4,000-step
-limit. The remaining 270 episodes contribute an additional 253,064–863,579 steps. The RATs row covers
-recorded episodes in completed rounds only. CaP-Agent0 retained 3,200 of its 3,246 collection attempts.
+\* **RAX with perception.** The judge deleted exploration logs after scoring to save disk space.
+Of 532 exploration episodes, 509 still lack exact step counts.
+
+\*\* **RAX without perception.** The same cleanup left 556 of 579 exploration episodes without exact
+counts. Both ranges use the surviving records and each suite’s step limit.
+
+\*\*\* **RATs, capped.** Only recorded episodes in completed rounds count. Video frames place 85 episodes
+at the 4,000-step limit and narrow 117 others to within three steps. The 153 parallel practice episodes
+lack frame counts, so each contributes 12–4,000 steps.
+
+CaP-Agent0 retained 3,200 of its 3,246 collection attempts.
 
 #### Evaluation
 
@@ -169,9 +179,9 @@ execution, accounting for 70 failures.
 |---|---:|---:|
 | opus 5.5 high+claudecode | 310 | 165,147 |
 | RAX with perception | 590 | 83,422 |
+| RAX without perception | 600 | 90,337 |
 | RHO | 600 | 344,166 |
 | ASPIRE | 585 | 289,631 |
-| RAX without perception | 600 | 90,337 |
 | CaP-Agent0, capped | 580 | 525,359 |
 | RATs, capped | 530 | 1,415,156 |
 

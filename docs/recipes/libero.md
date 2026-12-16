@@ -66,9 +66,9 @@ states or on none of them.
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | opus 5.5 high+claudecode | 39 | 10 | 30 | 20 | 6 | 33 | 11 | 43 |
 | RAX with perception | 99 | 76 | 78 | 94 | 90 | 89 | 46 | 3 |
+| RAX without perception | 90 | 78 | 40 | 61 | 87 | 62 | 35 | 12 |
 | RHO | 90 | 75 | 84 | 89 | 87 | 75 | 43 | 7 |
 | ASPIRE | 90 | 86 | 64 | 90 | 79 | 74 | 42 | 7 |
-| RAX without perception | 90 | 78 | 40 | 61 | 87 | 62 | 35 | 12 |
 | CaP-Agent0, capped | 48 | 26 | 52 | 45 | 56 | 34 | 15 | 24 |
 | RATs, capped | 10 | 16 | 40 | 15 | 37 | 24 | 3 | 26 |
 
@@ -86,9 +86,9 @@ amounts of work. For example, RHO ran 848 generations but called the mutation ag
 |---|---|---|---:|---|
 | opus 5.5 high+claudecode | None | 60 writing sessions | — | 1,000 |
 | RAX with perception | 186 sessions, 2,521 perception calls | 30 writing sessions, 603 perception calls | 72 h | 220 Spatial, 280 Object, 300 Goal |
+| RAX without perception | 219 sessions | 30 writing sessions | 72 h | 220 Spatial, 280 Object, 300 Goal |
 | RHO | 22 mutation sessions | None | 144 h | 1,000 |
 | ASPIRE | 123 sessions across three roles | 30 writing sessions | 144 h | 1,000 |
-| RAX without perception | 219 sessions | 30 writing sessions | 72 h | 220 Spatial, 280 Object, 300 Goal |
 | CaP-Agent0, capped | 3,200 retained trials and one library synthesis | 240 candidates and 60 syntheses in the final run | 144 h | 8,000 |
 | RATs, capped | 44 play rounds, 2,149 metered sessions including interruptions | 215 requests for 60 tasks | 120 h | 8,000 and 1,980 s |
 
