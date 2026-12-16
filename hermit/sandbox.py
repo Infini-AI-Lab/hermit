@@ -7,8 +7,9 @@ installed, never what their .pth files add beside them: an editable install's ch
 names besides it, the hermit package itself (not the checkout it lives in) when `framework`, the started program's own
 installation and the granted paths. Read-write: the granted writable paths. Under names of their own: the binds (the
 evolver's layout). One thing is shown and then covered: what `hide` names (the run's sandbox.hide, a module or package
-in the environment that only the judge may read, and the task sandbox when environment.packages names it too) and,
-without `framework`, a hermit package installed in the environment, each replaced by an empty file or directory.
+in the environment that only the judge may read, and the agent's task sandbox too when environment.packages names
+it) and, without `framework`, a hermit package installed in the environment, each replaced by an empty file or
+directory.
 
 network: isolated gives the process its own network namespace with loopback only. The only ways out are the forwarded
 ports: the sandbox's own (`forward`: a model server or meter on the loopback), the ones the caller names (a tool
@@ -755,15 +756,21 @@ def _covered(paths) -> list[Path]:
     return list(dict.fromkeys(out))
 
 
-def set_hidden(paths) -> None:
-    """The run's sandbox.hide, for every sandbox this process and the processes it starts make (ENV_HIDE). A hidden
-    module's __pycache__ is made now, so that a cache the judge's import writes later lands in a covered directory."""
+def cache_dirs(paths) -> None:
+    """Each hidden module's __pycache__, made now, so that a cache the judge's import writes later lands in a directory
+    a sandbox started before it already covers."""
     for p in map(Path, paths):
         if p.suffix == ".py":
             try:
                 (p.parent / "__pycache__").mkdir(exist_ok=True)
             except OSError:
                 pass                                   # an installation not writable: no cache is written there
+
+
+def set_hidden(paths) -> None:
+    """The run's sandbox.hide, for every sandbox this process and the processes it starts make (ENV_HIDE), each hidden
+    module's __pycache__ made (cache_dirs)."""
+    cache_dirs(paths)
     if paths:
         os.environ[ENV_HIDE] = os.pathsep.join(str(p) for p in paths)
     else:

@@ -186,29 +186,56 @@ def test_the_judge_runs_where_its_mode_says(tmp_path, monkeypatch):
         agent.close()
 
 
-def test_a_hidden_package_the_task_imports_is_shown_to_the_task_alone(tmp_path, monkeypatch):
+def test_a_hidden_package_the_agent_imports_is_shown_to_the_agent_alone(tmp_path, monkeypatch):
     """#148: ServeLearnBench's agent imports the package that holds the scenario's hidden policy and verifier, which
-    every sandbox showed, the learner's too. Named in both sandbox.hide and environment.packages it is the task's own:
-    the task sandbox (its agent, a task's declared tools) shows it, and the learner's, the one the adapter's own code
-    runs in and a template's tools' cover it. A module the run hides by itself stays covered everywhere."""
+    every sandbox showed, the learner's too. Named in both sandbox.hide and environment.packages it is the agent's
+    own: its task sandbox shows it, and the learner's, the one the adapter's own code runs in and the tools' (a
+    task's, which the learner calls, and a template's) cover it. A module of it, or of another package, named by
+    itself stays covered everywhere."""
     from hermit.adapter.session import _adapter_sandbox
     from hermit.trainer.trainer import Trainer
     fake_bwrap(monkeypatch)
     monkeypatch.setenv(sandbox_module.ENV_HIDE, "")                     # restored after the run's set_hidden
-    config = Config.load(sandboxed_task(tmp_path, packages=["pytest"]), ["sandbox.hide=[pytest, _pytest.python]"])
-    package = set(sandbox_module.hidden_paths(["pytest"]))
-    module = sandbox_module.hidden_paths(["_pytest.python"])
+    config = Config.load(sandboxed_task(tmp_path, packages=["pytest"]),
+                         ["sandbox.hide=[pytest, pytest.__main__, _pytest.python]"])
+    everything = sandbox_module.hidden_paths(["pytest", "_pytest.python"])        # pytest.__main__ lies in pytest
+    modules = sandbox_module.hidden_paths(["pytest.__main__", "_pytest.python"])
     pipeline, close = agent_pipeline(config, "rollout", records=None)  # sets the run's hide list
     trainer = Trainer(config, log=lambda *_: None)
+    runner = ToolRunner(config, records=None, work_root=tmp_path / "calls")
     try:
-        assert isinstance(pipeline, SandboxedAgent) and pipeline.sandbox.hide == module
-        runner = ToolRunner(config, records=None, work_root=tmp_path / "calls")
-        assert runner.task_box.hide == module and set(runner.box.hide) == {*package, *module}
-        assert set(_adapter_sandbox().hide) == {*package, *module}          # a worker's Session: the run's list
+        assert isinstance(pipeline, SandboxedAgent) and pipeline.sandbox.hide == modules
+        assert runner.task_box.hide == everything and runner.box.hide == everything
+        assert _adapter_sandbox().hide == everything                     # a worker's Session: the run's list
         trainer._prepare()
-        assert set(trainer.sandbox.hide) == {*package, *module}             # the learner's
+        assert trainer.sandbox.hide == everything                        # the learner's
     finally:
+        runner.close()
         trainer._close_sandboxes()
+        close()
+
+
+def test_a_module_of_the_agents_own_package_has_its_cache_covered_from_the_start(tmp_path, monkeypatch):
+    """The run's list names the agent's package's directory alone, so a module of it named by itself had no
+    __pycache__ made in advance (an editable or uncompiled install has none): a cache the judge's import wrote while
+    calls ran was shown to them. Making the agent's sandbox makes it, so every call covers it."""
+    fake_bwrap(monkeypatch)
+    monkeypatch.setenv(sandbox_module.ENV_HIDE, "")
+    lib = tmp_path / "lib"
+    pkg = lib / "slbpkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "verifier.py").write_text("ANSWER = 42\n")
+    (lib / "slbpkg-0.1.dist-info").mkdir()
+    (lib / "slbpkg-0.1.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: slbpkg\nVersion: 0.1\n")
+    monkeypatch.syspath_prepend(str(lib))
+    (tmp_path / "t").mkdir()
+    config = Config.load(sandboxed_task(tmp_path / "t", packages=["slbpkg"]),
+                         ["sandbox.hide=[slbpkg, slbpkg.verifier]"])
+    pipeline, close = agent_pipeline(config, "rollout", records=None)
+    try:
+        assert pipeline.sandbox.hide == [pkg / "verifier.py"] and (pkg / "__pycache__").is_dir()
+    finally:
         close()
 
 

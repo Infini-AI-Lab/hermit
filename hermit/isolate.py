@@ -49,9 +49,9 @@ from hermit.agent.base.credentials import held
 from hermit.agent.base.cli import CLIS
 from hermit.agent.base.endpoint import cli_endpoint, endpoint_spec
 from hermit.redact import redact_name, redact_tree
-from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, framework_env,
-                            gpu_list, hidden_paths, model_access, network_mode, owner_readable, package_closure,
-                            program_paths, sandbox_fault, sanitized_copy, set_hidden)
+from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, cache_dirs,
+                            framework_env, gpu_list, hidden_paths, model_access, network_mode, owner_readable,
+                            package_closure, program_paths, sandbox_fault, sanitized_copy, set_hidden)
 from hermit.environment.bwrap import task_sandbox
 from hermit.environment.spec import EnvironmentSpec
 from hermit.task import RunOutput, load_callable, output_record
@@ -269,15 +269,17 @@ def run_secrets(config) -> list[Path]:
 
 
 def task_hidden(config) -> list[Path]:
-    """What sandbox.hide covers in the task sandbox (its agent and a task's declared tools): all of it but a package
-    environment.packages names too (`servelearnbench` in both), which the task's own code imports: a benchmark whose
-    environment and scoring are one package. Every other sandbox but the judge's covers it: the learner's, and the
-    adapter's, where code the learner wrote runs (they take the run's whole list, set_hidden)."""
+    """What sandbox.hide covers in the agent's task sandbox: all of it but a package environment.packages names too
+    (`servelearnbench` in both), which the agent's own code imports: a benchmark whose environment and scoring are one
+    package. A module of it named by itself stays covered. Every other sandbox but the judge's covers the package:
+    the learner's, the adapter's, where code the learner wrote runs, and a task's declared tools, which the learner
+    calls (they take the run's whole list, set_hidden). Such a module's __pycache__ is made here: the run's list
+    names the package's directory alone."""
     d = config.data
-    names = d["sandbox"].get("hide") or []
     own = {re.sub(r"[-.]+", "_", str(p)).lower() for p in d["environment"].get("packages") or []}
-    shown = set(hidden_paths([n for n in names if n.lower() in own]))
-    return [p for p in hidden_paths(names) if p not in shown]
+    hidden = hidden_paths([n for n in d["sandbox"].get("hide") or [] if n.lower() not in own])
+    cache_dirs(hidden)
+    return hidden
 
 
 def config_paths(config, where: str, values) -> list[Path]:
@@ -1082,7 +1084,7 @@ class ToolRunner:
                                 env_allow=["PYTHONPATH", *(envc.get("env") or [])], enforce=enforce,
                                 packages=list(envc.get("packages") or []), record_dir=records, probe_absent=probe,
                                 limits=dict(envc.get("resources") or {}), gpu=gpu_list(envc.get("gpu")),
-                                hide=task_hidden(config), role="task-tool")
+                                role="task-tool")
         self.timeout = float(d["trainer"].get("call_timeout_min") or 60) * 60
         self._recheck = Recheck([*readable, *writable])          # a task tool's grants, searched again
 
