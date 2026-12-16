@@ -23,7 +23,8 @@ dependency groups (pip 25.1+). Also needed: the gated Hugging Face dataset `data
 and `treasury_bulletins_parsed/` with `transformed/` and `jsons/`), and the key of the models' backend: for the default
 (GLM 5.3 Flash acting, GLM 5.3 learning, on Fireworks) `FIREWORKS_API_KEY`. `model=<backend>/<model id>` on the
 command line moves the agent, `llm=...` the learner ([Model backends](../../docs/guides/model-backends.md)). The Codex
-harness also needs Docker, set up once as in the [recipe](../../docs/recipes/officeqa.md#run-in-the-codex-harness).
+harness also needs Docker. Build `officeqa-codex:0.177.3` as in the
+[recipe](../../docs/recipes/officeqa.md#run-in-the-codex-harness). The results below record the original CLI versions.
 
 ```bash
 python -m pip install -e . --group skillopt --group gepa

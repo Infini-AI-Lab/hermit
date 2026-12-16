@@ -141,10 +141,10 @@ time, the smoke runs four.
 | `skillopt/smoke_codex.yaml` | Codex | 4 / 2 / 4 | 2 | 2 | none | 90 | `codex-smoke-skillopt` |
 | `skillopt/run.yaml` | direct | 50 / 24 / 172 | 40 | 4 | USD 40, 30 h | 180 | `paper-skillopt` |
 | `skillopt/run_codex.yaml` | Codex | 50 / 24 / 172 | 40 | 4 | none | 360 | `codex-skillopt` |
-| `gepa/run_codex_flash.yaml` | Codex 0.162 | 50 / 24 / 172 | 3 | 4 | none | 180 | `flash-codex-gepa` |
-| `skillopt/run_codex_flash.yaml` | Codex 0.162 | 50 / 24 / 172 | 40 | 4 | none | 360 | `flash-codex-skillopt` |
-| `gepa/run_codex_luna.yaml` | Codex 0.164, ChatGPT login | 50 / 24 / 172 | 3 | 4 | none | 180 | `luna-gepa` |
-| `skillopt/run_codex_luna.yaml` | Codex 0.164, ChatGPT login | 50 / 24 / 172 | 40 | 4 | none | 360 | `luna-skillopt` |
+| `gepa/run_codex_flash.yaml` | Codex | 50 / 24 / 172 | 3 | 4 | none | 180 | `flash-codex-gepa` |
+| `skillopt/run_codex_flash.yaml` | Codex | 50 / 24 / 172 | 40 | 4 | none | 360 | `flash-codex-skillopt` |
+| `gepa/run_codex_luna.yaml` | Codex, ChatGPT login | 50 / 24 / 172 | 3 | 4 | none | 180 | `luna-gepa` |
+| `skillopt/run_codex_luna.yaml` | Codex, ChatGPT login | 50 / 24 / 172 | 40 | 4 | none | 360 | `luna-skillopt` |
 
 `call_timeout_min` is the time, in minutes, the Trainer allows each Evolver call (setup, a step, finalize); Codex
 sessions are slower, so `run_codex.yaml` allows more. `gepa/run.yaml` uses GEPA's default reflection minibatch of 3
@@ -152,13 +152,14 @@ sessions are slower, so `run_codex.yaml` allows more. `gepa/run.yaml` uses GEPA'
 (68 steps), since the paper does not publish its GEPA settings. `skillopt/run.yaml` uses the paper's SkillOpt
 hyperparameters: 4 epochs of batches of 40 (2 steps each), minibatch 8, merge 8, learning rate 4 decaying to 2,
 validation gate, gated slow update, and meta skill, with `prompt_env: officeqa` and `trajectory_view: paper`.
-The two `run_codex_flash.yaml` configs are `run_codex.yaml` with GLM 5.3 Flash as the learner too, one evaluation
-pass, and the Codex 0.162.0 image (`officeqa-codex:0.162.0`): the settings of
-[the Flash row](#the-flash-row), shared with the Harness² stream. The two `run_codex_luna.yaml` configs are
-`run_codex_flash.yaml` with the models changed (`gpt-5.6-luna` acting on a ChatGPT login, `login: chatgpt`, and
-learning as one Codex session per chat call, `llm: {cli: codex, ...}` with `llm.timeout` 3,600 s) and the Codex
-0.164.0 image: [the Flash row with GPT-5.6-Luna](#the-flash-row-with-gpt-56-luna); Continual Harness's and
-ReHarness's `stream_codex_luna.yaml` likewise.
+
+All current Codex container configs use `officeqa-codex:0.177.3`. The [results](#results) below retain the CLI
+versions used for each measurement. Use a fresh run name and tree directory when changing versions.
+
+The two `run_codex_flash.yaml` configs use GLM 5.3 Flash as the learner too and make one evaluation pass,
+as in [the Flash row](#the-flash-row). The two `run_codex_luna.yaml` configs use `gpt-5.6-luna` on a ChatGPT login
+(`login: chatgpt`) for acting and one Codex session per chat call for learning (`llm: {cli: codex, ...}` with
+`llm.timeout` 3,600 s). Continual Harness and ReHarness use the same setup in `stream_codex_luna.yaml`.
 [Harness²](../methods/harness2.md) has no training run: it processes the test questions as one stream, with Codex as
 the acting agent; see [`harness2_stream/`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/officeqa/harness2_stream) for its protocol and result.
 `skillopt/smoke.yaml` runs 4 training questions in 2 epochs of 2 steps. Run it first, then the full configs:
@@ -222,28 +223,36 @@ Each Codex session runs in a Docker container of its own (`environment.image`, `
   snapshot off (it would bring back the whole environment).
 - Resources: each container is limited to 6 GB of memory, 2,048 processes and a 4 GB `/tmp`.
 
-Build the image (Ubuntu 24.04 with python3 and Codex 0.134.0 for Linux arm64; on an x64 host pack
-`@openai/codex@0.134.0-linux-x64`, unpack its `openai-codex-0.134.0-linux-x64.tgz`, and build with
-`--build-arg TRIPLE=x86_64-unknown-linux-musl`), create the network and start the proxy once:
+Build the image locally on the Docker host. The two tags below cover Hermit's default container and all the
+OfficeQA container configs. Use a clean `docker/codex/codex/` directory. Choose the Linux npm package for the
+Docker engine's architecture. For arm64, replace `linux-x64` with `linux-arm64` in both filenames and omit the
+`TRIPLE` argument. The [standalone build](#a-model-on-a-chatgpt-login) can supply the same tags.
 
 ```bash
 cd docker/codex
-npm pack @openai/codex@0.134.0-linux-arm64 && mkdir -p codex
-tar -xzf openai-codex-0.134.0-linux-arm64.tgz --strip-components 1 -C codex
-docker build -t officeqa-codex:0.134.0 .
-docker network create --internal oq-sandbox
-docker run -d --name oq-egress --restart unless-stopped --read-only --network bridge officeqa-codex:0.134.0 \
-  python3 -u /opt/egress_proxy.py 3128 api.fireworks.ai:443
-docker network connect oq-sandbox oq-egress
-cd -    # back to the repository root
+npm pack @openai/codex@0.177.3-linux-x64
+mkdir codex
+tar -xzf openai-codex-0.177.3-linux-x64.tgz --strip-components 1 -C codex
+docker build --build-arg TRIPLE=x86_64-unknown-linux-musl -t hermit-codex:0.177.3 -t officeqa-codex:0.177.3 .
+docker run --rm --network none officeqa-codex:0.177.3 codex --version
+cd -
 ```
 
-Each config names its image in `environment.image` and its network and proxy in `environment.container`
-(`run_codex.yaml` and `smoke_codex.yaml` `officeqa-codex:0.134.0`, the Flash row's configs `officeqa-codex:0.162.0`;
-build that one the same way); override them on the command line (`environment.image=...`,
-`environment.container.proxy=...`). The proxy above lets through only Fireworks: for
-another backend, start one with that backend's `host:port` (a plain-HTTP or local endpoint cannot be reached from the
-network); for a ChatGPT login, with `chatgpt.com:443 auth.openai.com:443`, and the model named by the login
+Create the internal network once. For Fireworks, start the proxy below. A ChatGPT login uses the
+[login proxy](#a-model-on-a-chatgpt-login).
+
+```bash
+docker network create --internal oq-sandbox
+docker run -d --name oq-egress --restart unless-stopped --read-only --network bridge officeqa-codex:0.177.3 \
+  python3 -u /opt/egress_proxy.py 3128 api.fireworks.ai:443
+docker network connect oq-sandbox oq-egress
+```
+
+Each config names its image in `environment.image` and its network and proxy in `environment.container`.
+Override them on the command line (`environment.image=...`, `environment.container.proxy=...`).
+The proxy above lets through only Fireworks. For another backend, start one with that backend's `host:port`.
+The internal network cannot reach plain-HTTP or local endpoints. For a ChatGPT login, allow
+`chatgpt.com:443 auth.openai.com:443` and select a model available on the login
 (`agent.model.ref=null agent.model.name=gpt-6-luna agent.model.login=chatgpt`).
 `docker logs oq-egress` lists every connection the sessions' Codex made or was refused. The agent checks the image
 and the network before its first session, the task's `prepare` the corpus, and they stop if one is missing.
@@ -285,11 +294,10 @@ hermit train --config examples/officeqa/gepa/run_codex_harbor.yaml
 hermit eval  --config examples/officeqa/gepa/run_codex_harbor.yaml --adapter final
 ```
 
-What differs from the Codex route above: the container is Harbor's (`ubuntu:24.04` with python3 and ripgrep;
-`build_tasks.py --base-image` takes one with Codex installed, which saves Harbor's install per trial only when its
-`codex --version` is exactly the config's `agent.codex.version`, `0.134.0`: with another, Harbor still installs that
-one for each task), its network is the task's (no egress proxy: the model's endpoint and key reach Codex by name), the
-question and its parsed pages are the instruction rather than a `task.md`, and the judge
+Harbor starts from `ubuntu:24.04` with python3 and ripgrep. To avoid installing Codex in each trial, pass
+`--base-image officeqa-codex:0.177.3` to `build_tasks.py` after building that image. The installed CLI must match
+`agent.codex.version` exactly. The task's network gives Codex the model's endpoint and key by name.
+The instruction contains the question and its parsed pages. The judge
 (`utils/harbor/judge.py`, SkillOpt's exact match) reads the `<answer>` from the session's final message, in the
 Codex stream Hermit hands the verifier (`/logs/agent/agent-codex.jsonl`; `codex.txt` for Harbor's own Codex agent), or
 `/app/answer.txt`, inside the container. The build copies the judge into each task's `tests/`: a task set built
@@ -307,8 +315,8 @@ to chatgpt.com, ab.chatgpt.com and api.github.com.
 
 ### A model on a ChatGPT login
 
-For a model the ChatGPT login serves ([the Flash row with GPT-5.6-Luna](#the-flash-row-with-gpt-56-luna)) the image
-carries the machine's own standalone Codex and the egress proxy lets through chatgpt.com and auth.openai.com. `codex
+For a model the ChatGPT login serves ([the Flash row with GPT-5.6-Luna](#the-flash-row-with-gpt-56-luna)) the
+egress proxy lets through chatgpt.com and auth.openai.com. `codex
 login` on the machine once: the Codex agent (`login: chatgpt`) gives each session a copy of the login from one shared
 copy (`~/.cache/hermit/codex-login/`), to which each session's refreshed token is written back, so a rotated token
 reaches the next session. The learners' calls (`llm: {cli: codex, ...}`) are each one Codex session on the same
@@ -320,14 +328,18 @@ proxy of its own; `isolation: container` gives it this image and proxy instead);
 run at once on the machine; the plan's latest report is `plan.json` there. A session the plan refuses is run again
 when its window resets, never scored; one that met "model is at capacity" is run again later.
 
+For the standalone build, copy the full Linux release matching Docker's architecture into a new
+`codex-standalone/` directory. The example uses x64. Skip the build if the tags are already available.
+Start the login proxy on the `oq-sandbox` network created above.
+
 ```bash
 cd docker/codex
-cp -a ~/.codex/packages/standalone/releases/0.164.0-x86_64-unknown-linux-musl codex-standalone
-docker build -f Dockerfile.standalone -t officeqa-codex:0.164.0 .
-docker run -d --name oq-egress-login --restart unless-stopped --read-only --network bridge officeqa-codex:0.164.0 \
+cp -a ~/.codex/packages/standalone/releases/0.177.3-x86_64-unknown-linux-musl codex-standalone
+docker build -f Dockerfile.standalone -t hermit-codex:0.177.3 -t officeqa-codex:0.177.3 .
+cd -
+docker run -d --name oq-egress-login --restart unless-stopped --read-only --network bridge officeqa-codex:0.177.3 \
   python3 -u /opt/egress_proxy.py 3128 chatgpt.com:443 auth.openai.com:443
 docker network connect oq-sandbox oq-egress-login
-cd -
 ```
 
 ### Claude Code in the same containers

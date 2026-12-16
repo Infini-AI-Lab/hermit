@@ -2,8 +2,8 @@
 # ../skillopt/run_codex_flash.yaml): the bank is written from the 50 training questions as one stream (one question
 # per step, in the split's order, the judge's feedback in each trajectory as GEPA's and SkillOpt's learners see it),
 # then frozen and evaluated once on the 172 test questions. ReHarness selects nothing: there is no validation split
-# and `final` is the bank after the stream. Each question is answered by Codex 0.162.0 in a container of its own
-# (the framework's Codex agent, image officeqa-codex:0.162.0, 3,600 s wall clock; GEPA's and SkillOpt's
+# and `final` is the bank after the stream. Each question is answered by Codex 0.177.3 in a container of its own
+# (the framework's Codex agent, image officeqa-codex:0.177.3, 3,600 s wall clock; GEPA's and SkillOpt's
 # published Flash runs used SkillOpt's own Codex harness with its 180 s sessions) with SkillOpt's initial skill and the
 # five reflections retrieved for the question as its AGENTS.md. GLM 5.3 Flash acts, reflects and revises at medium
 # effort. Run four times (trainer.run_name=flash-codex-reharness, -r2, -r3, -r4, each with its own tree_dir) and
@@ -47,7 +47,7 @@ llm:
   model: fireworks/accounts/fireworks/models/glm-5p3-flash
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.162.0"
+  image: "officeqa-codex:0.177.3"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true

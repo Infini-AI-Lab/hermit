@@ -51,7 +51,7 @@ evolver:
     verdict_markers: ["' but expected '"]                # the judge's feedback wording
     probe_absent: []                                     # launch.sh: the answer files no session may see
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.164.0"
+  image: "officeqa-codex:0.177.3"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress-login:3128"}
 sandbox:
   evolver:

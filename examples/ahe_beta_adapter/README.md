@@ -125,7 +125,7 @@ uv venv --python 3.13 ~/.cache/hermit/harbor-venv && uv pip install --python ~/.
 export AHE_ROOT=~/src/AHE-Beta                  # where AHE-Beta's checkout goes (any folder outside the cohort)
 git clone https://github.com/Curry09/AHE-Beta "$AHE_ROOT" && git -C "$AHE_ROOT" checkout 43b165fff7b01e01f4fe4697b7597ccd61700727
 codex -c 'cli_auth_credentials_store="file"' login   # the ChatGPT login the configs use, in the file Hermit copies
-export HERMIT_CODEX_RELEASE=~/.codex/packages/standalone/releases/0.170.0-x86_64-unknown-linux-musl
+export HERMIT_CODEX_RELEASE=~/.codex/packages/standalone/releases/0.177.3-x86_64-unknown-linux-musl
 ```
 
 The Codex CLI in each task's container is this machine's static release, mounted read-only at `/opt/hermit-codex`

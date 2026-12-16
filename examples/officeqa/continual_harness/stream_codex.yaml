@@ -3,7 +3,7 @@
 # per step. Each step the current harness answers the question (that answer is the question's result, scored before
 # the step's refinement), then the Refiner refines the four components from that trajectory alone: `feedback: false`,
 # so no judge verdict and no reference answer reaches the Refiner, as in Harness² and in the paper. The harness is
-# carried from question to question; nothing is evaluated afterwards. Acting agent, Codex image (officeqa-codex:0.162.0),
+# carried from question to question; nothing is evaluated afterwards. Acting agent, Codex image (officeqa-codex:0.177.3),
 # models (GLM 5.3 Flash acts and refines, medium effort), session wall
 # clock and starting text (SkillOpt's initial skill as AGENTS.md) are those of ../harness2_stream/run_codex.yaml.
 # The stream's accuracy is the mean of the steps' rollout scores (steps.jsonl); no `hermit eval` follows.
@@ -43,7 +43,7 @@ llm:                                   # the Refiner: GLM 5.3 Flash at medium ef
   model: fireworks/accounts/fireworks/models/glm-5p3-flash
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.162.0"
+  image: "officeqa-codex:0.177.3"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true

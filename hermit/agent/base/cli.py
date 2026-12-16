@@ -377,7 +377,7 @@ def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url
     if settings.get("login") == "chatgpt":
         lines += ['forced_login_method = "chatgpt"', *codex_login.config_lines()]
     if roles:
-        lines.append("features.multi_agent = true")
+        lines.append("agents.enabled = true")
     lines += ["", "[shell_environment_policy]", f'inherit = "{settings.get("shell_env") or "core"}"',
               'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]']
     if tools_url:
@@ -1362,7 +1362,7 @@ class Codex(CliAgent):
                 *(["-m", s["model"]] if s.get("model") else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
                 *(["--dangerously-bypass-hook-trust"] if hooks else []),
-                *(["--enable", "multi_agent"] if roles else []), *(s.get("args") or []),
+                *(["-c", "agents.enabled=true"] if roles else []), *(s.get("args") or []),
                 *(["resume", str(session)] if session else []), *(["-"] if s.get("stdin") else [prompt])]
 
     def outcome(self, raw, stream, last_file):

@@ -1023,6 +1023,20 @@ def test_claude_role_reports_refusal_and_failure(tmp_path, monkeypatch, event, e
     assert response is None and error.startswith(expected)
 
 
+def test_read_only_codex_roles_disable_model_selected_subagents():
+    """On 0.177.3, --disable multi_agent still advertises spawn_agent to gpt-6-sol."""
+    from hermit.config import Config
+
+    examples = Path(__file__).resolve().parents[3] / "examples"
+    for benchmark in ("agentdyn", "agentdojo"):
+        for method in ("evosafe", "she"):
+            for path in (examples / benchmark / method).glob("run_nemotron_codex*.yaml"):
+                params = Config.load(path)["evolver"]["params"]
+                assert params["codex_sandbox"] == "read-only", path
+                args = params["args"]
+                assert ("-c", "agents.enabled=false") in zip(args, args[1:]), path
+
+
 def test_codex_proposal_command_schema_and_usage(tmp_path, monkeypatch):
     from hermit.agent.evolver.methods.evosafe import codex
     scratch, output = tmp_path / "scratch", tmp_path / "output"

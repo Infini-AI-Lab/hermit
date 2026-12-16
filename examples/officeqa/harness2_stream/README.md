@@ -34,7 +34,7 @@ benchmarks state their deliverables.
 ## Run
 
 Prepare `../utils/` first (`../README.md`), build the Codex agent's container once (`docker/codex/`:
-Codex 0.162.0 for Linux, the image `officeqa-codex:0.162.0`, the internal network `oq-sandbox` and the proxy
+Codex 0.177.3 for Linux, the image `officeqa-codex:0.177.3`, the internal network `oq-sandbox` and the proxy
 `oq-egress`, as the [OfficeQA recipe](../../../docs/recipes/officeqa.md#run-in-the-codex-harness) describes for its
 own Codex harness), then, from the repository root (dependency groups need pip 25.1+):
 
@@ -48,6 +48,10 @@ MAX_TASKS=2 TAG=h2-codex-smoke FIREWORKS_API_KEY=... WM_PORT=3592 examples/offic
 for the editor sessions, and trains with the editor model bound to the meter. Each rollout's log holds the
 `codex exec --json` event stream (`agent-codex.jsonl`), `task.md`, `prompt.txt`, `last_message.txt` and what the
 adapter deployed (`harness.json`).
+
+For `run_codex_luna.yaml`, set `CODEX_BIN` to the standalone 0.177.3 release's `bin/codex` for the editors.
+The launcher copies the entire release under `runs/.codex-pin/<version>/`. Keep the original pin for a
+continuation and use a new run tag when changing versions.
 
 ### On a Claude subscription
 

@@ -595,13 +595,14 @@ def test_codex_agent_deploys_a_codex_tree_and_writes_the_home(tmp_path):
     assert (copy / "scripts" / "check.py").is_file() and (copy / "sub_agents" / "reader" / "AGENT.md").is_file()
     assert deployed["skills"] == ["tables"] and set(deployed["roles"]) == {"reader"} and deployed["hooks"]
     assert deployed["placed"] == {"skills": "native", "agents": "native", "hooks": "native"}
-    assert "--enable" in acting._session_args("codex", deployed, work)               # the roles are spawned
+    assert "agents.enabled=true" in acting._session_args("codex", deployed, work)
     role = tomllib.loads((work / ".codex" / "agents" / "reader.toml").read_text())
     assert role["developer_instructions"].strip() == "Summarise what you read."
     roles = [{"name": "reader", "description": "reads long files", "instructions": "Summarise what you read."}]
     cli.write_home(home, {"project_doc_max_bytes": 65536}, roles)
     config = tomllib.loads((home / "config.toml").read_text())
-    assert config["features"] == {"shell_snapshot": False, "multi_agent": True} and config["approval_policy"] == "never"
+    assert config["features"] == {"shell_snapshot": False} and config["approval_policy"] == "never"
+    assert config["agents"]["enabled"] is True
     assert config["project_doc_max_bytes"] == 65536 and "forced_login_method" not in config
     assert config["web_search"] == "disabled"
     assert config["shell_environment_policy"]["inherit"] == "core"
@@ -612,7 +613,7 @@ def test_codex_agent_deploys_a_codex_tree_and_writes_the_home(tmp_path):
     (tmp_path / "home2").mkdir()
     cli.write_home(tmp_path / "home2", {"login": "chatgpt"}, [])
     config = tomllib.loads((tmp_path / "home2" / "config.toml").read_text())
-    assert "multi_agent" not in config["features"] and config["forced_login_method"] == "chatgpt"
+    assert "agents" not in config and config["forced_login_method"] == "chatgpt"
     assert config["web_search"] == "disabled"                 # the hosted search would reach past the proxy
 
 

@@ -20,7 +20,7 @@ agent:
   model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}   # the key goes to Codex by name
   codex:
     web_search: false                    # as the Codex route: the answer is in the corpus, not on the web
-    version: "0.134.0"                   # the Codex in run_codex.yaml's image (docker/codex/Dockerfile), installed by
+    version: "0.177.3"                   # the Codex in run_codex.yaml's image (docker/codex/Dockerfile), installed by
                                          # Harbor in each task's environment
 environment:
   harbor:

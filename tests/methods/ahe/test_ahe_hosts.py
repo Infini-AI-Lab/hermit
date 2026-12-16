@@ -832,6 +832,8 @@ def _codex_turn(item):
 def _run_codex(tmp_path, work, turns):
     """`codex exec` as the framework's Codex agent runs it, on gpt-5.6-luna (code mode), its model `turns` in order
     (a str: a message; {"cmd": ...}: an exec script running it): (the run, the requests the model got)."""
+    from hermit.agent.acting.workspace import _session_args
+
     home = tmp_path / "home"
     (home / "codex").mkdir(parents=True)
     served = []
@@ -854,6 +856,9 @@ def _run_codex(tmp_path, work, turns):
         run = subprocess.run(
             ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(work), "-s", "workspace-write",
              "-o", str(tmp_path / "last.txt"), "-m", "gpt-5.6-luna", "--dangerously-bypass-hook-trust",
+             # 0.177.3 ignores untrusted project hooks even with the hook review bypass. Trust this deployment
+             # for the invocation, exactly as the acting agent does.
+             *_session_args("codex", json.loads((work / ".hermit-deploy.json").read_text()), work),
              "-c", "model_provider=mock",
              "-c", f'model_providers.mock={{name="mock", base_url="{url}/v1", wire_api="responses", env_key="MOCK_API_KEY"}}',
              "Answer the question."],

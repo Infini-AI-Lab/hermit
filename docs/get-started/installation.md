@@ -87,6 +87,25 @@ PyPI's torch for Linux is the CUDA build; for the CPU one, install torch first f
 is shown to the sandboxes too (`sandbox.hide` covers a benchmark's scoring module; an editable install's checkout is
 never shown).
 
+## Install Codex CLI
+
+Hermit's Codex images and pinned Harbor examples use [Codex CLI 0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3).
+Local sessions use `codex` on `PATH` or the executable a launcher specifies. The Harbor setting
+`agent.codex.version` controls provisioning inside the task environment. To select the same CLI for a local
+shell with npm, install it into a separate directory and check the version before starting a run.
+
+```bash
+npm install -g --prefix "$HOME/.local/hermit-codex/0.177.3" @openai/codex@0.177.3
+export PATH="$HOME/.local/hermit-codex/0.177.3/bin:$PATH"
+codex --version  # codex-cli 0.177.3
+```
+
+Launchers that copy or mount a standalone release need its whole directory, including `bin/`, `codex-path/`
+and `codex-resources/`. For a standalone install, put the release's `bin/` first on `PATH`.
+For container sessions, [build the image](../recipes/officeqa.md#run-in-the-codex-harness)
+on each Docker host or distribute it through your own registry. Hermit defaults to `hermit-codex:0.177.3`
+(`HERMIT_CODEX_IMAGE` overrides the default). OfficeQA names its image explicitly in `environment.image`.
+
 ## Install Freehand
 
 The `freehand` acting agent runs the bundled Freehand runtime in each Harbor task's environment.

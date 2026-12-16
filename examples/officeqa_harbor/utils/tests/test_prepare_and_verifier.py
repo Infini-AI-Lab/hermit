@@ -25,6 +25,8 @@ def test_a_baseline_config_runs_its_cli_in_harbors_environments_with_the_tasks_v
     agent = config["agent"]                       # loaded: the CLI's agent, its model and its settings as params
     assert agent["name"] == agent_name and agent["params"]["model"] == model
     assert agent["params"]["web_search"] is False  # a hosted search runs past the network allowlist
+    if profile == "codex":
+        assert agent["params"]["version"] == load_prepare().CODEX
     assert config["environment"]["harbor"]["benchmark"] == "../utils/benchmark.yaml"
     assert (config["judge"]["path"], config["judge"]["name"]) == ("hermit.task.verify", "environment")
 
@@ -118,6 +120,8 @@ def prepare_main(tmp_path, monkeypatch):
                         (task / "tests" / "reward.py").write_bytes(reward)
                 return subprocess.CompletedProcess(cmd, 0)
             if cmd[0] == "docker":
+                assert cmd[cmd.index("-t") + 1] == prepare.LOCAL_IMAGE
+                assert f"CODEX_VERSION={prepare.CODEX}" in cmd
                 if build_fails:
                     raise subprocess.CalledProcessError(1, cmd)
                 return subprocess.CompletedProcess(cmd, 0)

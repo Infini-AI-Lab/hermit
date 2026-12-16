@@ -46,8 +46,10 @@ the metadata and `environment/resources/manifest.json`, which the paper's full-c
   that fails writes no reward: the run records it as `agent_error` (`verifier_failed`) and scores it 0, as Harbor
   grades it. A record's `judge.extra.rewards` also holds the verdicts at 0.1%, 1% and 5%, which say how close a wrong
   answer came; a method that reads them reads that much more than the verdict.
-- **The image.** The corpus image with Codex installed (`utils/Dockerfile`), `officeqa-corpus-codex:0.164.0`, so that
-  an environment installs nothing. Harbor installs Claude Code in each container.
+- **The image.** The corpus image with Codex installed (`utils/Dockerfile`), `officeqa-corpus-codex:0.177.3`, so that
+  an environment installs nothing for Codex. Preparation builds this tag locally from the pinned corpus digest and
+  the npm release. A separate Docker host needs a copy of the image under the same tag. Harbor installs Claude Code
+  in each container.
 - **The network.** The tasks declare `allow_internet = true`. Here the agent reaches only the hosts of an allowlist
   (Harbor's `network_mode = "allowlist"`, enforced by a sidecar per environment on the TLS name): the ChatGPT login's,
   `chatgpt.com` and `auth.openai.com`, which every task names, and the hosts of the run's own model, which Hermit adds

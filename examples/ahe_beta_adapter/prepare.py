@@ -45,6 +45,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [p for p in (str(HERE), str(HERE / "utils")) if p not in sys.path]
 from binding import ignored  # noqa: E402
+CODEX_VERSION = "0.177.3"
 CODEX_MOUNT = "/opt/hermit-codex"
 ACTING_S = 300                       # the least a session's budget leaves Codex: after Harbor's delivery margin
 DELIVERY_MARGIN_S = 60               # (hermit.environment.harbor: min(60 s, a tenth)) and the user's review (review_s)
@@ -112,7 +113,7 @@ def companion(row: dict) -> bool:
 
 def prepare(*, cohort, ahe_root, run_id, actor_model="gpt-5.6-luna", actor_effort="medium",
             user_model="gpt-5.6-luna", user_effort="low", learner_model="gpt-5.6-luna", learner_effort="medium",
-            codex_version="0.170.0", review_seconds=600.0, budget_hours=168.0, delivery_repo=None, ahe_python=None,
+            codex_version=CODEX_VERSION, review_seconds=600.0, budget_hours=168.0, delivery_repo=None, ahe_python=None,
             openagents_repository=None, openagents_commit=None, openagents_checkout=None, tracker=None, worker=None,
             delivery_hosts=()) -> dict:
     cohort, ahe_root = Path(cohort).resolve(), Path(ahe_root).resolve()
@@ -340,7 +341,7 @@ def main() -> None:
     for role, effort in (("actor", "medium"), ("user", "low"), ("learner", "medium")):
         parser.add_argument(f"--{role}-model", default="gpt-5.6-luna")
         parser.add_argument(f"--{role}-effort", default=effort)
-    parser.add_argument("--codex-version", default="0.170.0", help="the version of $HERMIT_CODEX_RELEASE's Codex")
+    parser.add_argument("--codex-version", default=CODEX_VERSION, help="the version of $HERMIT_CODEX_RELEASE's Codex")
     parser.add_argument("--review-seconds", type=float, default=600.0,
                         help="of each session's budget, what Codex leaves the user for its last turn and review")
     parser.add_argument("--budget-hours", type=float, default=168.0)

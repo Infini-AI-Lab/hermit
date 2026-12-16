@@ -295,8 +295,9 @@ def agent_jail(work: Path, home: Path, ro: list[Path], bridges: list[tuple[Path,
 CODEX_FLAGS = [  # the model's own commands may not write /tmp outside the workspace; nothing that reaches outside the jail
     "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
     "-c", "sandbox_workspace_write.network_access=true", "-c", 'web_search="disabled"',
+    "-c", "agents.enabled=false",  # --disable multi_agent only controls the fallback on Codex 0.177.3
     *[x for f in ("apps", "plugins", "remote_plugin", "browser_use", "browser_use_external", "computer_use",
-                  "in_app_browser", "image_generation", "multi_agent", "tool_suggest", "skill_mcp_dependency_install")
+                  "in_app_browser", "image_generation", "tool_suggest", "skill_mcp_dependency_install")
       for x in ("--disable", f)],
 ]
 

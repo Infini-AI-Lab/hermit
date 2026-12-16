@@ -24,7 +24,8 @@ python examples/officeqa_harbor/utils/prepare.py
 ```
 
 `prepare.py` downloads Harbor's OfficeQA tasks at a pinned commit, rewrites them to the paper's evaluation, checks them
-against `utils/dataset.lock`, and builds the image they run in. It writes `utils/tasks/` and `utils/tasks.jsonl`
+against `utils/dataset.lock`, and builds `officeqa-corpus-codex:0.177.3` locally. The lock includes the
+image tag in each task's manifest. Rerun preparation for a fresh checkout when changing CLI versions. It writes `utils/tasks/` and `utils/tasks.jsonl`
 (git-ignored: they hold the answers). Wait for any evaluation using this checkout to finish before preparing it again.
 A failed install restores the previous data files. If prepare was interrupted, rerun it before evaluating.
 

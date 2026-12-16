@@ -150,10 +150,12 @@ A backend that serves chat completions only can still run the framework's own ca
 but not a Codex or Claude Code acting agent or Evolver; put a translating proxy (LiteLLM serves `/v1/responses` and
 `/v1/messages` in front of any chat endpoint) between them, declared as its own backend.
 
-Serving the Responses API is not quite enough for Codex. Codex (0.162) sends its sub-agent tools and every MCP
-server's tools as `namespace` tools in each request, and the framework's learners always have an MCP server. The
-`responses` probe of `check` sends one, so a server that refuses it is reported before a run. What was observed
-on this framework's test machine (2026-10):
+Codex learners need a Responses server that handles tool namespaces. Codex 0.177.3 can send MCP and sub-agent
+tools as `namespace` entries in `tools`. In code mode it can supply namespaces in an `additional_tools` input
+item instead. The `responses` probe of `check` sends a namespace in `tools`. It catches servers that reject
+that format, but does not test code mode or execute an MCP call.
+
+The following observations are from the framework's test machine with Codex 0.162 in October 2026.
 
 | Server and model | Codex learner |
 |---|---|

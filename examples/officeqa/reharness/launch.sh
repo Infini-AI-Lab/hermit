@@ -8,7 +8,7 @@
 #
 #   FIREWORKS_API_KEY=... WM_PORT=3601 examples/officeqa/reharness/launch.sh <config> [train|eval|check] [hermit arguments...]
 #
-#   config: smoke, run, stream (direct chat: SkillOpt's rollout), stream_codex, run_codex_flash (Codex 0.162.0 in a
+#   config: smoke, run, stream (direct chat: SkillOpt's rollout), stream_codex, run_codex_flash (Codex 0.177.3 in a
 #   container per session, the recipe's Flash row; needs the image, the network and the egress proxy the
 #   config names, built by docker/codex/; the Codex agent checks them before its first session), stream_codex_luna
 #   (the Flash row with GPT-5.6-Luna: acting and learning on the machine's ChatGPT login, `codex login` first; the

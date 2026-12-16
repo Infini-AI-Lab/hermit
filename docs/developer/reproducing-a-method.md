@@ -98,6 +98,8 @@ example, so that it joins their table. For OfficeQA, as of 2026-10-24:
 | Evaluation | the 172 test questions, one pass; exact match |
 | Baselines on the row | no adapter, the starting adapter, the methods already measured |
 
+The current OfficeQA configs use `officeqa-codex:0.177.3`. Record this version change when comparing with the row above.
+
 State every deviation from the row (a session wall clock that cannot be matched, a harness the task's own code
 fixes) in the table header. Record with the result: the framework commit, the complete config, the model
 identifiers and effort, the Codex version and image, the concurrency, the dataset revision, the spending and the

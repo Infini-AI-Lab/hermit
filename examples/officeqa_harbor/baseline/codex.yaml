@@ -17,7 +17,7 @@ agent:
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}   # the ChatGPT plan, shared
   codex:
     web_search: false                  # set explicitly: Codex's hosted search runs past the network allowlist
-    version: "0.164.0"                 # the Codex in the tasks' image (../utils/Dockerfile)
+    version: "0.177.3"                 # the Codex in the tasks' image (../utils/Dockerfile)
 environment:
   harbor:                              # each question in its own Harbor environment, verified by its verifier
     benchmark: ../utils/benchmark.yaml  # the settings every config of this example shares

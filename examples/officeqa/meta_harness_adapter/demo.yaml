@@ -1,8 +1,8 @@
 # OfficeQA with the Meta-Harness Adapter Evolver, a demo of one proposal round: the 50 training questions are the
 # search set (data.step_size covers them, so a step is an epoch and evaluates one candidate), k = 2 candidates, three
 # epochs: the starting adapter, then each candidate in turn; finalize hands back the best mean on the search set. The
-# acting agent is Codex 0.162.0 in a container per question (the framework's Codex agent, image
-# officeqa-codex:0.162.0) with the whole adapter deployed in its workspace; GLM 5.3 Flash acts and proposes, at
+# acting agent is Codex 0.177.3 in a container per question (the framework's Codex agent, image
+# officeqa-codex:0.177.3) with the whole adapter deployed in its workspace; GLM 5.3 Flash acts and proposes, at
 # medium effort. No test evaluation in the demo.
 data:
   tasks: ../utils/benchmark/tasks
@@ -46,7 +46,7 @@ evolver:
 evolver_access:
   environment: [../utils/benchmark/documents]   # what the learner reads beside its workspace
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.162.0"
+  image: "officeqa-codex:0.177.3"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true
