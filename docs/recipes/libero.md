@@ -23,23 +23,10 @@ counted as a failure. We discarded attempts interrupted by infrastructure failur
 No method could rehearse on a test instance or try it again after a scored failure.
 
 The [protocol file](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/libero/comparison/protocol.yaml)
-records the settings of the measured runs. The ASPIRE smoke example in the README uses seeded scenes. To run
+records the settings of the measured runs. The ASPIRE smoke test below uses seeded scenes. To run
 the saved-state protocol, a simulator must load the stored initial states and keep Pro tasks out of training.
 The experiment builds included changes beyond the individual method PRs. Their default configs alone do not
 reproduce these scores.
-
-## Run the existing ASPIRE smoke example
-
-Follow the [LIBERO setup](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero#setup).
-With the simulator services available, set `ASPIRE_ROOT` and `FIREWORKS_API_KEY` and run the following from
-the repository root. This uses the smoke config’s model on two tasks and makes paid calls.
-
-```bash
-cd examples/libero/aspire
-export ASPIRE_CONFIG=smoke.yaml ASPIRE_SIM_GPU=0
-./launch.sh
-./launch.sh eval --adapter final
-```
 
 ## Recompute the scores
 
@@ -241,3 +228,16 @@ and step limits. Evaluation totals sum the final episode records. The raw traini
 simulation for acting, program checks and selection when those traces survived. A step count depends on
 the controller and reset convention. The paired outcomes describe these particular runs. They do not isolate the effect of
 one tool or predict results under the published 50-state protocol.
+
+## Run the existing ASPIRE smoke example
+
+Follow the [LIBERO setup](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/libero#setup).
+With the simulator services available, set `ASPIRE_ROOT` and `FIREWORKS_API_KEY` and run the following from
+the repository root. This uses the smoke config’s model on two tasks and makes paid calls.
+
+```bash
+cd examples/libero/aspire
+export ASPIRE_CONFIG=smoke.yaml ASPIRE_SIM_GPU=0
+./launch.sh
+./launch.sh eval --adapter final
+```
