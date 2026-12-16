@@ -16,8 +16,9 @@
 #   docker/offline.sh shell               OFFLINE: an interactive shell
 #
 #   HERMIT_DIR          the hermit checkout (default: the one holding this script); read-write
-#   CLBENCH_DIR         the clbench checkout (default $HOME/code/clbench); read-write: prepare puts its .venv,
-#                       .uv-python and .uv-cache there
+#   CLBENCH_DIR         the clbench checkout (default $HOME/code/clbench): continual-learning-bench at 5f8c50e with
+#                       examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch applied; read-write: prepare
+#                       puts its .venv, .uv-python and .uv-cache there
 #   OFFICEQA_DIR        the OfficeQA dataset, officeqa_full.csv and treasury_bulletins_parsed/; read-only; required
 #                       by prepare and the officeqa runs
 #   RUN_HOME            a scratch directory mounted as the container's home (default

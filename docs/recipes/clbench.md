@@ -23,13 +23,14 @@ export MW_FRAMEWORK_PYTHON="$PWD/.venv/bin/python"
 export MW_RUNS="$PWD/.demo/clbench-runs"
 ```
 
-The CL-Bench host environment also uses the benchmark checkout's `.venv/bin/python`. The upstream checkout needs
-the examples' patch, [`clbench-5f8c50e.patch`](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch):
-the host-side query channel, environment actions as native tool calls, the `CLB_*` settings the launchers pass and
-the database venue's accuracy-scoring contract (`SCORING_UNLIMITED`), which the database launcher checks for. The
-patch holds those files as the fork the reported runs used had them. The poker venue needs the `poker` extra, the
-database venue its `database_exploration` extra and its SQLite files (`clbench setup database_exploration`, from
-Hugging Face):
+The CL-Bench host environment also uses the benchmark checkout's `.venv/bin/python`. The upstream checkout needs the
+examples' patch,
+[`clbench-5f8c50e.patch`](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch):
+environment actions as native tool calls, the `CLB_*` settings the launchers pass (the host's calls through a metering
+relay, `CLB_API_BASE`, among them) and the database venue's accuracy-scoring contract (`SCORING_UNLIMITED`), which the
+database launcher checks for. The patch holds those files as the fork the reported runs used had them. The poker venue
+needs the `poker` extra, the database venue its `database_exploration` extra and its SQLite files (`clbench setup
+database_exploration`, from Hugging Face):
 
 ```bash
 git clone https://github.com/pgasawa/continual-learning-bench "$MWM_CLBENCH"

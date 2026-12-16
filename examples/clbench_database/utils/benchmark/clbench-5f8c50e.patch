@@ -4,9 +4,10 @@ continual-learning-bench (https://github.com/pgasawa/continual-learning-bench), 
     git -C <checkout> checkout 5f8c50e && git -C <checkout> apply <this file>
 
 (`git apply` skips this text.) They are the database venue's accuracy-scoring contract (SCORING_UNLIMITED) and the
-CLB_* settings the launchers pass, environment actions as native tool calls (src/systems/utils/native_tools.py, which
-the examples' host uses), instance-level resume, the stateless baseline's run index and the ICL system the READMEs'
-baselines ran. The files are those of the fork the reported runs used, without its other methods' systems.
+CLB_* settings the launchers pass (the host's calls through a metering relay, CLB_API_BASE, among them), environment
+actions as native tool calls (src/systems/utils/native_tools.py, which the examples' host uses), instance-level resume,
+the stateless baseline's run index and the ICL system the READMEs' baselines ran. The files are as the fork the
+reported runs used had them at 2cc7eef, without its other methods' systems and changes these examples do not use.
 
 diff --git a/src/cli.py b/src/cli.py
 index 44bc5d8..a8426d1 100644
@@ -216,71 +217,6 @@ index b186a12..9a62d84 100644
                  )
              except ProviderRefusalError as exc:
                  # Baseline runs annotate refusals at the orchestrator level (each
-diff --git a/src/systems/common.py b/src/systems/common.py
-index fdc6516..3953eae 100644
---- a/src/systems/common.py
-+++ b/src/systems/common.py
-@@ -2,6 +2,7 @@
- 
- from __future__ import annotations
- 
-+import os
- import logging
- import shutil
- import subprocess
-@@ -19,6 +20,28 @@ _SKILL_COMMAND_PREFIX_BY_AGENT = {"claude": "/", "codex": "$"}
- _SKILL_HOME_DIR_BY_AGENT = {"claude": ".claude", "codex": ".codex"}
- 
- 
-+def format_sql_rows(out: dict) -> str:
-+    """Render a mwm.toolsrv.sql_readonly result the way the database task
-+    renders a host's query result (header, separator, rows; the cap
-+    notice). Shared by the systems that run read-only SQL after the
-+    verdict (prime, mem0_tools)."""
-+    if "error" in out:
-+        return f"ERROR: {out['error']}"
-+    cols, rows = out.get("columns") or [], out.get("rows") or []
-+    if not rows:
-+        return "(no results)"
-+    widths = [max(len(str(c)), *(len(str(r[i])) for r in rows))
-+              for i, c in enumerate(cols)]
-+    line = " | ".join(str(c).ljust(w) for c, w in zip(cols, widths))
-+    sep = "-+-".join("-" * w for w in widths)
-+    body = "\n".join(" | ".join(str(v).ljust(w) for v, w in zip(r, widths))
-+                     for r in rows)
-+    text = f"{line}\n{sep}\n{body}"
-+    if out.get("truncated"):
-+        text += f"\n... (showing first {out.get('row_cap', 50)} rows)"
-+    return text
-+
-+
- def create_run_workspace(cache_dir_name: str) -> str:
-     """Create a per-run host workspace under the user's cache directory."""
-     base_dir = Path.home() / ".cache" / cache_dir_name
-@@ -360,11 +383,22 @@ def start_docker_container(
-     logger: logging.Logger,
-     container_workspace: str = CONTAINER_WORKSPACE,
- ) -> str:
--    """Start a persistent Docker container for a per-run workspace."""
-+    """Start a persistent Docker container for a per-run workspace.
-+
-+    Network: `--network none` unless CLB_DOCKER_NETWORK names a network
-+    (leak review 2026-09-13 item 14: an agent with a shell must not reach
-+    the internet — a Prime DABstep run once fetched public leaderboard
-+    submissions). A named network is meant to be an egress-locked one
-+    whose only route is the model relay; the caller sets the proxy
-+    environment for it.
-+    """
-+    network = os.environ.get("CLB_DOCKER_NETWORK", "none")
-     cmd = [
-         "docker",
-         "run",
-         "-d",
-+        "--network",
-+        network,
-         "--name",
-         f"{name_prefix}_{Path(host_workspace).name}",
-         "-v",
 diff --git a/src/systems/icl/system.py b/src/systems/icl/system.py
 index bf60ce2..10474d9 100644
 --- a/src/systems/icl/system.py
@@ -539,28 +475,6 @@ index bf60ce2..10474d9 100644
              self.truncation_count += 1
              self.has_truncated_flag = True
  
-diff --git a/src/systems/icl_notepad/system.py b/src/systems/icl_notepad/system.py
-index 837f1cb..9257585 100644
---- a/src/systems/icl_notepad/system.py
-+++ b/src/systems/icl_notepad/system.py
-@@ -113,10 +113,17 @@ class ICLNotepadSystem(ContinualLearningSystem):
-     """
-     ICL system with a persistent notepad for tracking observations.
- 
-+    Local change: supports_baseline=False (set below) skips the per-system
-+    stateless baseline phase — a fresh instance with an empty notepad is a
-+    bare single-question model call, informationally identical to the
-+    stateless baseline already measured by the ICL run group.
-+
-     The system maintains both a conversation history and a notepad that the model
-     can freely update to track important information across interactions.
-     """
- 
-+    supports_baseline = False
-+
-     def __init__(
-         self,
-         model: str = "gpt-5",
 diff --git a/src/systems/utils/native_tools.py b/src/systems/utils/native_tools.py
 new file mode 100644
 index 0000000..08cf140

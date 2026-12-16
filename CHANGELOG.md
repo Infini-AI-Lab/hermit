@@ -480,10 +480,10 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 - The CL-Bench examples needed two private repositories (#146, #151). They now run from the public
   continual-learning-bench at `5f8c50e` with `examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch` applied:
-  the changes the runs use (the host-side query channel, native tool calls, the `CLB_*` settings, the database venue's
-  accuracy scoring), from the fork the reported runs used. No MetaWorld checkout is needed: the host is ported into
-  the examples, and the key comes from `FIREWORKS_API_KEY` or `MW_KEY_FILE`. The MWM and prompt-only launchers no
-  longer print git errors when that checkout is absent.
+  the changes the runs use (native tool calls, the `CLB_*` settings, the database venue's accuracy scoring), from the
+  fork the reported runs used. No MetaWorld checkout is needed: the host is ported into the examples, and the key comes
+  from `FIREWORKS_API_KEY` or `MW_KEY_FILE`. The MWM and prompt-only launchers no longer print git errors when that
+  checkout is absent.
 - ServeLearnBench's learner could read the scenario's hidden policy and verifier: `servelearnbench`, installed beside
   the framework, was shown in every sandbox, and its agent imports it, so `sandbox.hide` could not cover it (#148). A
   package `sandbox.hide` and `environment.packages` both name is now the agent's own: the acting agent's sandbox
