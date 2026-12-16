@@ -1,0 +1,23 @@
+# The RAX adapter (arXiv:2610.22496, §3.4): RAX's skill library, the memory that carries verified, executable robot
+# skills across sessions and tasks. Its format and rules are RAX's (services/skill_library.py, real/rainbow 36c926c:
+# hermit/agent/evolver/methods/rax/upstream/). The acting session clones it as skill-library/ and merges its skills
+# with RAX's own merge (its skill_library_merge tool); the Evolver takes each session's merges into the library with
+# that merge again.
+template:
+  id: rax
+  version: "1.0"
+  contract: "2"
+  name: RAX skill library
+structure:
+  learnable:
+    - path: INDEX.md                   # one table row per skill
+      format: {text: true, max_bytes: 200000}
+    - path: skills/**                  # skills/<slug>/{SKILL.md, code/, evidence/}: RAX's per-file limit
+      format: {max_bytes: 2000000}
+  fixed:
+    - ADAPTER.md                       # where the library is in a session, and RAX's two rules of using it
+    - README.md                        # the library's README, as RAX writes it for this robot
+    - exports.yaml
+check: .hermit/check.py:check
+# A session needs its clone (skill-library/), which the RAX task functions make; `hermit deploy` cannot.
+plugin-portable: false
