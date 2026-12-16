@@ -1,0 +1,56 @@
+"""Re-validate frozen bundles without starting a model, container or sandbox."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from hermit.agent.evolver.loader import find, instantiate
+from hermit.trainer.trainer import needs_errors
+from hermit.config import Config
+from hermit.task.benchmark import Benchmark
+from hermit.task.verify import environment
+from hermit.common import load_callable
+
+if __package__:
+    from .bench import SPLITS, validate, grouped_split
+else:
+    from bench import SPLITS, validate, grouped_split
+
+
+def check(folder):
+    folder = folder.resolve()
+    manifest = json.loads((folder / "manifest.json").read_text())
+    for name in ["run.yaml", *(f"splits/{k}.txt" for k in SPLITS)]:
+        if manifest[name] != hashlib.sha256((folder / name).read_bytes()).hexdigest():
+            raise ValueError(f"configuration or split has changed: {name}")
+    cfg = Config.load(folder / "run.yaml")
+    harbor = Path(cfg.data["environment"]["harbor"]["harbor"])
+    counts = validate(folder, harbor)
+    if counts != manifest["counts"]:
+        raise ValueError("manifest counts do not match")
+    judge = cfg.data["judge"]
+    if load_callable(judge["path"] + ":" + judge["name"], cfg.base) is not environment:
+        raise ValueError("expected the Harbor environment judge")
+    data = Benchmark.from_config(cfg)
+    if manifest["protocol"].startswith("research by"):
+        groups = json.loads((folder / "groups.json").read_text())
+        if data.splits != grouped_split(groups, manifest["name"]):
+            raise ValueError("research groups have changed")
+    evo = cfg.data["evolver"]
+    if evo["name"] == "eval-only":
+        if data.splits["train"]:
+            raise ValueError("eval-only must not train")
+    else:
+        spec = find(evo["name"], cfg.base)
+        method, _ = instantiate(spec, evo["params"])
+        problems = needs_errors(cfg, spec.needs, method.supports_resume)
+        if problems:
+            raise ValueError(problems)
+    print(f"{folder.name}: {counts} {evo['name']} OK")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("bundles", type=Path, nargs="+")
+    for folder in p.parse_args().bundles:
+        check(folder)

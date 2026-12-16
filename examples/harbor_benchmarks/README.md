@@ -1,0 +1,99 @@
+# Prepare eight benchmarks for Hermit with Harbor
+
+[bench.py](bench.py) converts local releases into Harbor task directories, indexes them with
+Hermit and writes one run configuration per benchmark. Each trial uses Hermit's Harbor
+environment and the environment judge. The example uses installed Hermit APIs from this
+checkout and keeps the optional converter dependencies separate.
+
+## First run without a model
+
+Use Git, uv (or Python with pip) and Docker Compose v2. From the repository root run
+
+```bash
+cd examples/harbor_benchmarks
+OSWORLD_CHECK=1 ./setup.sh
+export LITELLM_LOCAL_MODEL_COST_MAP=True
+py=.local/hermit-env/bin/python
+"$py" bench.py metaworld --source adapters/metaworld/ml45.json --out build/meta
+"$py" check.py build/meta
+"$py" checks/rollout.py build/meta metaworld-reach-v3
+"$py" checks/rollout.py build/meta metaworld-reach-v3 --negative
+```
+
+The two fixed controls should earn 1 and 0. Only the last two commands start Docker.
+Installation creates three virtual environments under `.local/` and retrieves the
+[Harbor adapter sources](https://github.com/harbor-framework/harbor/tree/3fec2719c2e0e4270e55d771df5898557eeba9c0/adapters).
+The runtime is Harbor 0.25.0. Omit `OSWORLD_CHECK=1` to skip dependencies for the local
+Calc evaluator test. Fetch datasets separately under their upstream terms. Use trusted
+releases only. Protect all local data and outputs, including private test cases and traces.
+
+## Choose a benchmark
+
+Use `"$py" bench.py NAME --source PATH --out build/NAME`. Select a fresh output directory.
+For a bounded run pass `--limit 3`. On sources with existing splits this cycles through
+training, validation and test data. A bundle needs at least one test task.
+
+| Name | Input and scoring | Agent / verifier seconds | Memory |
+|---|---|---:|---:|
+| `swebench_multilingual` | [Test Parquet](https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual/tree/846e647b9f33c0b51b739d005d13d85493c9af09/data) or JSONL. Repair a repository and pass its regression tests. | 3000 / 3000 | 8 GiB |
+| `mbpp` | [Google MBPP JSONL](adapters/mbpp/README.md). Zero-shot with three public assertions. The optional MBPP+ input uses its own evaluation protocol. | 600 / 180 | 4 GiB |
+| `livecodebench` | [Code generation lite v6](https://huggingface.co/datasets/livecodebench/code_generation_lite/tree/0fe84c3912ea0c4d4a78037083943e8f0c4dd505). Use a single JSONL or a directory containing only test.jsonl and test2 through test6.jsonl. Python submissions must pass public and private cases. | 360 / 180 | 2 GiB |
+| `alfworld` | [TextWorld release](adapters/alfworld/README.md). Issue up to 50 actions with `alf`. The verifier replays the trajectory. | 1200 / 120 | 4 GiB |
+| `chartqa` | [ChartQA directory](adapters/chartqa/README.md). Relaxed accuracy with a 5% tolerance for nonzero numbers. | 300 / 30 | 2 GiB |
+| `docvqa` | [Single-page DocVQA directory](adapters/docvqa/README.md). ANLS on the labelled validation set as a local holdout. | 300 / 30 | 2 GiB |
+| `osworld` | [Ubuntu evaluation_examples](https://github.com/xlang-ai/OSWorld/tree/824274da89357f35f0be3d2dcb5c1f568c0ebf80/evaluation_examples), including test_all.json and examples/. Use `desktop` to act on a guest. Upstream evaluators score its state. | 900 / 900 | 8 GiB |
+| `metaworld` | [Manifest](adapters/metaworld/ml45.json). Mean MuJoCo success across seeds. [Custom goal-observable policy coding](adapters/metaworld/README.md) differs from original ML45. | 1800 / 600 | 4 GiB |
+
+No shorter agent timeout or resource override is set in the generated run.
+The two [image QA tasks](adapters/document_qa/README.md) have offline containers, with
+model calls made by AnswerAgent on the host. Other agents use the public network for the
+CLI. Verifiers are separate and offline for MBPP, LiveCodeBench, ALFWorld and Meta-World.
+SWE and OSWorld retain the upstream shared verifier and public networking. Only run
+trusted task definitions in isolated Docker infrastructure. OSWorld additionally needs
+an x86-64 Linux host with KVM, TUN, NET_ADMIN, a 40 GiB disk allocation and a
+`harbor-osworld-cache` Docker volume for the downloaded Ubuntu image.
+
+[Three upstream adapters](adapters/upstream/convert.py) read frozen local inputs.
+The converter quotes SWE's parser heredoc and checks grading completion. LiveCodeBench
+exposes only public examples and function metadata to the interactive checker. It keeps
+hidden cases in the separate verifier and reports pass/fail without case output. The
+[OSWorld bridge](adapters/upstream/desktop.py) carries initialization, screenshots,
+actions and trajectories across commands. Credential setup tasks are excluded. The
+remaining five adapters write task files directly. The public index includes the
+instruction, task settings and metadata. No extra learner view is installed. Reference
+files stay in tests/ or solution/. MBPP's original examples are part of its public prompt.
+
+## Splits and training
+
+- SWE-bench Multilingual, LiveCodeBench and OSWorld default to evaluation only. Opt in
+  with `--research` to partition by repository, contest day or application domain.
+  Use at least three groups. Entire days stay together in chronological order, other
+  group keys sort by SHA-256. The target proportions are 70/10/20 by group count.
+  Report research results separately from original benchmark scores.
+- The other inputs carry split protocols described in the linked adapter guides.
+  ALFWorld uses valid_seen for selection and valid_unseen for testing. DocVQA keeps
+  documents together. Meta-World holds out five development families for selection.
+- Each output contains `tasks/`, `tasks.jsonl`, `splits/`, `dataset.lock`, `task-info/`,
+  `benchmark.yaml`, `run.yaml` and `manifest.json`. [check.py](check.py) verifies the
+  task content, index, assignments, run and split hashes and Hermit interfaces. Regenerate
+  after moving machines because the executable and job directories use absolute paths.
+
+Real runs require Linux with bubblewrap and usable user namespaces, Docker and credentials.
+Codex uses a ChatGPT login with `gpt-5.6-luna` and medium effort. The two image agents use
+`openai/gpt-4.1` and need `OPENAI_API_KEY`. Choose available models with `--model` and
+`--vision-model` at generation time. The following commands can consume model quota.
+Start small. The example uses concurrency one, one epoch, a 24-hour training budget and
+one full training split per step. OPRO selects between the original prompt and a new
+candidate on validation data. No learning method is added.
+
+```bash
+hermit=.local/hermit-env/bin/hermit
+cfg=build/meta/run.yaml
+"$hermit" check --config "$cfg" --no-probe
+"$hermit" eval --config "$cfg" --adapter none
+# Only for bundles with training and validation data
+"$hermit" train --config "$cfg"
+"$hermit" eval --config "$cfg" --adapter final
+```
+
+See [validation and sample recipes](VALIDATION.md) for controlled tests and remaining gaps.
