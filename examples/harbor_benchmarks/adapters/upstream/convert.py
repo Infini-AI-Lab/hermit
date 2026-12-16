@@ -89,9 +89,11 @@ def check_private_cases(value, task_name):
             value, = literals
         cases = json.loads(value) if isinstance(value, (str, bytes)) else value
         if not isinstance(cases, list) or not cases or not all(
-            isinstance(c, dict) and "input" in c and "output" in c for c in cases
+            isinstance(c, dict) and isinstance(c.get("input"), str) and isinstance(c.get("output"), str)
+            for c in cases
         ):
             raise ValueError("expected at least one input/output pair")
+        return cases
     except (ValueError, binascii.Error, zlib.error, TypeError) as exc:
         raise ValueError(f"invalid private cases in {task_name}: {exc}") from exc
 
@@ -101,7 +103,11 @@ def restrict_lcb(task):
     # The interactive checker only needs the public cases and function metadata.
     public = task / "environment/tests/config.json"
     full = json.loads((task / "tests/config.json").read_text())
-    check_private_cases(full.get("private_test_cases"), task.name)
+    # Pass the checked literal list to Harbor. Its fallback decoder can
+    # otherwise turn an unreadable pickle into an empty set of hidden tests.
+    full["private_test_cases"] = check_private_cases(full.get("private_test_cases"), task.name)
+    with (task / "tests/config.json").open("w") as stream:
+        json.dump(full, stream)
     public.write_text(json.dumps({k: full[k] for k in ("public_test_cases", "metadata") if k in full}))
     # The upstream verifier mutates the submission when injecting imports.
     # Run it on an artifact copy, never in the agent's writable environment.
@@ -159,7 +165,22 @@ def livecodebench(source, dest, limit):
         yield key, str(row["contest_date"])[:10]
 
 
+def stage_desktop_rewards(script):
+    """Only publish the two OSWorld rewards after a successful verifier exit."""
+    raw = script.read_text()
+    if "set -euo pipefail" not in raw:
+        raise ValueError("expected a fail-fast OSWorld verifier")
+    for suffix in ("txt", "json"):
+        path = f"/logs/verifier/reward.{suffix}"
+        if raw.count(path) != 1:
+            raise ValueError(f"unexpected OSWorld reward path: {path}")
+        raw = raw.replace(path, path + ".pending")
+        raw += f"\nmv {path}.pending {path}\n"
+    script.write_text(raw)
+
+
 def add_desktop(task):
+    stage_desktop_rewards(task / "tests/test.sh")
     config = json.loads((task / "tests/osworld_task.json").read_text())
     bridge = task / "environment/desktop"
     (bridge / "tests").mkdir(parents=True)

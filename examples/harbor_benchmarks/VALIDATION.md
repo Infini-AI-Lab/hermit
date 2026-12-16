@@ -66,7 +66,8 @@ python -m pytest examples/harbor_benchmarks/utils/tests -q --durations=5
 ```
 
 The ten sample-dependent checks read build/smoke or the directory named by
-`HARBOR_BENCHMARK_SMOKE`. Two native simulator controls require `SIM_INTEGRATION`
+`HARBOR_BENCHMARK_SMOKE`. One partial-export test requires the local Harbor runtime.
+Two native simulator controls require `SIM_INTEGRATION`
 and optional dependencies described in the [ALFWorld](adapters/alfworld/README.md)
 and [Meta-World](adapters/metaworld/README.md) guides.
 

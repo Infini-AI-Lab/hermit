@@ -17,6 +17,7 @@ from hermit.environment.harbor import HarborEnvironments
 from hermit.task.benchmark import Benchmark
 from hermit.task.verify import environment
 from hermit.trainer.rollout import run_one
+from verdict import require_score
 
 
 def check(folder: Path, negative: bool = False) -> None:
@@ -54,7 +55,8 @@ def check(folder: Path, negative: bool = False) -> None:
                 "control": "negative" if negative else "positive",
                 "deterministic_calls": model_call.call_count, "log": result.get("log")}
     print(json.dumps(evidence), flush=True)
-    if (evidence["status"], evidence["score"], evidence["deterministic_calls"]) != ("ok", int(not negative), 1):
+    require_score(result, int(not negative))
+    if model_call.call_count != 1:
         raise AssertionError(result.get("error") or result["judge"])
 
 

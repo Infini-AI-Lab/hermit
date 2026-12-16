@@ -44,7 +44,9 @@ training, validation and test data. A bundle needs at least one test task.
 | `osworld` | [Ubuntu evaluation_examples](https://github.com/xlang-ai/OSWorld/tree/824274da89357f35f0be3d2dcb5c1f568c0ebf80/evaluation_examples), including test_all.json and examples/. Use `desktop` to act on a guest. Upstream evaluators score its state. | 900 / 900 | 8 GiB |
 | `metaworld` | [Manifest](adapters/metaworld/ml45.json). Mean MuJoCo success across seeds. [Custom goal-observable policy coding](adapters/metaworld/README.md) differs from original ML45. | 1800 / 600 | 4 GiB |
 
-No shorter agent timeout or resource override is set in the generated run.
+The table gives Harbor phase limits. Hermit reserves the smaller of 60 seconds
+or 10% of each agent phase for log delivery. The generated run leaves the other
+resource limits unchanged.
 The two [image QA tasks](adapters/document_qa/README.md) have offline containers, with
 model calls made by AnswerAgent on the host. Other agents use the public network for the
 CLI. Verifiers are separate and offline for MBPP, LiveCodeBench, ALFWorld and Meta-World.
@@ -55,10 +57,12 @@ an x86-64 Linux host with KVM, TUN, NET_ADMIN, a 40 GiB disk allocation and a
 
 [Three upstream adapters](adapters/upstream/convert.py) read frozen local inputs.
 The converter quotes SWE's parser heredoc and checks grading completion. LiveCodeBench
-exposes only public examples and function metadata to the interactive checker. It keeps
-hidden cases in the separate verifier and reports pass/fail without case output. The
+exposes only public examples and function metadata to the interactive checker. It stores
+the decoded private cases as JSON arrays in the separate verifier, so budget disk space for
+uncompressed test data. Feedback reports pass/fail without case output. The
 [OSWorld bridge](adapters/upstream/desktop.py) carries initialization, screenshots,
-actions and trajectories across commands. Credential setup tasks are excluded. The
+actions and trajectories across commands. Rewards are published only after the verifier
+exits successfully. Credential setup tasks are excluded. The
 remaining five adapters write task files directly. The public index includes the
 instruction, task settings and metadata. No extra learner view is installed. Reference
 files stay in tests/ or solution/. MBPP's original examples are part of its public prompt.
@@ -71,6 +75,8 @@ files stay in tests/ or solution/. MBPP's original examples are part of its publ
   group keys sort by SHA-256. The target proportions are 70/10/20 by group count.
   Report research results separately from original benchmark scores.
 - The other inputs carry split protocols described in the linked adapter guides.
+  An incomplete export missing training or validation data stays evaluation-only.
+  Only its test rows are evaluated.
   ALFWorld uses valid_seen for selection and valid_unseen for testing. DocVQA keeps
   documents together. Meta-World holds out five development families for selection.
 - Each output contains `tasks/`, `tasks.jsonl`, `splits/`, `dataset.lock`, `task-info/`,

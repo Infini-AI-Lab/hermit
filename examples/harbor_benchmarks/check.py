@@ -37,10 +37,12 @@ def check(folder):
         if data.splits != grouped_split(groups, manifest["name"]):
             raise ValueError("research groups have changed")
     evo = cfg.data["evolver"]
-    if evo["name"] == "eval-only":
-        if data.splits["train"]:
-            raise ValueError("eval-only must not train")
-    else:
+    # A partial export can have training rows without a separate validation
+    # split. Keep those rows indexed but only evaluate the test split.
+    expected = "opro" if data.splits["train"] and data.splits["val"] else "eval-only"
+    if evo["name"] != expected or manifest["evolver"] != expected:
+        raise ValueError("unexpected evolver for these splits")
+    if expected != "eval-only":
         spec = find(evo["name"], cfg.base)
         method, _ = instantiate(spec, evo["params"])
         problems = needs_errors(cfg, spec.needs, method.supports_resume)

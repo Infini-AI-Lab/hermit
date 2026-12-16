@@ -10,6 +10,7 @@ from hermit.task import RunOutput
 from hermit.task.benchmark import Benchmark
 from hermit.task.verify import environment as judge
 from hermit.trainer.rollout import run_one
+from verdict import require_score
 
 
 def run(bundle, tid, negative=False, adapter=None):
@@ -62,8 +63,7 @@ def run(bundle, tid, negative=False, adapter=None):
 
     result = run_one(task, adapter, control, judge, environments=envs)
     print(json.dumps({k: result[k] for k in ("id", "status", "error", "judge")}, default=str)[:1400])
-    if result["status"] != "ok" or result["judge"]["score"] != int(not negative):
-        raise SystemExit(1)
+    require_score(result, int(not negative))
     return result
 
 

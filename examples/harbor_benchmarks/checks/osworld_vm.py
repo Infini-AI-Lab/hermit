@@ -15,6 +15,7 @@ from hermit.task import RunOutput
 from hermit.task.benchmark import Benchmark
 from hermit.task.verify import environment as judge
 from hermit.trainer.rollout import run_one
+from verdict import require_score
 
 
 TASK = "libreoffice_calc__357ef137-7eeb-4c80-a3bb-0951f26a8aff"
@@ -55,7 +56,6 @@ def run(bundle, plan=False):
                                                for p in ("/dev/kvm", "/dev/net/tun")):
         raise SystemExit("VM controls require Linux KVM and /dev/net/tun. Use --plan for offline checks.")
 
-    passed = True
     for negative in (False, True):
         expected = int(not negative)
 
@@ -74,9 +74,7 @@ def run(bundle, plan=False):
         result = run_one(task, None, control, judge, environments=envs)
         print(json.dumps({"expected": expected, "status": result["status"],
                           "judge": result["judge"], "error": result.get("error")}, default=str))
-        passed &= result["status"] == "ok" and result["judge"]["score"] == expected
-    if not passed:
-        raise SystemExit(1)
+        require_score(result, expected)
 
 
 if __name__ == "__main__":

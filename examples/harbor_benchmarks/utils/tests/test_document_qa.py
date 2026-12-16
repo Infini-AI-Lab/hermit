@@ -118,6 +118,8 @@ class TestVisionTasks:
 
     def test_chartqa_tolerates_five_percent_relative_error_for_nonzero_numbers(self):
         for ref, answer, expected in (("100", "105", 1), ("100", "106", 0), ("25%", "0.25", 1),
+                                      ("1", "1.05", 1), ("1", "0.95", 1), ("100%", "105%", 1),
+                                      ("1", "1.0500000001", 0), ("1", "0.9499999999", 0),
                                       ("-10", "-10.5", 1), ("0", "0.0", 0), ("0", "0", 1),
                                       ("0", "0.001", 0), ("ABC", "aBc", 1), ("9", "NaN", 0)):
             assert relaxed_accuracy(ref, answer) == expected, (ref, answer)

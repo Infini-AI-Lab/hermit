@@ -1,17 +1,19 @@
 """Standalone Harbor verifier. The methods follow Pix2Struct's relaxed accuracy and ANLS."""
 from __future__ import annotations
 
+from decimal import Decimal, DecimalException
 import json
-import math
 from pathlib import Path
 import sys
 
 
-def number(value: str) -> float | None:
+def number(value: str) -> Decimal | None:
     try:
-        x = float(value.rstrip("%")) / 100 if value.endswith("%") else float(value)
-        return x if math.isfinite(x) else None
-    except ValueError:
+        x = Decimal(value.removesuffix("%"))
+        if not x.is_finite() or abs(x.adjusted()) > 10000:
+            return None
+        return x / 100 if value.endswith("%") else x
+    except DecimalException:
         return None
 
 
@@ -19,7 +21,8 @@ def relaxed_accuracy(target: str, prediction: str) -> float:
     expected, actual = number(target), number(prediction)
     # Pix2Struct falls back to string comparison for a zero-valued reference.
     if expected and actual is not None:
-        return float(abs(actual - expected) / abs(expected) <= 0.05)
+        # Decimal inputs exactly at either 5% boundary must receive credit.
+        return float(abs(actual - expected) <= abs(expected) * Decimal("0.05"))
     return float(target.lower() == prediction.lower())
 
 

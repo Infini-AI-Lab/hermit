@@ -3,17 +3,24 @@ Small synthetic groupings and encoded LiveCodeBench records cover the converters
 Optional tests consume prepared, local samples through the example's bundle checker.
 """
 import base64
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
 import pickle
+import subprocess
+import sys
 import zlib
 
 import pytest
 
-from examples.harbor_benchmarks.adapters.upstream.convert import check_private_cases
+from hermit.task import RunOutput
+from hermit.task.verify import environment
+
+from examples.harbor_benchmarks.adapters.upstream.convert import check_private_cases, stage_desktop_rewards
 from examples.harbor_benchmarks.bench import grouped_split, ROOT, INFO
 from examples.harbor_benchmarks.check import check
+from examples.harbor_benchmarks.checks.verdict import require_score
 
 
 class TestResearch:
@@ -21,7 +28,7 @@ class TestResearch:
         cases = [{"input": "1", "output": "2"}]
         encoded = base64.b64encode(zlib.compress(pickle.dumps(json.dumps(cases), protocol=4))).decode()
         for value in (cases, json.dumps(cases), encoded):
-            check_private_cases(value, "example")
+            assert check_private_cases(value, "example") == cases
         for value in (None, "[]", "bad encoding", [{}], encoded[:15]):
             with pytest.raises(ValueError):
                 check_private_cases(value, "example")
@@ -44,7 +51,49 @@ class TestResearch:
             grouped_split({"x": "a", "y": "a", "z": "b"}, "swebench_multilingual")
 
 
+@pytest.mark.parametrize("status", ["timeout", "agent_error", "ok"])
+def test_a_zero_without_an_actual_reward_cannot_pass_a_negative_control(status):
+    verdict = {"status": status, "reward": None, "rewards": None}
+    judge = environment({}, RunOutput(output=None, extra={"verified": verdict}))
+    assert judge.score == 0
+    record = {"status": "ok", "judge": asdict(judge), "pipeline_extra": {"status": status}}
+    with pytest.raises(AssertionError):
+        require_score(record, 0)
+    record["judge"]["extra"].update(status="ok", rewards={"reward": 0.0})
+    record["pipeline_extra"]["status"] = "ok"
+    require_score(record, 0)
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_osworld_only_publishes_zero_when_grading_completed(tmp_path, exit_code):
+    # The upstream verifier can write a zero before exiting with an error.
+    script = tmp_path / "test.sh"
+    script.write_text("set -euo pipefail\necho 0 > /logs/verifier/reward.txt\n"
+                      "echo '{}' > /logs/verifier/reward.json\n" + ("false\n" if exit_code else "true\n"))
+    stage_desktop_rewards(script)
+    script.write_text(script.read_text().replace("/logs/verifier/", "./"))
+    result = subprocess.run(["bash", script], cwd=tmp_path)
+    assert result.returncode == exit_code
+    for ext in ("json", "txt"):
+        assert (tmp_path / f"reward.{ext}").exists() == (exit_code == 0)
+
+
 SMOKE = Path(os.environ.get("HARBOR_BENCHMARK_SMOKE", ROOT / "build/smoke"))
+
+
+@pytest.mark.skipif(not (ROOT / ".local/venv/bin/harbor").is_file(), reason="requires the example's Harbor runtime")
+def test_a_partial_export_with_no_validation_stays_evaluation_only(tmp_path):
+    source = tmp_path / "manifest.json"
+    source.write_text(json.dumps([
+        {"env": "reach-v3", "split": "train", "seeds": [1]},
+        {"env": "sweep-v3", "split": "test", "seeds": [2]},
+    ]))
+    out = tmp_path / "generated"
+    subprocess.run([sys.executable, ROOT / "bench.py", "metaworld", "--source", source,
+                    "--out", out], check=True)
+    check(out)
+    assert json.loads((out / "manifest.json").read_text())["evolver"] == "eval-only"
+    assert (out / "splits/test.txt").read_text().splitlines() == ["metaworld-sweep-v3"]
 
 
 @pytest.mark.skipif(not all((SMOKE / name).is_dir() for name in INFO), reason="needs all eight generated samples")
@@ -59,7 +108,7 @@ class TestIntegration:
             public = json.loads((task / "environment/tests/config.json").read_text())
             private = json.loads((task / "tests/config.json").read_text())
             assert "private_test_cases" not in public
-            assert private["private_test_cases"]
+            assert isinstance(private["private_test_cases"], list) and private["private_test_cases"]
             assert public["public_test_cases"] == private["public_test_cases"]
         for task in (SMOKE / "osworld/tasks").iterdir():
             assert "evaluator" not in json.loads(

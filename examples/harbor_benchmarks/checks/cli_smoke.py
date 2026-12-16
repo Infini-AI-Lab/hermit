@@ -9,6 +9,7 @@ import tempfile
 import yaml
 from hermit.agent.acting import Agent
 from hermit.task import RunOutput
+from verdict import require_score
 
 
 class Control(Agent):
@@ -41,7 +42,9 @@ def test_cli(bundle, best_effort=False):
         f.flush()
         subprocess.run([sys.executable, "-m", "hermit", "eval", "--config", f.name,
                         "--adapter", "none"], check=True)
-    stats = json.loads((bundle / "runs/cli-smoke/eval/none/summary.json").read_text())
+    output = bundle / "runs/cli-smoke/eval/none"
+    stats = json.loads((output / "summary.json").read_text())
+    require_score(json.loads((output / "results.jsonl").read_text()), 1)
     if (stats["errors"], stats["tasks"], stats["mean_score"]) != (0, 1, 1.0):
         raise AssertionError(stats)
 
