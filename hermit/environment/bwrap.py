@@ -18,10 +18,11 @@ from hermit.sandbox import AllowlistProxy, Sandbox, gpu_list, network_mode
 def task_sandbox(spec: EnvironmentSpec, *, enforce: str, records: Path | None, role: str,
                  probe_absent: Iterable[Path] = (), extra_readable: Iterable[Path] = (),
                  extra_writable: Iterable[Path] = (), extra_env: Iterable[str] = (), extra_hosts: Iterable[str] = (),
-                 framework: bool = True, proxy_log: str | None = None) -> tuple[Sandbox, AllowlistProxy | None]:
+                 framework: bool = True, proxy_log: str | None = None,
+                 hide: Iterable[Path] | None = None) -> tuple[Sandbox, AllowlistProxy | None]:
     """(the sandbox, its allowlist proxy or None). Hosts in `extra_hosts` are reached under any network mode short of
     public (the mode becomes an allowlist that holds them); the proxy logs to records/network-<proxy_log or role>.jsonl.
-    The caller closes both."""
+    `hide`: what it covers, when not the run's sandbox.hide. The caller closes both."""
     network, allow = spec.network or "no-network", list(spec.allowed_hosts)
     wanted = list(extra_hosts)
     if network != "public" and wanted:
@@ -34,7 +35,8 @@ def task_sandbox(spec: EnvironmentSpec, *, enforce: str, records: Path | None, r
                       writable=[*spec.write, *extra_writable], proxy_url=proxy.url if proxy else None,
                       env_allow=[*spec.env, *extra_env], enforce=enforce, packages=list(spec.packages),
                       framework=framework, record_dir=records, probe_absent=list(probe_absent),
-                      limits=dict(spec.resources), gpu=gpu_list(spec.gpu), role=role)
+                      limits=dict(spec.resources), gpu=gpu_list(spec.gpu), role=role,
+                      **({"hide": list(hide)} if hide is not None else {}))
     except BaseException:
         if proxy is not None:
             proxy.close()

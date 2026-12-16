@@ -74,8 +74,9 @@ The pieces, in the order they are applied:
    and the working directory, so the process sees the names it was told.
 6. **`sandbox.hide`.** Each named module or package is covered under every name it is reachable by: a directory by an
    empty one, a file by an empty file, its package's `__pycache__` by an empty directory. Every sandbox except the
-   judge's. The run passes the list to the processes it starts in `HA_SANDBOX_HIDE`, so a sandbox a worker starts
-   covers it too.
+   judge's, and the acting agent's for a package `environment.packages` names too: the agent's own, which every
+   other sandbox (the learner's, the adapter's, a task's declared tools') still covers. The run passes the list to
+   the processes it starts in `HA_SANDBOX_HIDE`, so a sandbox a worker starts covers it too.
 7. **Variables.** Only the declared ones (names or patterns such as `MWM_*`), the model key variables of the models
    this sandbox calls, and a fixed set the framework needs: `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `PYTHONPATH`,
    `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `HA_CONTEXT`, `HA_TOOL_URL`, `HA_SANDBOX_HIDE`. A Claude subscription's token
@@ -184,7 +185,10 @@ machines with different packages give different sandboxes; each start's record l
 **Scoring code inside the agent's own package is visible.** `sandbox.hide` can cover a scoring module only if the
 agent does not import it. When a benchmark's environment and scoring share one package, the agent sees the scoring:
 ServeLearnBench (`servelearnbench`), AgentDyn (its judge predicates live beside its tasks), CL-Bench (its runner
-grades each question beside the host it plays), and OfficeQA (SkillOpt's rollout imports its evaluator).
+grades each question beside the host it plays), and OfficeQA (SkillOpt's rollout imports its evaluator). Naming the
+package in both `sandbox.hide` and `environment.packages` still keeps it from the learner and from the adapter's own
+code, which run in other sandboxes; ServeLearnBench's examples do. It does not for an acting agent that runs
+commands the learner wrote: a CLI agent runs the adapter's hooks and skills' scripts in its own sandbox.
 :::
 
 :::{warning}

@@ -33,6 +33,8 @@ environment:                         # the task sandbox: the agent, MWM's venue 
                                     # (it calls the model through the launcher's wire meter): a recorded exception
 sandbox:
   enabled: true
+  hide: [servelearnbench]          # the scenario's hidden policy and its verifier: the agent imports them (it is in
+                                   # environment.packages too), the learner's and the adapter's sandboxes cover them
 trainer:
   run_name: null                   # launch.sh: <tag>
   output_dir: runs

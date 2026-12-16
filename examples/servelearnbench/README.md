@@ -16,6 +16,10 @@ pip install "git+https://github.com/Infini-AI-Lab/ServeLearnBench"      # the be
 python examples/servelearnbench/utils/benchmark/prepare.py --scenario retail_l3 --block 12   # tasks/, splits/, windows.json, the documents
 ```
 
+The package holds the scenario's hidden policy and its verifier. The configs name it in `environment.packages`
+(the benchmark's loop, which the agent runs, imports it) and in `sandbox.hide`: the learner's sandbox, and the one the
+adapter's own code runs in, cover it.
+
 Also needed for training: the Codex CLI on PATH, bubblewrap, and the key of the models' backend (`FIREWORKS_API_KEY`
 for the default, GLM 5.3 Flash on Fireworks; `MW_MODEL=<backend>/<model id>` binds another, for a local server
 `MW_MODEL=vllm/... VLLM_BASE_URL=http://127.0.0.1:8000/v1`; see

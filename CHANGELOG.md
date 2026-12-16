@@ -478,6 +478,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Fixed
 
+- ServeLearnBench's learner could read the scenario's hidden policy and verifier: `servelearnbench`, installed beside
+  the framework, was shown in every sandbox, and its agent imports it, so `sandbox.hide` could not cover it (#148). A
+  package `sandbox.hide` and `environment.packages` both name is now the agent's own: the acting agent's sandbox
+  shows it, and every other sandbox but the judge's covers it, the learner's, the one the adapter's own code runs in
+  and a task's declared tools' among them. It suits an agent that runs none of the learner's commands, as
+  ServeLearnBench's loop: a CLI agent runs the adapter's hooks and skills' scripts in its own sandbox, which shows the
+  package. Both ServeLearnBench configs name it there.
 - Continual Harness and Harness² now declare the adapter parts they write (`needs: [llm, skills, agents]` and
   `needs: [skills, agents, hooks]`), so a run whose acting agent does not take them (`react`) is refused before it
   starts, instead of running a harness whose skills and sub-agents the acting agent drops.
