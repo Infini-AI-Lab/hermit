@@ -159,6 +159,18 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
   functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
   (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
+- RHO (`evolver.name: rho`, [arXiv:2606.16458](https://arxiv.org/abs/2606.16458); `docs/methods/rho.md`): HELIX's
+  reflective evolution of a multi-file robot policy repository, one generation per training step, with HELIX's own
+  code (helix-evo 0.4.0, pinned in the `rho` dependency group) called at its seams: the instance-level Pareto
+  frontier, the parent selection, the stratified minibatch sampler, the acceptance criteria and the mutation prompt.
+  A coding-agent mutator session edits the parent's repository with a simulator workspace per training task on its
+  training seeds; the child is gated on the paired minibatch, then on the staged validation. The `rho` template is the
+  repository (`solver/main.py` `run(task)` and its modules), bundled into one cap-harness program, which the acting
+  function (`hermit.agent.evolver.methods.rho.policy:run`) hands to the engine's judge: one run per episode, no model.
+  `examples/libero/rho/` runs the paper's two lanes on LIBERO-Object, -Goal and -Spatial (1,290 training and 210
+  validation instances, seeds 51-93 and 94-100) and tests on LIBERO-Pro's 60 swap and task perturbations of the three
+  (seeds 1-50); `rows.py` writes its rows and splits. The cap-harness judge gives a row with `diagnostics: true` the
+  runs' evidence as `side_info` (each seed's outcome and call trace); other rows are scored as before.
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter

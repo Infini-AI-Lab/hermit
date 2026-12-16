@@ -1,0 +1,61 @@
+# RHO on LIBERO (arXiv:2606.16458 A.2.7), the second lane of the reported run: a new search re-seeded from the first
+# lane's final adapter (run.yaml's run, `start_from`), with the warm-restart changes: ties admitted
+# (improvement_or_equal), the staged validation on the first 45 validation ids, two tasks of one instance per
+# minibatch; 32 generations (63 with the first lane). Same splits as run.yaml (tasks.sh). Run after run.yaml:
+#   ASPIRE_CONFIG=run_warm.yaml ./launch.sh
+#   ASPIRE_CONFIG=run_warm.yaml ./launch.sh eval --adapter final      # LIBERO-Pro, 60 tasks x seeds 1-50
+data:
+  tasks: tasks
+  view: ../../cap_harness/utils/agent/fields.py:task_row
+  train: splits/train.txt           # 30 tasks x seeds 51-93
+  val: splits/val.txt               # 30 tasks x seeds 94-100, listed seed by seed: the first 45 cover every task
+  test: splits/test.txt             # LIBERO-Pro: 60 tasks x seeds 1-50
+  step_size: 2
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
+task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
+start_from: $ASPIRE_OUT/rho-libero/checkout   # the first lane's final adapter (its run's checkout)
+agent:
+  name: hermit.agent.evolver.methods.rho.policy:run
+  concurrency: 4
+  params: {max_steps: null}
+environment: {}
+judge:
+  path: ../../cap_harness/utils/benchmark/judge.py
+template: rho
+evolver:
+  name: rho
+  base: codex
+  model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
+  codex: {web_search: false}
+  params:
+    objective: objective.md
+    background: background.md
+    reaas:
+      engine: ../../cap_harness/utils/agent/task.py
+      rows: splits/reaas.jsonl
+      root: $ASPIRE_OUT/actor-logs
+      aspire_root: $ASPIRE_ROOT
+      aspire_docs: $ASPIRE_DOCS
+    minibatch_size: 2
+    batch_sampler: stratified
+    num_sampled_groups: 2
+    num_examples_per_group: 1
+    frontier_type: instance
+    candidate_selection_strategy: pareto
+    acceptance_criterion: improvement_or_equal
+    val_stage_size: 45
+    perfect_score_threshold: 1.0
+    max_generations: 32
+    max_turns: 150
+    rng_seed: 0
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rho-libero-warm
+  epochs: 1
+  allow_early_stop: true
+  call_timeout_min: 720
+  budget: {usd: 1500, hours: 600}
+eval:
+  repeats: 1
