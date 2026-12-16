@@ -118,4 +118,8 @@ scripts/bootstrap_graspnet.sh
 
 Use SAM3 for segmentation and start Contact-GraspNet on port 8115 alongside the other services.
 Run one method at a time per checkout to avoid overwriting shared task files.
-The ASPIRE smoke test uses seeded scenes. The comparison above used saved initial states 0–9.
+
+### Initial states
+
+The ASPIRE, RHO and CaP-Agent0 examples use `--init-mode seeded`. Different seeds can produce the same
+layout. All seven runs in the comparison used saved initial states 0–9 for evaluation.
