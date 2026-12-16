@@ -186,6 +186,32 @@ def test_the_judge_runs_where_its_mode_says(tmp_path, monkeypatch):
         agent.close()
 
 
+def test_a_hidden_package_the_task_imports_is_shown_to_the_task_alone(tmp_path, monkeypatch):
+    """#148: ServeLearnBench's agent imports the package that holds the scenario's hidden policy and verifier, which
+    every sandbox showed, the learner's too. Named in both sandbox.hide and environment.packages it is the task's own:
+    the task sandbox (its agent, a task's declared tools) shows it, and the learner's, the one the adapter's own code
+    runs in and a template's tools' cover it. A module the run hides by itself stays covered everywhere."""
+    from hermit.adapter.session import _adapter_sandbox
+    from hermit.trainer.trainer import Trainer
+    fake_bwrap(monkeypatch)
+    monkeypatch.setenv(sandbox_module.ENV_HIDE, "")                     # restored after the run's set_hidden
+    config = Config.load(sandboxed_task(tmp_path, packages=["pytest"]), ["sandbox.hide=[pytest, _pytest.python]"])
+    package = set(sandbox_module.hidden_paths(["pytest"]))
+    module = sandbox_module.hidden_paths(["_pytest.python"])
+    pipeline, close = agent_pipeline(config, "rollout", records=None)  # sets the run's hide list
+    trainer = Trainer(config, log=lambda *_: None)
+    try:
+        assert isinstance(pipeline, SandboxedAgent) and pipeline.sandbox.hide == module
+        runner = ToolRunner(config, records=None, work_root=tmp_path / "calls")
+        assert runner.task_box.hide == module and set(runner.box.hide) == {*package, *module}
+        assert set(_adapter_sandbox().hide) == {*package, *module}          # a worker's Session: the run's list
+        trainer._prepare()
+        assert set(trainer.sandbox.hide) == {*package, *module}             # the learner's
+    finally:
+        trainer._close_sandboxes()
+        close()
+
+
 def test_a_sanitized_copy_drops_what_leaves_it(tmp_path):
     src = tmp_path / "src"
     (src / "out").mkdir(parents=True)

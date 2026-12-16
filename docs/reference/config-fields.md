@@ -162,7 +162,7 @@ Checkpoint frequency controls tags; completed steps still have records and accep
 | `judge.collect` | list / [] | `separate`: paths of the agent's work directory carried to the judge |
 | `sandbox.enabled` | boolean / true | False runs everything unconfined |
 | `sandbox.enforce` | string / `required` | `required` or `best_effort` (run unconfined without bubblewrap, recorded) |
-| `sandbox.hide` | list / [] | Modules or packages of the framework's environment covered in every sandbox but the judge's |
+| `sandbox.hide` | list / [] | Modules or packages of the framework's environment covered in every sandbox but the judge's (and the task sandbox's, for a package `environment.packages` names too) |
 | `sandbox.evolver.allowed_hosts` | list / [] | More hosts the learner reaches, through the proxy |
 | `sandbox.evolver.env` | list / [] | Variables passed to the learner (names or patterns) |
 | `sandbox.evolver.resources` | mapping / {} | `memory_mb`, `file_mb`, `cpu_s` per process (positive whole numbers; null: no limit) |

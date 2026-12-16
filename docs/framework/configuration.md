@@ -92,7 +92,8 @@ in-flight work can overshoot it. Dollar accounting needs reported usage and appl
 
 Every process the framework starts runs in a sandbox ([how it works](../guides/sandbox.md),
 [design](../developer/sandbox-design.md)). It requires Linux and bubblewrap. Each sandbox is an allowlist: inside, only what is declared exists, besides the Python environment the
-framework runs in (shown as installed; `sandbox.hide` covers a module of it in every sandbox but the judge's).
+framework runs in (shown as installed; `sandbox.hide` covers a module of it in every sandbox but the judge's, and a
+package `environment.packages` names too in every sandbox but the judge's and the task sandbox).
 Only the Trainer, `eval` and `check` themselves stay outside, holding the data, the answers, the run records and the
 model keys.
 
@@ -155,7 +156,7 @@ token passes by name with each session).
 | `sandbox.enabled` | False runs everything unconfined (warned; not for reported results). |
 | `sandbox.enforce: required` | Default. Refuse to run when bubblewrap is missing. |
 | `sandbox.enforce: best_effort` | Run unconfined when bubblewrap is missing, and record that the sandbox was not applied. |
-| `sandbox.hide` | Modules or packages of the framework's environment (`pkg.scoring`) covered in every bubblewrap sandbox but the judge's: a benchmark's scoring code the agent does not import. Each must be installed, not from a zip or wheel. A container (`environment.image`, `llm.cli` with `isolation: container`) holds its own image's copies, which it does not reach. |
+| `sandbox.hide` | Modules or packages of the framework's environment (`pkg.scoring`) covered in every bubblewrap sandbox but the judge's: a benchmark's scoring code the agent does not import. Each must be installed, not from a zip or wheel. A package `environment.packages` names too (`servelearnbench` in both) is the task's own: the task sandbox (its agent and a task's declared tools) shows it, and the learner's and the adapter's sandboxes cover it (a benchmark whose agent imports its scoring). A container (`environment.image`, `llm.cli` with `isolation: container`) holds its own image's copies, which it does not reach. |
 | `sandbox.evolver.allowed_hosts` | More hosts the learner may reach, through the allowlist proxy. |
 | `sandbox.evolver.env` | Environment variables passed to the learner's sessions (names or patterns); its models' key variables pass by themselves. |
 | `sandbox.evolver.resources` | `memory_mb`, `file_mb`, `cpu_s` per process (positive whole numbers; null: no limit). |

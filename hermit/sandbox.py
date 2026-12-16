@@ -7,8 +7,8 @@ installed, never what their .pth files add beside them: an editable install's ch
 names besides it, the hermit package itself (not the checkout it lives in) when `framework`, the started program's own
 installation and the granted paths. Read-write: the granted writable paths. Under names of their own: the binds (the
 evolver's layout). One thing is shown and then covered: what `hide` names (the run's sandbox.hide, a module or package
-in the environment that only the judge may read) and, without `framework`, a hermit package installed in the
-environment, each replaced by an empty file or directory.
+in the environment that only the judge may read, and the task sandbox when environment.packages names it too) and,
+without `framework`, a hermit package installed in the environment, each replaced by an empty file or directory.
 
 network: isolated gives the process its own network namespace with loopback only. The only ways out are the forwarded
 ports: the sandbox's own (`forward`: a model server or meter on the loopback), the ones the caller names (a tool

@@ -268,6 +268,18 @@ def run_secrets(config) -> list[Path]:
     return [*hard, *([runs] if runs is not None else [])]
 
 
+def task_hidden(config) -> list[Path]:
+    """What sandbox.hide covers in the task sandbox (its agent and a task's declared tools): all of it but a package
+    environment.packages names too (`servelearnbench` in both), which the task's own code imports: a benchmark whose
+    environment and scoring are one package. Every other sandbox but the judge's covers it: the learner's, and the
+    adapter's, where code the learner wrote runs (they take the run's whole list, set_hidden)."""
+    d = config.data
+    names = d["sandbox"].get("hide") or []
+    own = {re.sub(r"[-.]+", "_", str(p)).lower() for p in d["environment"].get("packages") or []}
+    shown = set(hidden_paths([n for n in names if n.lower() in own]))
+    return [p for p in hidden_paths(names) if p not in shown]
+
+
 def config_paths(config, where: str, values) -> list[Path]:
     """Paths from the config; one naming an unset variable is an error, not a path that quietly binds nothing."""
     out = []
@@ -558,7 +570,8 @@ class SandboxedAgent:
             self.spec, enforce=self.enforce, records=records, role=role,
             probe_absent=[*HOME_SECRETS, *run_secrets(config)], extra_readable=program,
             extra_writable=[self.plan] if self.plan is not None else [], extra_env=model_keys,
-            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])])
+            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])],
+            hide=task_hidden(config))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 
@@ -1069,7 +1082,7 @@ class ToolRunner:
                                 env_allow=["PYTHONPATH", *(envc.get("env") or [])], enforce=enforce,
                                 packages=list(envc.get("packages") or []), record_dir=records, probe_absent=probe,
                                 limits=dict(envc.get("resources") or {}), gpu=gpu_list(envc.get("gpu")),
-                                role="task-tool")
+                                hide=task_hidden(config), role="task-tool")
         self.timeout = float(d["trainer"].get("call_timeout_min") or 60) * 60
         self._recheck = Recheck([*readable, *writable])          # a task tool's grants, searched again
 

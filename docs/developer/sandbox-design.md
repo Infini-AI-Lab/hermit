@@ -59,7 +59,9 @@ use), a `separate` judge in a sanitized copy of the collected paths, so the orig
   by an empty file and its package's `__pycache__` by an empty directory (a cache the judge's import writes later
   lands there too). The Trainer passes it to the processes it starts in `HA_SANDBOX_HIDE`, so the adapter's sandbox a
   worker starts covers it too. It suits a scoring module the agent does not import; a benchmark whose agent imports
-  its scorer (below) cannot hide it.
+  its scorer (below) cannot hide it from the agent, only from the learner: a package `environment.packages` names
+  too is the task's own (`isolate.task_hidden`), shown in the task sandbox (its agent's and a task's declared
+  tools') and covered in every other sandbox but the judge's.
 - The granted paths, read-only or read-write, at their own location; binds (`Bind(source, target, writable)`) show a
   path under a name of its own. A `layout` (outside root, inside root) names the working directory a learner is told.
 - Paths under a bound source are translated in the command, the environment and `--chdir`; `relative()` writes them
@@ -222,7 +224,8 @@ check (`spec`) and host-side renders run the adapter's modules in the same stric
 - What a sandbox can import depends on the framework's environment: two machines with different packages installed
   give different sandboxes (each start's record lists what was bound). A benchmark package installed there is shown
   unless `sandbox.hide` names its scoring module; OfficeQA's agent imports SkillOpt's scorer
-  (`skillopt.envs.officeqa.rollout` imports `evaluator`), so it stays shown.
+  (`skillopt.envs.officeqa.rollout` imports `evaluator`), so it stays shown. ServeLearnBench's examples name
+  `servelearnbench` in both `sandbox.hide` and `environment.packages`: its agent reads it, its learner does not.
 
 ## Verification
 

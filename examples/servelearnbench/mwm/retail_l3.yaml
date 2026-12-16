@@ -34,6 +34,8 @@ environment:                         # the task sandbox: the agent, MWM's venue 
   env: ["SLB_*"]                     # the launcher's settings; SLB_API_KEY is the benchmark's own client's key
                                     # (it calls the model through the launcher's wire meter): a recorded exception
 sandbox:
+  hide: [servelearnbench]          # the scenario's hidden policy and its verifier: the agent imports them (it is in
+                                   # environment.packages too), the learner's and the adapter's sandboxes cover them
   evolver:
     env: [MW_TOOLSRV]
 trainer:
