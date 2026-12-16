@@ -11,7 +11,7 @@ Pick a recipe by the task and evaluation protocol. Recipes specify actual integr
 | [AgentDojo](agentdojo.md) | Pinned official checkout, frozen payload logs, Docker, model access | SHE, EvoSafeHarness | Matched victim and grouped frozen TEST comparison; native utility/ASR and explicit error denominators |
 | [AgentDyn](agentdyn.md) | Pinned AgentDyn checkout, prepared frozen cases, model access | EvoSafeHarness | Defense bundle search with separate utility and ASR denominators |
 | [ServeLearnBench](servelearnbench.md) | Benchmark package, Linux learner environment, model access | MWM; prompt-only comparison configs | Ordered serving episodes and per-window held-out tests |
-| [CL-Bench](clbench.md) | CL-Bench and MetaWorld checkouts, venue environments, Linux, model access | MWM, ReHarness; prompt-only comparison configs | Persistent environment learning over ordered database/poker streams |
+| [CL-Bench](clbench.md) | continual-learning-bench at `5f8c50e` with the examples' patch, venue environments, Linux, model access | MWM, ReHarness; prompt-only comparison configs | Persistent environment learning over ordered database/poker streams |
 | [Lean collaboration](lean-collaboration.md) | Lean/Mathlib, agent hosts, team service | Existing adapter | Multi-agent consumption with shared tools and state |
 
 Before a recipe, the offline [Quick Start](../get-started/quickstart.md) and

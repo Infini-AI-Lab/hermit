@@ -27,6 +27,8 @@ def fnmatch(path: str, pattern: str) -> bool:
 # group -> the paths (patterns, as `fnmatch` above reads them) that are the method's own
 METHODS = {
     "aspire": ["hermit/agent/evolver/methods/aspire/*", "hermit/adapter/templates/aspire/*", "examples/*/aspire/*"],
+    "cap_agent0": ["hermit/agent/evolver/methods/cap_agent0/*", "hermit/adapter/templates/cap_agent0/*",
+                   "examples/*/cap_agent0/*"],
     "she": ["hermit/agent/evolver/methods/she/*", "hermit/adapter/templates/she/*", "examples/*/she/*"],
     "ace": ["hermit/agent/evolver/methods/ace/*", "hermit/adapter/templates/ace/*", "examples/*/ace/*"],
     "ahe": ["hermit/agent/evolver/methods/ahe_adapter/*", "hermit/adapter/templates/ahe/*",
@@ -48,6 +50,10 @@ METHODS = {
                   "examples/*/reharness/*"],
     "rrsi_adapter": ["hermit/agent/evolver/methods/rrsi_adapter/*", "hermit/adapter/templates/rrsi_adapter/*",
                      "examples/*/rrsi_adapter/*"],
+    "rats": ["hermit/agent/evolver/methods/rats/*", "hermit/adapter/templates/rats/*", "examples/*/rats/*"],
+    "rax": ["hermit/agent/evolver/methods/rax/*", "hermit/adapter/templates/rax/*", "examples/*/rax/*",
+            "docs/methods/rax.md"],                    # its fidelity table names the vendored files the tests pin
+    "rho": ["hermit/agent/evolver/methods/rho/*", "hermit/adapter/templates/rho/*", "examples/*/rho/*"],
 }
 # group -> the other groups whose tests read its files (tests/core/test_selection.py finds a method's tests naming
 # another group's directory)

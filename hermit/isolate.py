@@ -49,9 +49,9 @@ from hermit.agent.base.credentials import held
 from hermit.agent.base.cli import CLIS
 from hermit.agent.base.endpoint import cli_endpoint, endpoint_spec
 from hermit.redact import redact_name, redact_tree
-from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, framework_env,
-                            gpu_list, hidden_paths, model_access, network_mode, owner_readable, package_closure,
-                            program_paths, sandbox_fault, sanitized_copy, set_hidden)
+from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, cache_dirs,
+                            framework_env, gpu_list, hidden_paths, model_access, network_mode, owner_readable,
+                            package_closure, program_paths, sandbox_fault, sanitized_copy, set_hidden)
 from hermit.environment.bwrap import task_sandbox
 from hermit.environment.spec import EnvironmentSpec
 from hermit.task import RunOutput, load_callable, output_record
@@ -266,6 +266,20 @@ def run_secrets(config) -> list[Path]:
     directory that holds a bound path)."""
     hard, runs = _secrets(config)
     return [*hard, *([runs] if runs is not None else [])]
+
+
+def task_hidden(config) -> list[Path]:
+    """What sandbox.hide covers in the agent's task sandbox: all of it but a package environment.packages names too
+    (`servelearnbench` in both), which the agent's own code imports: a benchmark whose environment and scoring are one
+    package. A module of it named by itself stays covered. Every other sandbox but the judge's covers the package:
+    the learner's, the adapter's, where code the learner wrote runs, and a task's declared tools, which the learner
+    calls (they take the run's whole list, set_hidden). Such a module's __pycache__ is made here: the run's list
+    names the package's directory alone."""
+    d = config.data
+    own = {re.sub(r"[-.]+", "_", str(p)).lower() for p in d["environment"].get("packages") or []}
+    hidden = hidden_paths([n for n in d["sandbox"].get("hide") or [] if n.lower() not in own])
+    cache_dirs(hidden)
+    return hidden
 
 
 def config_paths(config, where: str, values) -> list[Path]:
@@ -558,7 +572,8 @@ class SandboxedAgent:
             self.spec, enforce=self.enforce, records=records, role=role,
             probe_absent=[*HOME_SECRETS, *run_secrets(config)], extra_readable=program,
             extra_writable=[self.plan] if self.plan is not None else [], extra_env=model_keys,
-            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])])
+            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])],
+            hide=task_hidden(config))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 

@@ -85,7 +85,8 @@ sandbox:                       # docs/developer/sandbox-design.md
   enabled: true                # false: everything the run starts runs unconfined (a warning; not for reported results)
   enforce: required            # required: refuse to run without bubblewrap | best_effort: run unconfined, recorded
   hide: []                     # modules or packages of the framework's environment covered in every sandbox but the
-                               # judge's (a benchmark's scoring the agent does not import): `pkg.scoring`
+                               # judge's (a benchmark's scoring the agent does not import): `pkg.scoring`; one that
+                               # environment.packages names too, the agent's task sandbox shows (it imports it)
   evolver:                     # the learner's sandbox: a fixed layout under /w, its models, the tool endpoint
     allowed_hosts: []          # more hosts the learner may reach, through the allowlist proxy
     env: []                    # environment variables passed to the learner's sessions (its models' keys pass anyway;

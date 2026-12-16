@@ -1,0 +1,22 @@
+description: >-
+  CaP-Agent0's automatic skill-library synthesis (CaP-X, arXiv:2603.22435, §4.1; capgym/cap-x): the functions that
+  recur in successful programs, pooled and filtered with cap-x's compile code and curated by the run's model with
+  cap-x's skill-library prompt, become the library the CaP-Agent0 actor's programs call. `setting: paper` runs the
+  paper's single synthesis pass over the collection rollouts at the epoch's end; `setting: continual` (ours)
+  synthesizes again after every step from every successful trial so far and keeps the library that scores best on
+  the validation tasks.
+class: evolver.py:CapAgent0Evolver
+needs: [llm, context_tool]     # the curation calls the run's model (ctx.agent); the library reaches the actor through
+                               # its context tool
+params:
+  setting: continual           # paper: one synthesis at the epoch's end | continual: one after every step (ours)
+  min_occurrences: 2           # cap-x compile_skill_library.py --min-occurrences (default 2)
+  success_score: 1.0           # a trial counts as successful at this judge score (cap-x: task_completed)
+  select: validation           # continual: the best validation mean of the libraries (and the starting one) | last
+  max_tokens: 20480            # the curation request's (cap-x sends none; an endpoint's default may cut the library
+                               # short): the acting calls' cap-x default
+  temperature: null            # null: the endpoint's default (cap-x sends none)
+  engine: null                 # the engine's sim.py (relative to the config): its own validator, on the benchmark's
+                               # Python, checks each library before it is kept (null: the template's check alone)
+  aspire_root: null            # the engine's ASPIRE checkout (null: ASPIRE_ROOT)
+  benchmark: libero-pro        # the engine's benchmark, whose venv's Python the validator runs on

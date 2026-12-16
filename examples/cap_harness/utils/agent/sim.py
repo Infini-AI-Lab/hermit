@@ -42,7 +42,7 @@ try:
     _ProgramValidator().visit(ast.parse(src))
 except (SyntaxError, ValueError) as exc:
     print(f"{type(exc).__name__}: {exc}")
-    sys.exit(1)
+    sys.exit(65)  # Distinct from interpreter, import and sandbox startup errors.
 """
 
 
@@ -243,20 +243,27 @@ class Engine:
             env[key] = os.path.expandvars(os.path.expanduser(value))
         return env
 
-    def validate(self, program: Path) -> str | None:
+    def validate(self, program: Path, *, strict: bool = False) -> str | None:
         """The sandbox's own static check of a program (ASPIRE's _ProgramValidator): None, or why it is refused."""
         box, args, env = confine([str(self.python), "-c", _VALIDATE, str(program)], root=self.root, env=self._env(),
                                  readable=[Path(program).parent], gpu=[], hidden=self.hidden, record_dir=self.records)
         try:
             done = subprocess.run(args, capture_output=True, text=True, cwd=self.root, env=env, timeout=300)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if strict:
+                raise RuntimeError("program validator timed out") from exc
             return None   # the check could not run in time: the sweep's own validation still refuses a bad program
         finally:
             box.close()
-        return None if done.returncode == 0 else (done.stdout.strip() or done.stderr.strip()[-2000:])
+        if done.returncode == 0:
+            return None
+        diagnostic = done.stdout.strip()
+        if strict and not (done.returncode == 65 and diagnostic.startswith(("SyntaxError:", "ValueError:"))):
+            raise RuntimeError(f"program validator failed (exit {done.returncode}): {done.stderr.strip()[-600:]}")
+        return diagnostic or done.stderr.strip()[-2000:]
 
     def run(self, program: Path, *, suite: str, seeds: list[int], out: Path, task_id: int = 0,
-            videos: bool = False) -> list[dict]:
+            videos: bool = False, strict: bool = False) -> list[dict]:
         """Run `program` on every seed; one record per seed: seed, task_success, program_ok, termination_reason,
         run_dir, error (ASPIRE's results.jsonl joined with each run's outcome.json)."""
         out.mkdir(parents=True, exist_ok=True)
@@ -315,7 +322,9 @@ class Engine:
                     f"run_dir {row['run_dir']} is not in this run's output"
                 outcome = _read_json(Path(row["run_dir"]) / "outcome.json") if inside else None
                 if outcome:
-                    record.update(task_success=bool(outcome.get("task_success")),
+                    # At a step limit, ASPIRE records null if the success check itself raised.
+                    verdict = outcome.get("task_success")
+                    record.update(task_success=verdict if strict else bool(verdict),
                                   program_ok=bool(outcome.get("program_ok")),
                                   termination_reason=outcome.get("termination_reason"),
                                   steps_executed=outcome.get("steps_executed"),

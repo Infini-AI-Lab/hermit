@@ -1,0 +1,38 @@
+# The RATs adapter (Zhang et al., "Playful Agentic Robot Learning", arXiv:2606.19419; Playful-RATs/RATs): what play
+# hands to the next task. The skill library L (skills.json, RATs' own SkillLibrary file: the primitive library L0 that
+# play starts from, then every skill the memory team admitted, with its reliability counters and tier) is what an
+# evaluation reads, frozen. What lies under state/ is the rest of RATs' play-time state, in the layout of RATs' own
+# output directory: one digest per play iteration (the task proposer's history), the failure memory M, the retry bank,
+# the proposer's object-skill counts, the curators' histories, the loop's counters and the scene the last iteration
+# left. Only the next play iteration reads it (exports.yaml: internal).
+template:
+  id: rats
+  version: "1.0"
+  contract: "2"
+  name: RATs skill library and play state
+structure:
+  learnable:
+    - path: skills.json                                  # the skill library L (RATs skill_library/library.py)
+      format: {text: true, max_bytes: 4000000}
+    - path: state/iteration_*.json                       # one digest per play iteration, as RATs' resume reads it
+      format: {text: true, max_bytes: 1000000, max_files: 2000}
+    - path: state/failure_memory/*.json                  # the failure memory M: episodes.json, lessons.json
+      format: {text: true, max_bytes: 16000000, max_files: 2}
+    - path: state/retry_bank/items.json                  # the retry bank (rats/loop/retry_bank.py)
+      format: {text: true, max_bytes: 1000000}
+    - path: state/candidate_state/object_skill_counts.json   # the novelty counts (rats/agents/curiosity_scoring.py)
+      format: {text: true, max_bytes: 1000000}
+    - path: state/memory/*.json                          # the memory and skill curators' histories
+      format: {text: true, max_bytes: 4000000, max_files: 2}
+    - path: state/loop.json                              # the counters a continuous RATs run keeps in memory
+      format: {text: true, max_bytes: 1000000}
+    - path: state/scene/*                                # the scene the last iteration left: its BDDL, scene.json
+      format: {text: true, max_bytes: 1000000, max_files: 2}
+  fixed:
+    - ADAPTER.md
+    - README.md
+    - exports.yaml
+check: .hermit/check.py:check
+# RATs' own loop reads the library (its planner ranks and renders it); a workspace or a plugin has nothing to read it,
+# so `hermit deploy` and `hermit convert` refuse these adapters.
+plugin-portable: false

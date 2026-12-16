@@ -126,7 +126,10 @@ start_meter $META_PORT "$EVOLVER_ORIGIN" "$RUNS/$TAG/meta_wire_ledger.json" "$RU
   REWRITE_DEVELOPER_ROLE=$EVOLVER_REWRITE_DEVELOPER_ROLE REWRITE_STRIP_SERVER_TOOLS=1 REWRITE_REPAIR_TOOL_ARGS=1 \
   DUMP_REJECTED="$RUNS/$TAG/rejected"
 
-stamp() { echo "$(git -C "$1" rev-parse --short HEAD)$([ -n "$(git -C "$1" status --porcelain)" ] && echo -dirty || true)"; }
+stamp() {  # a checkout's revision for the setting stamp; "unknown" for a directory that is not there (metaworld is not needed here)
+  [ -d "$1" ] || { echo unknown; return; }
+  echo "$(git -C "$1" rev-parse --short HEAD 2>/dev/null || echo unknown)$([ -n "$(git -C "$1" status --porcelain 2>/dev/null)" ] && echo -dirty || true)"
+}
 HEAD=$(stamp "$FRAMEWORK"); CLB_HEAD=$(stamp "$CLBENCH"); MW_HEAD=$(stamp "$METAWORLD")
 
 PIDS=()

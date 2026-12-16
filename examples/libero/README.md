@@ -17,9 +17,14 @@ The judge checks each program on scenes held out from development.
 | `utils/benchmark/task-info/` | What a task and its record are, for the learner |
 | `utils/launch.sh` | Starts a method folder's run: the simulator service and hermit |
 | [`aspire/`](aspire/) | The ASPIRE method (its session's task functions, verifier and coordinator are ASPIRE's own; `tasks.sh` adds its verifiers to the tasks). `run.yaml` (Object, Spatial, Goal, Long: 40 tasks), `run_90.yaml` (LIBERO-90), `run_pro.yaml` (LIBERO-Pro: 80), `run_pro_long.yaml` (LIBERO-Long-Pro), `run_luna.yaml` (`run.yaml` on Luna), `run_sample_luna.yaml` (six of the forty on Luna, for a run of a day or two), `smoke*.yaml`, `launch.sh` |
+| [`rats/`](rats/) | The RATs method on its own engine (RATs' code, its LIBERO-PRO checkout and LIBERO's fixed init states): play as training, the original LIBERO as validation, LIBERO-PRO as test. `train.yaml`, `val.yaml`, `test.yaml`, `test_full.yaml`, `smoke.yaml`, `smoke_val.yaml`, `launch.sh`, `serve.sh` |
+| [`rho/`](rho/) | The RHO method: a multi-file policy repository evolved by HELIX's reflective evolution (its own code, pinned) over Object, Goal and Spatial, tested frozen on their LIBERO-Pro perturbations; `tasks.sh` writes its instance rows and splits by seed (its README gives them). `run.yaml` and `run_warm.yaml` (the paper's two lanes), `run_luna.yaml`, `smoke.yaml`, `launch.sh` |
 | [`prompt_only/`](prompt_only/) | The prompt-only template: one `ADAPTER.md` the built-in Codex Evolver revises after each task, with the method-neutral prompt. `run.yaml`, `run_pro.yaml`, `smoke.yaml`, `smoke_luna.yaml`, `launch.sh` |
+| [`rax/`](rax/) | The RAX method on RAX's own LIBERO-PRO backend, not on the engine below: a Claude Code exploration session per task with RAX's robot tools, scored by RAX's formal batch on LIBERO's fixed initial states or LIBERO-Pro's swap states; RAX's skill library as the adapter. `run.yaml` (train, 40 tasks), `eval_val.yaml`, `eval_official.yaml`, `smoke.yaml`, its own `launch.sh`; its README gives RAX's setup and the splits |
+| [`cap_agent0/`](cap_agent0/) | CaP-Agent0 (CaP-X): its own acting agent on the engine (the multi-turn loop with visual differencing and the parallel ensemble) and the `cap_agent0` Evolver's skill library; one task row per trial (`rows.py`). `paper.yaml` (the paper's pipeline: the single-turn collection, one synthesis, CaP-Agent0 on the test), `continual.yaml` (ours: a synthesis after every step, validation-based selection), `smoke_*.yaml`, `launch.sh` |
 
-The `*_luna.yaml` configs run GPT-5.6-Luna on the machine's ChatGPT login; the others GLM 5.3 Flash on Fireworks.
+The `*_luna.yaml` configs run GPT-5.6-Luna on the machine's ChatGPT login; the others GLM 5.3 Flash on Fireworks
+(`rax/` runs Claude Code on the machine's Claude login).
 
 ## The engine and the protocol
 
@@ -46,7 +51,10 @@ pinned, the judge can score the held-out seeds 1-50 on them. ASPIRE notes that s
 distinct for every task: where a task's placement leaves little room, a held-out seed can give a development seed's
 layout.
 
-A method's number is measured the same way whatever its prompt: the workspace, `bin/sim`, the seeds, the scored
+[RATs](rats/) and [RAX](rax/) each use a separate backend. Follow each method’s README for its
+launcher, train and test splits, and initial-state settings.
+
+The cap-harness examples share the same scoring interface. The workspace, `bin/sim`, the seeds, the scored
 program (`fix_code.py`) and the judge are the engine's, and nothing of a method is in them. ASPIRE's configs give the
 session ASPIRE's own task functions (`hermit.agent.evolver.methods.aspire.actor`: the fix-loop subagent and the
 evolutionary search, whose best program it scores); `prompt_only/` gives it a method-neutral prompt
@@ -74,7 +82,7 @@ the engine's stand-in does not tell apart.
 From a method folder:
 
 ```bash
-cd examples/libero/aspire                                    # or examples/libero/prompt_only
+cd examples/libero/aspire                                    # or examples/libero/prompt_only, rho
 export ASPIRE_ROOT=/path/to/ASPIRE FIREWORKS_API_KEY=...
 ASPIRE_SIM_GPU=0 ASPIRE_CONFIG=smoke.yaml ./launch.sh        # two tasks, three seeds each
 ASPIRE_SIM_GPU=0 ./launch.sh                                 # Object, Spatial, Goal, Long

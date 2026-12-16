@@ -143,6 +143,34 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
+  library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
+  `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and
+  RAX's exploration session as task functions (`hermit/agent/evolver/methods/rax/actor.py`: RAX's start prompt and
+  workspace, RAX's MCP bridge to its frontend on the host, its relaunch policy as a Claude Code Stop hook, the
+  library's clone and RAX's `skill_library_merge`). RAX's library code is vendored unchanged with its license.
+  `examples/libero/rax/`: LIBERO's forty tasks on RAX's LIBERO-PRO backend (its host service, judge and formal
+  batch), with disjoint train, validation and test splits, a smoke and the paper's protocol.
+- CaP-Agent0 (CaP-X, arXiv:2603.22435; capgym/cap-x at acac62f): the `cap-agent0@1.0` template (the skill
+  library, `skill_library.py`, rendered by its context tool and checked against the cap-harness engine's program
+  rules), the acting agent `hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor` (cap-x's trial loop on the
+  engine: the multi-turn loop replayed per turn, the Visual Differencing Module, the parallel ensemble; every call one
+  `Direct` call), and the `cap_agent0` Evolver (cap-x's library compile, `setting: paper` for the paper's single
+  pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
+  functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
+  (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
+- RHO (`evolver.name: rho`, [arXiv:2606.16458](https://arxiv.org/abs/2606.16458); `docs/methods/rho.md`): HELIX's
+  reflective evolution of a multi-file robot policy repository, one generation per training step, with HELIX's own
+  code (helix-evo 0.4.0, pinned in the `rho` dependency group) called at its seams: the instance-level Pareto
+  frontier, the parent selection, the stratified minibatch sampler, the acceptance criteria and the mutation prompt.
+  A coding-agent mutator session edits the parent's repository with a simulator workspace per training task on its
+  training seeds; the child is gated on the paired minibatch, then on the staged validation. The `rho` template is the
+  repository (`solver/main.py` `run(task)` and its modules), bundled into one cap-harness program, which the acting
+  function (`hermit.agent.evolver.methods.rho.policy:run`) hands to the engine's judge: one run per episode, no model.
+  `examples/libero/rho/` runs the paper's two lanes on LIBERO-Object, -Goal and -Spatial (1,290 training and 210
+  validation instances, seeds 51-93 and 94-100) and tests on LIBERO-Pro's 60 swap and task perturbations of the three
+  (seeds 1-50); `rows.py` writes its rows and splits. The cap-harness judge gives a row with `diagnostics: true` the
+  runs' evidence as `side_info` (each seed's outcome and call trace); other rows are scored as before.
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
@@ -162,6 +190,15 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   cohort into a run whose learner never reads a persona. AHE-Beta's own demand and delivery Evolver (Gitea,
   OpenAgents) is in `delivery/`: its controller and worker run in the run's sandbox; run end to end once (a U4 round
   on the paper's models, its delivery bound for the next round), not evaluated.
+- RATs ([Playful Agentic Robot Learning, arXiv:2606.19419](https://arxiv.org/abs/2606.19419)): the `rats` template
+  (RATs' skill library and its play state, with a check of the library's records and code), the RATs actor
+  (`hermit.agent.evolver.methods.rats.actor:RatsActor`), which runs RATs' own `scripts/run_rats.py` on one row in
+  RATs' Python environment, in a bubblewrap sandbox of its own, its model calls metered on the host, and the `rats`
+  Evolver, which checks and applies the library and state a play iteration hands back. `examples/libero/rats/`:
+  play as training (50 iterations), the original LIBERO as validation (less play's bootstrap task, init states
+  43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
+  all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
+  with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
@@ -480,6 +517,19 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Fixed
 
+- The CL-Bench examples needed two private repositories (#146, #151). They now run from the public
+  continual-learning-bench at `5f8c50e` with `examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch` applied:
+  the changes the runs use (native tool calls, the `CLB_*` settings, the database venue's accuracy scoring), from the
+  fork the reported runs used. No MetaWorld checkout is needed: the host is ported into the examples, and the key comes
+  from `FIREWORKS_API_KEY` or `MW_KEY_FILE`. The MWM and prompt-only launchers no longer print git errors when that
+  checkout is absent.
+- ServeLearnBench's learner could read the scenario's hidden policy and verifier: `servelearnbench`, installed beside
+  the framework, was shown in every sandbox, and its agent imports it, so `sandbox.hide` could not cover it (#148). A
+  package `sandbox.hide` and `environment.packages` both name is now the agent's own: the acting agent's sandbox
+  shows it, and every other sandbox but the judge's covers it, the learner's, the one the adapter's own code runs in
+  and a task's declared tools' among them. It suits an agent that runs none of the learner's commands, as
+  ServeLearnBench's loop: a CLI agent runs the adapter's hooks and skills' scripts in its own sandbox, which shows the
+  package. Both ServeLearnBench configs name it there.
 - Continual Harness and Harness² now declare the adapter parts they write (`needs: [llm, skills, agents]` and
   `needs: [skills, agents, hooks]`), so a run whose acting agent does not take them (`react`) is refused before it
   starts, instead of running a harness whose skills and sub-agents the acting agent drops.

@@ -1,15 +1,16 @@
 # CL-Bench environment streams
 
 This integration runs database exploration and poker streams using CL-Bench's environment and MetaWorld's host
-seat. MWM maintains environment knowledge between episode blocks. These are environment integrations, not
+seat, which the examples carry (`utils/agent/host.py`). MWM maintains environment knowledge between episode blocks. These are environment integrations, not
 standalone JSONL benchmarks that can be reproduced by installing the framework alone.
 
 ## Requirements and configuration
 
 Use a Linux machine with the configured Codex learner, bubblewrap/namespace support, and the framework's
-dependencies. Provide CL-Bench and MetaWorld checkouts with their venue-specific dependencies installed.
-The models are backend references (default GLM 5.3 Flash on Fireworks); the launcher needs the backend's key
-variable (`FIREWORKS_API_KEY`, else the key file `<MWM_METAWORLD>/.fireworks`). `MW_MODEL=<backend>/<model id>`
+dependencies. Provide a checkout of [continual-learning-bench](https://github.com/pgasawa/continual-learning-bench)
+at `5f8c50e` with the examples' patch applied and its venue-specific dependencies installed (below); no MetaWorld
+checkout is needed. The models are backend references (default GLM 5.3 Flash on Fireworks); the launcher needs the
+backend's key variable (`FIREWORKS_API_KEY`, else a key file named by `MW_KEY_FILE`). `MW_MODEL=<backend>/<model id>`
 binds host and learner to another backend, `MW_HOST_MODEL` and `MW_EVOLVER_MODEL` either alone: for a local
 server, `MW_MODEL=vllm/Qwen/Qwen3-30B-A3B-Instruct-2507-FP8 VLLM_BASE_URL=http://127.0.0.1:8000/v1`
 ([Model backends](../guides/model-backends.md)).
@@ -18,15 +19,27 @@ Set paths explicitly rather than relying on the launcher's workstation defaults:
 
 ```bash
 export MWM_CLBENCH=/absolute/path/to/clbench
-export MWM_METAWORLD=/absolute/path/to/metaworld
 export MW_FRAMEWORK_PYTHON="$PWD/.venv/bin/python"
 export MW_RUNS="$PWD/.demo/clbench-runs"
 ```
 
-The CL-Bench host environment also uses the benchmark checkout's `.venv/bin/python`. For database, the launcher
-checks that the benchmark prompt contains the accuracy-scoring contract (`SCORING_UNLIMITED`). Inspect
-`examples/clbench_database/utils/benchmark/task-info/` and the task runners before starting; a vanilla checkout missing that
-contract is insufficient.
+The CL-Bench host environment also uses the benchmark checkout's `.venv/bin/python`. The upstream checkout needs the
+examples' patch,
+[`clbench-5f8c50e.patch`](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch):
+environment actions as native tool calls, the `CLB_*` settings the launchers pass (the host's calls through a metering
+relay, `CLB_API_BASE`, among them) and the database venue's accuracy-scoring contract (`SCORING_UNLIMITED`), which the
+database launcher checks for. The patch holds those files as the fork the reported runs used had them. The poker venue
+needs the `poker` extra, the database venue its `database_exploration` extra and its SQLite files (`clbench setup
+database_exploration`, from Hugging Face):
+
+```bash
+git clone https://github.com/pgasawa/continual-learning-bench "$MWM_CLBENCH"
+git -C "$MWM_CLBENCH" checkout 5f8c50e
+git -C "$MWM_CLBENCH" apply "$PWD/examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch"
+(cd "$MWM_CLBENCH" && uv sync --extra database_exploration --extra poker && .venv/bin/clbench setup database_exploration)
+```
+
+Inspect `examples/clbench_database/utils/benchmark/task-info/` and the task runners before starting.
 
 ## Prepare and launch
 
@@ -56,7 +69,7 @@ The same streams also run with ReHarness (Xiao et al., [arXiv:2610.12668](https:
 adapter is a bank of reflections, one per past instance, and before each question or hand the harness retrieves the
 five closest by the embedding of the instance's prompt and appends them to the host's context; after it, the
 Evolver revises the retrieved reflections and writes a new one. The learner is the run's `llm` tool on the host's
-model (no Codex and no MetaWorld checkout; without one, `MW_KEY_FILE` names the key file), one step per instance
+model (no Codex), one step per instance
 (`data.step_size: 1` in both venues). The launcher needs the key of the
 embedding model's backend too (`MW_EMBED_MODEL`, default Qwen3-Embedding-8B on Fireworks) and a third port,
 `WM_PORT+2`, for the embedding relay that the adapter's sandboxed reader reaches on the loopback.
@@ -175,7 +188,7 @@ Hosted models can change independently of the code, so the same commit need not 
 
 ## Preserve the protocol
 
-Record stream order, model settings, benchmark and MetaWorld revisions, learner block size, and environment reset
+Record stream order, model settings, the benchmark's revision and patch, learner block size, and environment reset
 behavior. Do not shuffle a stream or replace the benchmark protocol with a single final-adapter test.
 
 The native integrations are described in `examples/clbench_database/README.md` and

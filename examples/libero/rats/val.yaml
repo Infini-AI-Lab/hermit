@@ -1,0 +1,43 @@
+# RATs on LIBERO, validation: RATs Exec with a training run's library frozen on the validation split
+# (splits/val.txt): LIBERO's original Spatial, Object, Goal and Long suites' 40 tasks less play's bootstrap task
+# (libero_spatial task 0, which play may practise), init states 43-49 (seven trials a task, 273 in all). No validation
+# row is a test row or a task play practises, but the test split is LIBERO-PRO's perturbations of these tasks
+# (test.yaml): a `_swap` test task keeps its original's instruction and goal, so most validation tasks have a test
+# twin. RATs itself has no validation step; use these to compare snapshots or settings, not as a held-out estimate of
+# the test. Started by launch.sh:
+#   ./launch.sh val --adapter final
+#   ./launch.sh val --adapter rats-libero/ckpt-step-20     # a snapshot (train.yaml's save_freq)
+data:
+  tasks: tasks                      # written by launch.sh (rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written
+  train: splits/train.txt           # unused by eval (a config names its training split)
+  test: splits/val.txt             # original LIBERO, 39 tasks, init states 43-49
+  step_size: 1
+  shuffle: false
+task_info: task-info
+agent:
+  name: hermit.agent.evolver.methods.rats.actor:RatsActor
+  concurrency: 4                    # RATs jobs at once: GPUs x per_gpu
+  params:
+    rats_root: $RATS_ROOT           # RATs' checkout with its venv (README.md), at the commit launch.sh pins
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash   # every RATs role; it must take images
+    effort: medium                  # each request's reasoning_effort: the first-evaluation row's (RATs' own is low)
+    gpus: $RATS_GPUS                # the GPUs RATs renders LIBERO on (the N of /dev/nvidia<N>)
+    per_gpu: 2
+judge:
+  path: judge.py                    # on the host: the trials' native success, from RATs' process
+template: rats
+evolver:
+  name: rats
+environment:
+  runner: host                      # the actor renders on a GPU and confines RATs in a sandbox of its own
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rats-libero                   # the training run whose adapters this evaluates (--adapter final, ckpt tags)
+  epochs: 1
+  call_timeout_min: 30
+  budget: {usd: 300, hours: 400}
+eval:
+  repeats: 1

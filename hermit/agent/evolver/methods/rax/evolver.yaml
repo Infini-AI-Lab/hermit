@@ -1,0 +1,8 @@
+description: >-
+  RAX's continual learning (arXiv:2610.22496 §3.4; robot-agent-exploration/rax real/rainbow 36c926c): no learner
+  model. Each step takes in what the step's sessions merged into their clones of the skill library, with RAX's own
+  merge (every changed skill's format and evidence checked again, then a git merge into the library's main), as RAX's
+  harness merges a session's branch; the merged library is the next adapter.
+class: evolver.py:RaxEvolver
+needs: []               # the library's clone and merge tool are the RAX task functions' (actor.py)
+params: {}
