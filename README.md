@@ -188,7 +188,7 @@ Train and evaluate harness adapters on benchmarks using different evolution meth
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/gepa.html">GEPA</a></td>
-<td><a href="examples/officeqa/gepa/">OfficeQA</a></td>
+<td><a href="examples/officeqa/gepa/">OfficeQA</a> · <a href="examples/hotpotqa/gepa/">HotpotQA</a></td>
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/harness2.html">Harness²</a></td>

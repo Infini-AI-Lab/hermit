@@ -28,13 +28,14 @@ examples/<task>/
 
 ## Recipes
 
-Each of these runs a task end to end and reports a number: its README gives the commands, the result table and
-how the number was measured, and the method folders hold the trained adapters where they are included, each with
-a `.hermit/CARD.md`.
+Each of these runs a task end to end and reports a number, unless its row says it has no result table: its README gives
+the commands, the result table and how the number was measured, and the method folders hold the trained adapters where
+they are included, each with a `.hermit/CARD.md`.
 
 | Folder | Task | Agent | Methods |
 |---|---|---|---|
 | [`officeqa/`](officeqa/) | OfficeQA Full in the SkillOpt paper's setting: questions about U.S. Treasury Bulletins, its 50 / 24 / 172 split, exact match | `OfficeQAAgent`: SkillOpt's own rollout, GLM 5.3 Flash, in direct chat or SkillOpt's Codex harness; a second results column with Codex + GPT-5.6-Luna acting and learning on a ChatGPT login (`*_luna.yaml`) | [`gepa`](officeqa/gepa/), [`skillopt`](officeqa/skillopt/), [`harness2_stream`](officeqa/harness2_stream/) (Harness², the paper's per-question protocol, with Codex as the acting agent), [`continual_harness`](officeqa/continual_harness/) (Continual Harness, Codex as the acting agent), [`reharness`](officeqa/reharness/) (ReHarness, Codex as the acting agent), [`meta_harness_adapter`](officeqa/meta_harness_adapter/) (Meta-Harness Adapter, Codex as the acting agent), [`ace`](officeqa/ace/) (ACE, Codex + GPT-5.6-Luna), [`ahe_adapter`](officeqa/ahe_adapter/) (AHE Adapter, Codex as the acting agent), [`rrsi_adapter`](officeqa/rrsi_adapter/) (RRSI Adapter, Codex + GPT-5.6-Luna acting and learning) |
+| [`hotpotqa/`](hotpotqa/) | HotpotQA's distractor setting on the GEPA paper's questions: ten paragraphs and a two-hop question, 150 / 300 / 300 split, exact match (no result table) | `react` with no tools, GLM 5.3 Flash, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`) | [`gepa`](hotpotqa/gepa/) |
 | [`clbench_database/`](clbench_database/) | The CL-Bench database exploration stream (accuracy) | `CLBenchDatabaseAgent`: metaworld's host seat in CL-Bench's loop | [`prompt_only`](clbench_database/prompt_only/), [`mwm`](clbench_database/mwm/), [`reharness`](clbench_database/reharness/) |
 | [`clbench_poker/`](clbench_poker/) | The CL-Bench exploitable-poker stream (bb/hand) | `CLBenchPokerAgent` | [`prompt_only`](clbench_poker/prompt_only/), [`mwm`](clbench_poker/mwm/), [`reharness`](clbench_poker/reharness/) |
 | [`servelearnbench/`](servelearnbench/) | A ServeLearnBench scenario: serving stream, per-window tests | `ServeLearnBenchAgent`: the benchmark's own loop | [`prompt_only`](servelearnbench/prompt_only/), [`mwm`](servelearnbench/mwm/) |

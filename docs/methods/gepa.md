@@ -19,7 +19,9 @@ data:
 ```
 
 Add this to a complete task config with `llm` credentials. The
-[OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations.
+[OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations, and so has
+[`examples/hotpotqa/`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/hotpotqa), on the GEPA paper's
+HotpotQA questions.
 
 ## One framework step
 
