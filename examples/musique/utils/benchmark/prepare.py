@@ -8,7 +8,9 @@
         their SHA-256 either way, which is that of the two files in the release's own musique_v1.0.zip
 
 The test questions are the development set, whole: the release keeps the test set's answers to its leaderboard. The
-training and validation questions are the first 150 and the next 300 of random.Random(1).sample(<training set>, 450).
+training questions are the first 150 of the training set shuffled with random.Random(1), and the validation questions
+the next 300 in that order that share no single-hop question with them: MuSiQue composes its questions from single-hop
+questions and keeps its development set's out of its training set, which this keeps between training and validation.
 
 Writes here (utils/benchmark/): tasks/ (one task directory per question in Harbor's format: instruction.md, the
 paragraphs and the question; task.toml, no network; no tests/: the judge, judge.py, runs on the host on the answers
@@ -55,9 +57,20 @@ def read(path: Path) -> dict[str, dict]:
         return {row["id"]: row for row in map(json.loads, f)}
 
 
-def draw(train: list[str], dev: list[str]) -> dict[str, list[str]]:
-    drawn = random.Random(1).sample(train, TRAIN + VAL)
-    return {"train": drawn[:TRAIN], "val": drawn[TRAIN:], "test": list(dev)}
+def hops(row: dict) -> set:
+    """The ids of the single-hop questions a question is composed of."""
+    return {step["id"] for step in row["question_decomposition"]}
+
+
+def draw(train: dict[str, dict], dev: list[str]) -> dict[str, list[str]]:
+    """The splits from the training set's rows by id, in the file's order, and the development set's ids."""
+    order = random.Random(1).sample(list(train), len(train))
+    picked = order[:TRAIN]
+    used = set().union(*(hops(train[i]) for i in picked))
+    val = [i for i in order[TRAIN:] if not hops(train[i]) & used][:VAL]
+    if len(val) < VAL:
+        raise SystemExit(f"only {len(val)} validation questions share no single-hop question with the training set")
+    return {"train": picked, "val": val, "test": list(dev)}
 
 
 def user_message(row: dict) -> str:
@@ -82,8 +95,10 @@ def write(here: Path, splits: dict[str, list[str]], rows: dict[str, dict]) -> No
     (here / "splits").mkdir(parents=True)
     private = here / ".private"
     private.mkdir(mode=0o700, exist_ok=True)
+    private.chmod(0o700)                       # also when an earlier copy was looser
     answers = private / "answers.jsonl"
     answers.touch(mode=0o600)
+    answers.chmod(0o600)
     with open(answers, "w", encoding="utf-8") as f:
         for tid in (i for ids in splits.values() for i in ids):
             write_task(here / "tasks" / tid, user_message(rows[tid]), environment={"network_mode": "no-network"})
@@ -98,7 +113,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("~/.cache/hermit/datasets/musique"))
     args = parser.parse_args()
     train, dev = (read(fetch(args.data.expanduser(), name, sha256)) for name, sha256 in FILES.items())
-    splits = draw(list(train), list(dev))
+    splits = draw(train, list(dev))
     write(HERE, splits, {**train, **dev})
     print({name: len(ids) for name, ids in splits.items()})
 

@@ -39,15 +39,15 @@ hermit eval  --config examples/musique/gepa/run.yaml --adapter none     # no ada
 ```
 
 For GPT-5.6-Luna, the same commands with `smoke_luna.yaml` and `run_luna.yaml`. Exact match is `mean_score` in
-`gepa/runs/<run name>/eval/<adapter>/summary.json`; each question's token F1 (`f1`) and number of hops (`hops`) are in
-the judge's result in `results.jsonl` beside it.
+`gepa/runs/<run name>/eval/<adapter>/summary.json`; each question's token F1 (`f1`) and number of hops (`hops`) are
+under `judge.extra` in `results.jsonl` beside it.
 
 ## Protocol
 
 | | |
 |---|---|
-| Questions | Test: the official development set, whole (the test set's answers are its leaderboard's only). Training and validation: 450 questions of the official training set drawn with seed 1, in the sizes of the GEPA paper's HotpotQA split. Neither repeats a test question |
-| Hops | 2 / 3 / 4 hops: 100 / 41 / 9 in training, 222 / 64 / 14 in validation, 1,252 / 760 / 405 in test: the development set has more long questions than the training set |
+| Questions | Test: the official development set, whole (the test set's answers are its leaderboard's only). Training and validation: 150 and 300 questions of the official training set, in the sizes of the GEPA paper's HotpotQA split: the training set shuffled with seed 1, its first 150, then the next 300 that share no single-hop question with those 150. MuSiQue keeps its development set's single-hop questions out of its training set; this keeps them apart between training and validation too. Neither shares one with a test question |
+| Hops | 2 / 3 / 4 hops: 99 / 41 / 10 in training, 234 / 51 / 15 in validation, 1,252 / 760 / 405 in test: the development set has more long questions than the training set |
 | What the agent is sent | `utils/agent/prompt.md` as the system message, with the adapter's instructions between its two lines, and the question's paragraphs (twenty for nearly all questions), then the question. One call with no tools, at most 16,384 output tokens (GLM) |
 | Score | Exact match with the reference answer or an alias, normalised as in MuSiQue's official evaluator, on the last `<answer>...</answer>` (the last line of a reply without one). The paper reports answer F1, recorded as `f1`; its support F1 is not measured, since the agent is not asked which paragraphs it used |
 | What the learner reads | The training questions' prompts, replies and scores, and feedback in the form the GEPA paper uses for HotpotQA: the right answer and the supporting paragraphs. Of the validation questions it uses the scores |

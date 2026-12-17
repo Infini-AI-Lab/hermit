@@ -18,7 +18,8 @@ UTILS = Path(__file__).resolve().parents[1]
 
 def _row(tid, question, answers, support, **paragraphs):
     return {"id": tid, "question": question, "answer": answers[0], "answer_aliases": answers[1:],
-            "question_decomposition": [{"question": "#1 >> writer", "answer": "a step's answer"}] * 2,
+            "question_decomposition": [{"id": i, "question": "#1 >> writer", "answer": "a step's answer"}
+                                       for i in (1, 2)],
             "paragraphs": [{"idx": i, "title": title, "paragraph_text": text, "is_supporting": title in support}
                            for i, (title, text) in enumerate(paragraphs.items())]}
 
@@ -66,15 +67,23 @@ def test_the_agent_and_the_learner_read_the_paragraphs_and_the_question_only(ben
     assert (answers.stat().st_mode & 0o777, answers.parent.stat().st_mode & 0o777) == (0o600, 0o700)
 
 
-def test_training_and_validation_are_drawn_from_the_training_set_and_the_test_is_the_development_set(prepare):
-    train, dev = [f"t{i}" for i in range(1000)], [f"d{i}" for i in range(20)]
+def test_training_and_validation_are_drawn_from_the_training_set_and_share_no_single_hop_question(prepare):
+    """MuSiQue's questions reuse single-hop questions; a validation question sharing one with a training question would
+    reward an instruction that memorised the training feedback (the answer and its paragraphs) on validation alone."""
+    def row(i):                                    # every tenth question shares its hop 7 with others
+        return {"question_decomposition": [{"id": 7 if i % 10 == 0 else 1000 + i}, {"id": 5000 + i}]}
+    train, dev = {f"t{i}": row(i) for i in range(1000)}, [f"d{i}" for i in range(20)]
     splits = prepare.draw(train, dev)
     assert (len(splits["train"]), len(splits["val"]), splits["test"]) == (150, 300, dev)
     drawn = splits["train"] + splits["val"]
-    assert len(set(drawn)) == 450 and set(drawn) <= set(train)               # apart from each other too
+    assert len(set(drawn)) == 450 and set(drawn) <= set(train)
+    used = set().union(*(prepare.hops(train[i]) for i in splits["train"]))
+    assert 7 in used and not any(prepare.hops(train[i]) & used for i in splits["val"])
     # The questions themselves: another seed, or another order, is another benchmark
     assert splits["train"][:4] == ["t137", "t582", "t867", "t821"]
     assert splits["val"][:4] == ["t591", "t361", "t937", "t275"]
+    with pytest.raises(SystemExit, match="share no single-hop question"):
+        prepare.draw({f"t{i}": {"question_decomposition": [{"id": 7}]} for i in range(1000)}, dev)
 
 
 def test_a_reply_is_scored_by_exact_match_after_normalisation(judged):
@@ -100,6 +109,17 @@ def test_the_feedback_names_the_answer_and_shows_only_the_supporting_paragraphs(
     assert "'Bob' is incorrect. The correct answer is: Ann Lee." in feedback
     assert feedback.endswith("Film | A film. By Ann.\nAnn | Ann is a writer.")
     assert "is correct" in judged("q1", "<answer>Ann Lee</answer>")["feedback"]
+
+
+def test_a_rerun_makes_a_looser_answer_file_private_again(tmp_path):
+    """The answers are the one thing the agent and the learner must not read: a copy left world-readable is narrowed."""
+    prepare = _module("musique_prepare_modes", UTILS / "benchmark" / "prepare.py")
+    (tmp_path / ".private").mkdir(mode=0o755)
+    (tmp_path / ".private" / "answers.jsonl").write_text("")
+    (tmp_path / ".private" / "answers.jsonl").chmod(0o644)
+    prepare.write(tmp_path, {name: [] for name in SPLITS}, {})
+    answers = tmp_path / ".private" / "answers.jsonl"
+    assert (answers.stat().st_mode & 0o777, answers.parent.stat().st_mode & 0o777) == (0o600, 0o700)
 
 
 def test_a_file_that_is_not_the_pinned_one_is_refused(prepare, tmp_path):
