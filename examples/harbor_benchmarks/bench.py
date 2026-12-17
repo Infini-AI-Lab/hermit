@@ -24,7 +24,6 @@ LOCAL = ROOT / ".local"
 UPSTREAM = {"swebench_multilingual": "repository", "livecodebench": "contest date", "osworld": "application domain"}
 VISION = {"chartqa", "docvqa"}
 CODEX_VERSION = "0.177.3"
-SKILL_ARGS = ("-c", "features.omit_skill_descriptions=false")
 INFO = {
     "swebench_multilingual": "Repair a repository in /testbed. Resolve the issue without breaking existing tests.",
     "mbpp": "Write the requested Python solution in /app/solution.py. The verifier runs the task tests.",
@@ -107,13 +106,13 @@ def run_config(name, splits, args, folder):
             "step_size": max(1, len(splits["train"])), "shuffle_seed": 42}
     agent = {"base": "codex", "concurrency": 1,
              "model": {"name": args.model, "login": "chatgpt", "effort": "medium"},
-             "codex": {"web_search": False, "version": CODEX_VERSION, "args": list(SKILL_ARGS)}}
+             "codex": {"web_search": False, "version": CODEX_VERSION}}
     if name in VISION and args.vision_agent == "answer":
         agent = {"name": "answer", "concurrency": 1, "params": {
             "model": args.vision_model, "instruction_file": "/app/question.txt",
             "attachments": ["/app/image.png"], "answer_file": "/app/answer.txt", "max_tokens": 1024}}
     elif name in VISION:
-        agent["codex"]["args"].append("--image=/app/image.png")
+        agent["codex"]["args"] = ["--image=/app/image.png"]
     config = {
         "data": data, "task_info": "task-info", "agent": agent,
         "environment": {"harbor": {"benchmark": "benchmark.yaml",
@@ -148,7 +147,7 @@ def run_config(name, splits, args, folder):
             "question_field": "instruction", "n_candidates": 1, "select": "validation",
             "num_exemplars": min(3, len(splits["train"])), "top_k": 2,
             "temperature": None}}  # Codex sessions do not expose sampling temperature.
-        config["llm"] = {"cli": "codex", "args": list(SKILL_ARGS), "model": args.model, "login": "chatgpt",
+        config["llm"] = {"cli": "codex", "model": args.model, "login": "chatgpt",
                          "effort": "medium", "web_search": False, "isolation": "sandbox", "timeout": 3600}
     return config
 

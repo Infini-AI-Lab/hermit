@@ -219,18 +219,3 @@ records in the run's `sandbox/` directory reported `probe.passed: true` for
 `learner-1.json`, `learner-2.json` and `llm-1.json`. These checks establish isolation.
 The training check was stopped before the complete comparison. The raw launch
 records, prompts and task results stay local.
-
-### Skill discovery in Codex
-
-The eight [command tests](utils/tests/test_runtime.py) load the generated settings
-through Hermit and inspect the Codex commands for both the acting agent and the
-optimizer. All eight failed before adding the override. With the override, the
-macOS example suite passed 63 tests with two optional simulator tests skipped.
-The earlier live runs above predate this change.
-
-A separate offline check used Codex CLI 0.177.3 on macOS arm64 with a temporary
-Codex home, a synthetic skill and a local mock Responses endpoint. The first
-request contained the skill name but no description by default. With
-`-c features.omit_skill_descriptions=false`, the first request also included the
-description. Neither request included the body. The mock returned an error after
-receiving the request. This checks the initial skill list without a model call.
