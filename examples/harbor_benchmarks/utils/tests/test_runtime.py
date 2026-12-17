@@ -45,8 +45,16 @@ def test_image_agents_receive_the_picture_through_their_own_interface(tmp_path, 
     assert direct["params"]["attachments"] == ["/app/image.png"]
     cli = config(tmp_path, name, vision_agent="codex").data["agent"]
     assert cli["name"] == "codex"
-    assert cli["params"]["args"] == ["--image=/app/image.png"]
+    assert cli["params"]["args"].count("--image=/app/image.png") == 1
     assert cli["params"]["web_search"] is False
+
+
+@pytest.mark.parametrize("name", bench.INFO)
+def test_codex_lists_skill_descriptions_for_both_task_and_optimizer(tmp_path, name):
+    cfg = config(tmp_path, name, vision_agent="codex" if name in bench.VISION else "answer").data
+    for settings in (cfg["agent"]["params"], cfg["llm"]):
+        cmd = Codex(settings).command("prompt", tmp_path, tmp_path / "reply")
+        assert ("-c", "features.omit_skill_descriptions=false") in zip(cmd, cmd[1:])
 
 
 def test_install_and_read_only_release_use_the_same_codex_version(tmp_path):

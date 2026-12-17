@@ -97,7 +97,11 @@ files stay in tests/ or solution/. MBPP's original examples are part of its publ
 Real runs require Linux with bubblewrap and usable user namespaces, Docker and credentials.
 The CLI agent and OPRO use a ChatGPT login with `gpt-5.6-luna` and medium effort.
 Select another Codex model with `--model`. OPRO leaves sampling temperature unset
-because the Codex endpoint rejects it. Regenerate older bundles before training.
+because the Codex endpoint rejects it. Regenerate older bundles before training. Both the task CLI and the optimizer pass
+`-c features.omit_skill_descriptions=false` so Codex can use skill descriptions
+when deciding which skill to load. This leaves skill bodies on demand and preserves
+the image attachment on vision runs. The flag only affects these generated Codex
+commands. The prompt-only template does not supply additional skills.
 
 - By default the task agent uses Hermit's Harbor installer for Codex 0.177.3. The
   installer needs package registry access, a compatible shell and a supported platform.
