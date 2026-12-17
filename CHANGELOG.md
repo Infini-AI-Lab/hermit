@@ -143,6 +143,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `examples/searchqa/`: SearchQA in the SkillOpt paper's setting (its 400/200/1,400 split by SkillOpt's published ids,
+  direct chat in one turn with SkillOpt's own prompts, its exact match), with SkillOpt at the paper's hyperparameters:
+  GLM 5.3 Flash acting and GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
   `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and
