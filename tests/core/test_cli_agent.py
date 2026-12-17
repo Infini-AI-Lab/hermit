@@ -354,22 +354,11 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "outp
 '''
 
 
-def test_the_codex_images_and_officeqa_profiles_use_the_same_release():
-    """A stale tag needs a different local build. Harbor reinstalls a CLI that differs from its requested version."""
-    import yaml
-
+def test_the_codex_image_recipes_build_the_container_default():
+    """OfficeQA's published container profiles have their own historical pins."""
     release = container.DEFAULTS["image"][1].removeprefix("hermit-codex:")
     for recipe in ("Dockerfile", "codex/Dockerfile", "codex/Dockerfile.standalone"):
         assert f"ARG CODEX_VERSION={release}" in (ROOT / "docker" / recipe).read_text().splitlines(), recipe
-    officeqa = ROOT / "examples" / "officeqa"
-    for path in officeqa.glob("*/*.yaml"):
-        config = yaml.safe_load(path.read_text())
-        if (config.get("agent") or {}).get("base") != "codex":
-            continue
-        if "harbor" in config["environment"]:
-            assert config["agent"]["codex"]["version"] == release, path
-        else:
-            assert config["environment"]["image"] == f"officeqa-codex:{release}", path
 
 
 def test_a_container_session_binds_the_workspace_the_home_and_the_mounts(tmp_path, monkeypatch):

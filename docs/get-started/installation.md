@@ -89,7 +89,7 @@ never shown).
 
 ## Install Codex CLI
 
-Hermit's Codex images and pinned Harbor examples use [Codex CLI 0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3).
+Hermit's default Codex image and pinned Harbor examples use [Codex CLI 0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3).
 Local sessions use `codex` on `PATH` or the executable a launcher specifies. The Harbor setting
 `agent.codex.version` controls provisioning inside the task environment. To select the same CLI for a local
 shell with npm, install it into a separate directory and check the version before starting a run.
@@ -104,7 +104,13 @@ Launchers that copy or mount a standalone release need its whole directory, incl
 and `codex-resources/`. For a standalone install, put the release's `bin/` first on `PATH`.
 For container sessions, [build the image](../recipes/officeqa.md#run-in-the-codex-harness)
 on each Docker host or distribute it through your own registry. Hermit defaults to `hermit-codex:0.177.3`
-(`HERMIT_CODEX_IMAGE` overrides the default). OfficeQA names its image explicitly in `environment.image`.
+(`HERMIT_CODEX_IMAGE` overrides the default). OfficeQA names its historical images explicitly in `environment.image`.
+
+For native roles or profiles that disable subagents, use 0.177.3. The oldest CLI tested here that accepts
+`agents.enabled` is 0.162.0. Codex 0.134.0 treats `enabled` as a role name and fails at startup with
+`expected struct AgentRoleToml` for either boolean. Check the CLI **inside** the selected image too.
+Hermit sets `features.omit_skill_descriptions = false` in the Codex homes it writes so the model can still
+choose skills by description on 0.177.3. For manual deployments set this in your own Codex home.
 
 ## Install Freehand
 

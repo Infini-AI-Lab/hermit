@@ -1,6 +1,7 @@
 # OfficeQA through Harbor, the baseline: Codex with GPT-5.6-Luna at medium effort and no adapter, on the 172 test
 # questions of SkillOpt's split, once each, in the OfficeQA paper's evaluation (../README.md). Codex runs on the
 # machine's ChatGPT login (`codex login` once, no API key), in each task's container.
+# The README's scores used 0.164.0 and the earlier verifier at 9bea557.
 #
 #   python examples/officeqa_harbor/utils/prepare.py
 #   hermit eval --config examples/officeqa_harbor/baseline/codex.yaml --adapter none

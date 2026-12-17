@@ -78,7 +78,9 @@ needs.
 
 ## Results
 
-The 2026-11-25 no-adapter baseline ran once on each of the 172 test questions using `baseline/codex.yaml`.
+The 2026-11-25 no-adapter baseline ran once on each of the 172 test questions with Codex 0.164.0.
+Use the [original snapshot](https://github.com/Infini-AI-Lab/hermit/tree/9bea557801e903ee02a848a53d3b9cba96b69ae4/examples/officeqa_harbor)
+for its `baseline/codex.yaml`, preparation script, task lock and verifier. The current config uses 0.177.3.
 These figures were recorded before the verifier began checking for a completed Codex reply. The trials have not been
 rescored with that change. The original run reported no infrastructure errors and one session that reached Codex's
 output-token limit and scored 0. Its `mean_score` is also its pass@1. Claude Code's baseline has not been run.

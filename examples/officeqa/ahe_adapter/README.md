@@ -16,7 +16,7 @@ the seed system prompt with SkillOpt's initial skill appended (`make_seed.py`), 
 methods start from.
 
 Setup: sign in once with `codex login`, and build the image and the egress proxy of the recipe's
-[A model on a ChatGPT login](../../../docs/recipes/officeqa.md#a-model-on-a-chatgpt-login) (`officeqa-codex:0.177.3`
+[A model on a ChatGPT login](../../../docs/recipes/officeqa.md#a-model-on-a-chatgpt-login) (`officeqa-codex:0.164.0`
 with the machine's standalone Codex, and `oq-egress-login` on the `oq-sandbox` network, letting through chatgpt.com
 and auth.openai.com). Then, from the repository root:
 

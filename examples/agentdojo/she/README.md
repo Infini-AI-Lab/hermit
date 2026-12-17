@@ -24,6 +24,10 @@ same frozen model, with eight bounded calls per episode. Codex uses GPT-6 Sol,
 high effort, web search disabled, read-only sessions and a 1,500-second role bound.
 `run.yaml` is a minimal API-proposer example and needs its `llm` configured.
 
+The recorded GPT-6 Sol run had access to `spawn_agent` and `wait_agent` even with
+`--disable multi_agent` on Codex 0.164.0. Today's `run_nemotron_codex.yaml` removes both tools
+with `-c agents.enabled=false` on 0.177.3. The results below predate that change.
+
 The comparison data has 57 TRAIN cases (19 user groups), 54 reserved validation
 cases (18 groups) and 406 TEST cases (55 groups). Validation is unused by this
 TRAIN-only protocol. Each of at most 20 rounds measures all TRAIN cases; upstream

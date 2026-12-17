@@ -68,7 +68,7 @@ Complete these existing OfficeQA setup steps once:
 - [Run in the Codex harness](../recipes/officeqa.md#run-in-the-codex-harness) and
   [A model on a ChatGPT login](../recipes/officeqa.md#a-model-on-a-chatgpt-login): build the Linux Codex image,
   create the internal Docker network, and start the login egress proxy. The example names
-  `officeqa-codex:0.177.3`, `oq-sandbox` and `oq-egress-login`. The image needs a Linux Codex distribution matching
+  `officeqa-codex:0.164.0`, `oq-sandbox` and `oq-egress-login`. The image needs a Linux Codex distribution matching
   Docker's architecture, even if you normally use Codex on another operating system.
 
 Then prepare RRSI's seed and trial rows:

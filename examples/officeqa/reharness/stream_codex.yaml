@@ -1,8 +1,8 @@
 # ReHarness under its paper's protocol on the row the other methods share (the recipe's Flash row): the 172 OfficeQA
 # test questions as one stream in upstream Harness²'s seed-0 order (stream_s0.txt, the order ../harness2_stream and
 # ../continual_harness/stream_codex.yaml ran), one question per step, no training split, no validation, one pass.
-# Each question is answered by Codex 0.177.3 in a container of its own (the framework's Codex agent, image
-# officeqa-codex:0.177.3, 3,600 s wall clock) with SkillOpt's initial skill and the five
+# Each question is answered by Codex 0.162.0 in a container of its own (the framework's Codex agent, image
+# officeqa-codex:0.162.0, 3,600 s wall clock) with SkillOpt's initial skill and the five
 # reflections retrieved for the question as its AGENTS.md; that answer is the question's result, scored before the
 # Evolver reads the trajectory. `feedback: false`: the Evolver sees the trajectory and the answer, never the judge's
 # verdict or the reference answer, the label footing of Harness² and of ../continual_harness/stream_codex.yaml (the
@@ -48,7 +48,7 @@ llm:                                   # the reflection and revision agents: the
   model: fireworks/accounts/fireworks/models/glm-5p3-flash
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.162.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true

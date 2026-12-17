@@ -153,8 +153,10 @@ sessions are slower, so `run_codex.yaml` allows more. `gepa/run.yaml` uses GEPA'
 hyperparameters: 4 epochs of batches of 40 (2 steps each), minibatch 8, merge 8, learning rate 4 decaying to 2,
 validation gate, gated slow update, and meta skill, with `prompt_env: officeqa` and `trajectory_view: paper`.
 
-All current Codex container configs use `officeqa-codex:0.177.3`. The [results](#results) below retain the CLI
-versions used for each measurement. Use a fresh run name and tree directory when changing versions.
+The Codex container configs keep their explicit `environment.image` pins. GEPA and SkillOpt's
+`run_codex.yaml` and `smoke_codex.yaml` use 0.134.0, the Flash row uses 0.162.0 and the Luna profiles use
+0.164.0 (see the [ACE record](#ace) for a discrepancy). The historical harness and session limits also matter
+when reproducing the [results](#results).
 
 The two `run_codex_flash.yaml` configs use GLM 5.3 Flash as the learner too and make one evaluation pass,
 as in [the Flash row](#the-flash-row). The two `run_codex_luna.yaml` configs use `gpt-5.6-luna` on a ChatGPT login
@@ -223,19 +225,20 @@ Each Codex session runs in a Docker container of its own (`environment.image`, `
   snapshot off (it would bring back the whole environment).
 - Resources: each container is limited to 6 GB of memory, 2,048 processes and a 4 GB `/tmp`.
 
-Build the image locally on the Docker host. The two tags below cover Hermit's default container and all the
-OfficeQA container configs. Use a clean `docker/codex/codex/` directory. Choose the Linux npm package for the
-Docker engine's architecture. For arm64, replace `linux-x64` with `linux-arm64` in both filenames and omit the
-`TRIPLE` argument. The [standalone build](#a-model-on-a-chatgpt-login) can supply the same tags.
+Build on the Docker host. Set `version` to the profile's release (0.134.0 or 0.162.0 for Fireworks), or use
+0.177.3 below for Hermit's new default and new comparisons. Use a fresh context per release and unpack with
+permissions that let the session user execute Codex. For arm64, replace `linux-x64` with `linux-arm64` and
+omit the `TRIPLE` argument. The Luna profiles use the [standalone build](#a-model-on-a-chatgpt-login).
 
 ```bash
-cd docker/codex
-npm pack @openai/codex@0.177.3-linux-x64
-mkdir codex
-tar -xzf openai-codex-0.177.3-linux-x64.tgz --strip-components 1 -C codex
-docker build --build-arg TRIPLE=x86_64-unknown-linux-musl -t hermit-codex:0.177.3 -t officeqa-codex:0.177.3 .
-docker run --rm --network none officeqa-codex:0.177.3 codex --version
-cd -
+version=0.177.3
+context=$(mktemp -d)
+cp docker/codex/{Dockerfile,egress_proxy.py} "$context/"
+(cd "$context" && umask 022 && npm pack "@openai/codex@$version-linux-x64" && mkdir codex &&
+  tar -xzf "openai-codex-$version-linux-x64.tgz" --strip-components 1 -C codex)
+docker build --build-arg TRIPLE=x86_64-unknown-linux-musl --build-arg CODEX_VERSION="$version" \
+  -t "hermit-codex:$version" -t "officeqa-codex:$version" "$context"
+docker run --rm --network none "officeqa-codex:$version" codex --version
 ```
 
 Create the internal network once. For Fireworks, start the proxy below. A ChatGPT login uses the
@@ -243,13 +246,16 @@ Create the internal network once. For Fireworks, start the proxy below. A ChatGP
 
 ```bash
 docker network create --internal oq-sandbox
-docker run -d --name oq-egress --restart unless-stopped --read-only --network bridge officeqa-codex:0.177.3 \
+docker run -d --name oq-egress --restart unless-stopped --read-only --network bridge "officeqa-codex:$version" \
   python3 -u /opt/egress_proxy.py 3128 api.fireworks.ai:443
 docker network connect oq-sandbox oq-egress
 ```
 
 Each config names its image in `environment.image` and its network and proxy in `environment.container`.
-Override them on the command line (`environment.image=...`, `environment.container.proxy=...`).
+For a new run, pass `environment.image=officeqa-codex:0.177.3` to both training and evaluation. Use a fresh
+`trainer.run_name` and `trainer.tree_dir`, match any learner CLI separately and rerun baselines before comparing.
+Changing `HERMIT_CODEX_IMAGE` alone leaves explicit pins in place. The proxy can also be overridden with
+`environment.container.proxy=...`.
 The proxy above lets through only Fireworks. For another backend, start one with that backend's `host:port`.
 The internal network cannot reach plain-HTTP or local endpoints. For a ChatGPT login, allow
 `chatgpt.com:443 auth.openai.com:443` and select a model available on the login
@@ -259,7 +265,7 @@ and the network before its first session, the task's `prepare` the corpus, and t
 
 Eight rollouts at a time per run start eight containers; give Docker's VM enough CPUs and memory for every run you start
 side by side (the Codex-harness runs behind [Results](#results) were four side by side on 12 CPUs and 24 GB). The
-container is root with `SYS_ADMIN`, so Codex's sandbox is what keeps a session's commands in: on macOS, Docker's VM
+container runs as the host user's UID and GID with `SYS_ADMIN` granted for namespaces. On macOS, Docker's VM
 (colima, Docker Desktop) shares your home folder by default, so share only the corpus and the Codex workspaces' folder,
 and keep the answers out of both.
 
@@ -328,16 +334,19 @@ proxy of its own; `isolation: container` gives it this image and proxy instead);
 run at once on the machine; the plan's latest report is `plan.json` there. A session the plan refuses is run again
 when its window resets, never scored; one that met "model is at capacity" is run again later.
 
-For the standalone build, copy the full Linux release matching Docker's architecture into a new
-`codex-standalone/` directory. The example uses x64. Skip the build if the tags are already available.
-Start the login proxy on the `oq-sandbox` network created above.
+For the standalone build use the full Linux release matching Docker's architecture (x64 below). The Luna
+configs name 0.164.0. For a new comparison set `version=0.177.3` and override the acting image as above.
+The learner can run outside that image, so check `codex --version` on the host and set `CODEX_BIN` for
+Harness²'s Luna editors. Start the login proxy on the `oq-sandbox` network created above.
 
 ```bash
-cd docker/codex
-cp -a ~/.codex/packages/standalone/releases/0.177.3-x86_64-unknown-linux-musl codex-standalone
-docker build -f Dockerfile.standalone -t hermit-codex:0.177.3 -t officeqa-codex:0.177.3 .
-cd -
-docker run -d --name oq-egress-login --restart unless-stopped --read-only --network bridge officeqa-codex:0.177.3 \
+version=0.164.0
+context=$(mktemp -d)
+cp docker/codex/{Dockerfile.standalone,egress_proxy.py} "$context/"
+cp -a "$HOME/.codex/packages/standalone/releases/$version-x86_64-unknown-linux-musl" "$context/codex-standalone"
+docker build -f "$context/Dockerfile.standalone" --build-arg CODEX_VERSION="$version" \
+  -t "officeqa-codex:$version" "$context"
+docker run -d --name oq-egress-login --restart unless-stopped --read-only --network bridge "officeqa-codex:$version" \
   python3 -u /opt/egress_proxy.py 3128 chatgpt.com:443 auth.openai.com:443
 docker network connect oq-sandbox oq-egress-login
 ```
@@ -473,7 +482,9 @@ login, the Reflector and Curator one Codex session per call (`llm: {cli: codex}`
 evaluations, one pass each.
 
 - Models: `gpt-5.6-luna` acting and learning, reasoning effort medium, on a ChatGPT login.
-- Harness: the Codex agent, a container per session (`officeqa-codex:0.165.0`), four side by side.
+- Harness: four concurrent sessions. The [run report](https://github.com/Infini-AI-Lab/hermit/pull/48)
+  names `officeqa-codex:0.165.0`. The [config at 527b130](https://github.com/Infini-AI-Lab/hermit/blob/527b130e9f2ac7ec7c32c55d3c82fcc1c5d5f773/examples/officeqa/ace/run_codex_luna.yaml)
+  selects `officeqa-codex:0.164.0` for both acting and learning. The actual CLI version is unconfirmed.
 - Data: the 50 / 24 / 172 split of SkillOpt `79124b3`, `data.shuffle_seed: 42`; `officeqa_full.csv` with SHA-256
   `b5eb1ce0cb34…`, eight items drifted from the split ([Reproduction limits](#reproduction-limits)).
 - Run: `run_codex_luna.yaml` of `527b130`, run `luna-ace`.

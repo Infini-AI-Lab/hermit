@@ -23,8 +23,7 @@ dependency groups (pip 25.1+). Also needed: the gated Hugging Face dataset `data
 and `treasury_bulletins_parsed/` with `transformed/` and `jsons/`), and the key of the models' backend: for the default
 (GLM 5.3 Flash acting, GLM 5.3 learning, on Fireworks) `FIREWORKS_API_KEY`. `model=<backend>/<model id>` on the
 command line moves the agent, `llm=...` the learner ([Model backends](../../docs/guides/model-backends.md)). The Codex
-harness also needs Docker. Build `officeqa-codex:0.177.3` as in the
-[recipe](../../docs/recipes/officeqa.md#run-in-the-codex-harness). The results below record the original CLI versions.
+harness also needs Docker, set up once as in the [recipe](../../docs/recipes/officeqa.md#run-in-the-codex-harness).
 
 ```bash
 python -m pip install -e . --group skillopt --group gepa
@@ -127,9 +126,10 @@ Sessions on the login share its plan, under `~/.cache/hermit/claude-login/plan/`
 
 ## Results
 
-Agent and learner: GLM 5.3 Flash or GPT-5.6-Luna (reasoning effort medium) with Codex CLI 0.162.0 or 0.164.0, or Claude
-Haiku 5.5 (effort medium) with Claude Code 2.1.318, one container per session. Each evaluation makes one pass over the
-172 test questions.
+GLM 5.3 Flash used Codex CLI 0.162.0, GPT-5.6-Luna used 0.164.0 and Claude Haiku 5.5 used Claude Code 2.1.318.
+For [ACE](../../docs/recipes/officeqa.md#ace), the run report and config disagree on the Codex version.
+The agent and learner used medium effort, with one container per session. Each evaluation makes one pass over
+the 172 test questions.
 
 <table>
 <thead>

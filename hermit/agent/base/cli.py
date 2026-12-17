@@ -172,6 +172,7 @@ UNAVAILABLE = re.compile(r"unexpected status (?:429|5\d\d)|exceeded retry limit|
                          r"error response from daemon|cannot connect to the docker daemon|"
                          + re.escape(container.MISSING), re.I | re.M)
 CODEX_HOME_SETTINGS = ["features.shell_snapshot = false",          # a snapshot would bring back the whole environment
+                       "features.omit_skill_descriptions = false",  # keep the adapter's skill descriptions in the prompt
                        "sandbox_workspace_write.network_access = false", 'approval_policy = "never"']
 # What would send a session on `login: claude` to another bill or host. The CLI takes any of these over the token, and
 # in print mode without asking. They are dropped from the session's environment; a workspace's or a session's own

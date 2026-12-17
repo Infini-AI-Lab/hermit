@@ -22,7 +22,7 @@ hermit eval  --config run_luna.yaml --adapter seed_adapter   # H_0 the same way,
 
 The setting is the README's GPT-5.6-Luna column ([the recipe](../../../docs/recipes/officeqa.md#the-flash-row-with-gpt-56-luna);
 the image, the egress proxy and the login: [A model on a ChatGPT login](../../../docs/recipes/officeqa.md#a-model-on-a-chatgpt-login)):
-Codex 0.177.3 with GPT-5.6-Luna at medium effort acts in a container per question on the machine's ChatGPT login,
+Codex 0.164.0 with GPT-5.6-Luna at medium effort acts in a container per question on the machine's ChatGPT login,
 through the framework's Codex agent, which deploys a candidate as `hermit deploy` does (`ADAPTER.md` in `AGENTS.md`,
 every other file of the adapter under `hermit/rrsi-adapter/` and named there), 3,600 s per session. The proposer is
 a Codex session with the same model on the same login in hermit's sandbox (`evolver.base: codex`), and so are the

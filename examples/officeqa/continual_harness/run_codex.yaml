@@ -2,7 +2,7 @@
 # the harness is Codex's own tree (AGENTS.md as the base policy, sub_agents/, .agents/skills/ with executable
 # helpers, memory/NOTES.md; the continual-harness template), starting from SkillOpt's initial skill as AGENTS.md
 # (where the GEPA, SkillOpt and Harness² runs start too). Each rollout is one `codex exec` session in a container of
-# its own (the framework's Codex agent, image officeqa-codex:0.177.3). Every
+# its own (the framework's Codex agent, image officeqa-codex:0.162.0). Every
 # training step the Refiner reads the step's trajectories and the judge's feedback and refines the four components in
 # place; no validation gate. GLM 5.3 Flash acts and refines, at medium effort; one evaluation pass, as the all-Flash
 # GEPA and SkillOpt runs (gepa/run_codex_flash.yaml, skillopt/run_codex_flash.yaml).
@@ -43,7 +43,7 @@ llm:                                   # the Refiner: GLM 5.3 Flash at medium ef
   model: fireworks/accounts/fireworks/models/glm-5p3-flash
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.162.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true

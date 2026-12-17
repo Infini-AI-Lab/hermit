@@ -48,7 +48,7 @@ llm:                                   # the Reflector and the Curator: GPT-5.6-
   isolation: sandbox                   # a bubblewrap sandbox of its own: its empty workspace, the login's hosts
   timeout: 3600                        # a Codex session answers more slowly than a chat completion
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.164.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress-login:3128"}
 sandbox:
   enabled: true

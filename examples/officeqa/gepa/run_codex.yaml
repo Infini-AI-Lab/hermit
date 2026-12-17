@@ -41,7 +41,7 @@ llm:                           # the optimizer: GLM 5.3 at medium effort (the pa
   model: fireworks/accounts/fireworks/models/glm-5p3     # <backend>/<model id>; the price is the backend's
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.134.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true

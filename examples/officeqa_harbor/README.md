@@ -25,7 +25,7 @@ python examples/officeqa_harbor/utils/prepare.py
 
 `prepare.py` downloads Harbor's OfficeQA tasks at a pinned commit, rewrites them to the paper's evaluation, checks them
 against `utils/dataset.lock`, and builds `officeqa-corpus-codex:0.177.3` locally. The lock includes the
-image tag in each task's manifest. Rerun preparation for a fresh checkout when changing CLI versions. It writes `utils/tasks/` and `utils/tasks.jsonl`
+image tag in each task's manifest. Rerun preparation when changing CLI versions. It writes `utils/tasks/` and `utils/tasks.jsonl`
 (git-ignored: they hold the answers). Wait for any evaluation using this checkout to finish before preparing it again.
 A failed install restores the previous data files. If prepare was interrupted, rerun it before evaluating.
 
@@ -46,7 +46,8 @@ configs go in a folder of their own beside `baseline/`, with the same `agent` an
 
 Agent: GPT-5.6-Luna (reasoning effort medium) with Codex 0.164.0, one Harbor environment per question, no web search.
 One pass over the 172 test questions, 2026-11-25, before the verifier update for interrupted Codex turns.
-The original trials have not been rescored.
+The original trials have not been rescored. For that setup use the [original baseline and utilities](https://github.com/Infini-AI-Lab/hermit/tree/9bea557801e903ee02a848a53d3b9cba96b69ae4/examples/officeqa_harbor)
+together. Today's `baseline/codex.yaml` requests 0.177.3 and uses the updated verifier.
 
 | Method | All 172 test questions | The 93 OfficeQA Pro questions (same run) |
 |---|---|---|

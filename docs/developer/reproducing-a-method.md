@@ -83,22 +83,25 @@ the learner sees of it (with the judge's feedback the stream is online supervisi
 
 We recommend running at least one experiment with GLM 5.3 Flash
 (`fireworks/accounts/fireworks/models/glm-5p3-flash`) in both roles, acting and learning: it is cheap enough to
-repeat, and it puts the method on the rows the other methods already have.
+repeat.
 
-The first evaluation of a reproduced method runs on the row of settings the other methods already use on the same
-example, so that it joins their table. For OfficeQA, as of 2026-10-24:
+Match the comparison settings for the same example, including the runtime. For new OfficeQA runs use the
+following settings and measure the baselines with the same CLI as the method.
 
 | Setting | Value |
 |---|---|
 | Acting model | GLM 5.3 Flash, reasoning effort medium |
 | Learning model | GLM 5.3 Flash, reasoning effort medium |
-| Harness | Codex in a container per session (`officeqa-codex:0.162.0`), the whole corpus under `docs/` |
+| Harness | Codex in a container per session (`officeqa-codex:0.177.3`), the whole corpus under `docs/` |
 | Starting adapter | SkillOpt's initial OfficeQA skill |
 | Data | the paper's 50 / 24 / 172 split, or the seed-0 stream of the 172 test questions |
 | Evaluation | the 172 test questions, one pass; exact match |
-| Baselines on the row | no adapter, the starting adapter, the methods already measured |
+| Baselines | no adapter, the starting adapter, any methods compared directly |
 
-The current OfficeQA configs use `officeqa-codex:0.177.3`. Record this version change when comparing with the row above.
+The [published Flash row](../recipes/officeqa.md#the-flash-row) used 0.162.0. Its configs keep that image.
+For a new comparison, [build the new image](../recipes/officeqa.md#run-in-the-codex-harness), override
+`environment.image=officeqa-codex:0.177.3` for every arm and use separate run names and tree directories.
+Report these measurements separately from the published row.
 
 State every deviation from the row (a session wall clock that cannot be matched, a harness the task's own code
 fixes) in the table header. Record with the result: the framework commit, the complete config, the model

@@ -6,8 +6,7 @@
 # per session). The published Codex-harness numbers were made with SkillOpt's own Codex harness (the skill as
 # SKILL.md, 180 s sessions), which this replaces.
 # Flash everywhere: as skillopt/run_codex.yaml, but GLM 5.3 Flash also learns, the test questions
-# are evaluated once, and the Codex image is officeqa-codex:0.177.3 (the
-# README table: Codex 0.134.0, GLM 5.3 learns, three passes). The recipe's Flash row.
+# are evaluated once, and the Codex image is officeqa-codex:0.162.0 (the recipe's Flash row).
 data:
   tasks: ../utils/benchmark/tasks
   view: ../utils/agent/officeqa_fields.py:officeqa_task   # each task as the row SkillOpt's loader gives
@@ -55,11 +54,11 @@ evolver:
     trajectory_view: paper        # trajectories as the paper-time analyst saw them
     promote_final: false          # the paper-time code hands back the best skill as is
     seed: 42
-llm:                           # the optimizer: GLM 5.3 Flash at medium effort, the acting model (the README table: GLM 5.3)
+llm:                           # the optimizer: GLM 5.3 Flash at medium effort, the acting model (run_codex.yaml uses GLM 5.3)
   model: fireworks/accounts/fireworks/models/glm-5p3-flash     # <backend>/<model id>; the price is the backend's
   extra_body: {reasoning_effort: medium}
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.162.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress:3128"}
 sandbox:
   enabled: true
@@ -71,4 +70,4 @@ trainer:
   budget: {usd: null, hours: null}
   call_timeout_min: 360       # Codex sessions are slower
 eval:
-  repeats: 1                 # one pass over the test questions (the README table: three)
+  repeats: 1                 # one pass over the test questions

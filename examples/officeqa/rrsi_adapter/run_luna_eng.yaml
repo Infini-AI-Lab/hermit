@@ -1,7 +1,7 @@
 # run_luna.yaml with rrsi_eng.json: the same protocol and proposal side, with the selection-side constants of
 # upstream's engineering instance (inside the noise band the score counts: w_s = 100, w_c = 2), an arm against the
 # coding instance's w_s = 0.
-# OfficeQA with the RRSI Adapter Evolver on the Flash row with GPT-5.6-Luna (the README's second column): Codex 0.177.3
+# OfficeQA with the RRSI Adapter Evolver on the Flash row with GPT-5.6-Luna (the README's second column): Codex 0.164.0
 # with GPT-5.6-Luna at medium effort acting AND learning on the machine's own ChatGPT login (`codex login`; no API
 # key). The evolve set is the 50 training questions with k = 2 trials each (make_rows.py: rows `<id>#<k>`, which the
 # agent and judge wrappers in trials.py map back to the question); a step's 100 rollouts evaluate one candidate. H_0
@@ -60,7 +60,7 @@ evolver:
   base: codex                          # Layer 2: the proposer and the roles are Codex sessions
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}   # Layer 1: theirs
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.164.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress-login:3128"}
 sandbox:
   evolver:

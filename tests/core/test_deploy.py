@@ -601,7 +601,8 @@ def test_codex_agent_deploys_a_codex_tree_and_writes_the_home(tmp_path):
     roles = [{"name": "reader", "description": "reads long files", "instructions": "Summarise what you read."}]
     cli.write_home(home, {"project_doc_max_bytes": 65536}, roles)
     config = tomllib.loads((home / "config.toml").read_text())
-    assert config["features"] == {"shell_snapshot": False} and config["approval_policy"] == "never"
+    assert config["features"] == {"shell_snapshot": False, "omit_skill_descriptions": False}
+    assert config["approval_policy"] == "never"
     assert config["agents"]["enabled"] is True
     assert config["project_doc_max_bytes"] == 65536 and "forced_login_method" not in config
     assert config["web_search"] == "disabled"
@@ -614,6 +615,7 @@ def test_codex_agent_deploys_a_codex_tree_and_writes_the_home(tmp_path):
     cli.write_home(tmp_path / "home2", {"login": "chatgpt"}, [])
     config = tomllib.loads((tmp_path / "home2" / "config.toml").read_text())
     assert "agents" not in config and config["forced_login_method"] == "chatgpt"
+    assert config["features"]["omit_skill_descriptions"] is False
     assert config["web_search"] == "disabled"                 # the hosted search would reach past the proxy
 
 

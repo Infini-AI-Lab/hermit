@@ -833,9 +833,11 @@ def _run_codex(tmp_path, work, turns):
     """`codex exec` as the framework's Codex agent runs it, on gpt-5.6-luna (code mode), its model `turns` in order
     (a str: a message; {"cmd": ...}: an exec script running it): (the run, the requests the model got)."""
     from hermit.agent.acting.workspace import _session_args
+    from hermit.agent.base.cli import write_home
 
     home = tmp_path / "home"
     (home / "codex").mkdir(parents=True)
+    write_home(home / "codex", {})
     served = []
 
     def answer(path, body):
@@ -865,6 +867,7 @@ def _run_codex(tmp_path, work, turns):
             cwd=work, env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     finally:
         server.shutdown()
+        server.server_close()
     assert run.returncode == 0, run.stderr[-2000:]
     return run, requests
 
@@ -927,6 +930,10 @@ def test_with_the_codex_cli_every_channel_reaches_the_model(tmp_path):
     work, copy = _deployed(tmp_path, "codex")
     run, requests = _run_codex(tmp_path, work, [{"cmd": "echo out; echo err >&2"}, {"cmd": "rm -rf build"}, "42",
                                                 "42 again"])
+    # Codex 0.177.3 otherwise lists only the skill's name. The learner relies on its description reaching the model.
+    assert any("tables: reading a table of a bulletin" in part.get("text", "")
+               for item in requests[0]["input"] if item.get("role") == "developer"
+               for part in item.get("content", []))
     # Codex may hand a command's PostToolUse its last output chunk only (an empty one, at times): the note's
     # wording is checked, not the output it quotes.
     seen = _seen(requests, "Freeze the published state", "noted ", "model call 1", "list it first",

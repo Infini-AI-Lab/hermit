@@ -39,7 +39,7 @@ evolver:
   base: codex                          # Layer 2: the proposer and the roles are Codex sessions
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}   # Layer 1: theirs
 environment:                         # the acting agent: Codex in a container of its own
-  image: "officeqa-codex:0.177.3"
+  image: "officeqa-codex:0.164.0"
   container: {"network": "oq-sandbox", "proxy": "http://oq-egress-login:3128"}
 sandbox:
   evolver:
