@@ -133,6 +133,11 @@ def test_a_frozen_plan_cannot_be_overwritten_or_reused_after_a_bundle_edit(tmp_p
     assert json.loads(frozen.read_text())["counts"] == {"train": 40, "val": 5, "test": 5}
     with pytest.raises(FileExistsError):
         check(out, freeze=frozen)
+    notes = out / "task-info/notes.txt"
+    notes.write_text("Additional learner input")
+    with pytest.raises(ValueError, match="task-info"):
+        check(out, results=frozen)
+    notes.unlink()
     (out / "task-info/README.md").write_text("Changed instructions")
     with pytest.raises(ValueError, match="frozen plan"):
         check(out, results=frozen)

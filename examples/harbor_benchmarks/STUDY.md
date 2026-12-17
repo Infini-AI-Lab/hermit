@@ -62,7 +62,8 @@ cfg="$bundle/run.yaml"
 
 The freeze check rejects capped bundles, unexpected coverage and existing runs.
 It records hashes of the manifest, task lock, index, split files, group map when
-present, task information and configuration. Regenerate older DocVQA bundles
+present, task information and configuration. The learner's task-info directory
+must contain only its generated README, with no symbolic links. Regenerate older DocVQA bundles
 to capture pre-filter counts. Keep this bundle in place, since paths in the
 configuration are included. The example uses every assigned training task,
 one OPRO proposal, selection by validation mean and one test pass per arm.

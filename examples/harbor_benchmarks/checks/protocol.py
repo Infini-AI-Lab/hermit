@@ -34,6 +34,12 @@ def plan(folder, manifest, splits):
         for split, ids in zip(("train", "val", "test"), (range(601, 975), range(511, 601), range(11, 511))):
             if set(splits[split]) != {f"mbpp-{i}" for i in ids}:
                 raise ValueError("expected the Google MBPP partition")
+    # Trainer exposes this whole directory to the learner. Only the generated README is planned.
+    info = folder / "task-info"
+    readme = info / "README.md"
+    if (info.is_symlink() or not info.is_dir() or set(info.iterdir()) != {readme}
+            or readme.is_symlink() or not readme.is_file()):
+        raise ValueError("expected only the generated regular file in task-info")
     paths = ["manifest.json", "run.yaml", "tasks.jsonl", "benchmark.yaml", "task-info/README.md",
              "dataset.lock", "splits/train.txt", "splits/val.txt", "splits/test.txt"]
     if name in EVAL:
