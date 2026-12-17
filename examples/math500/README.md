@@ -63,6 +63,7 @@ uses a model grader. Hermit keeps its prompt and repeat count and uses a
 [symbolic judge](../math_grading/README.md#symbolic-grading) on the last complete
 `\boxed{…}` or `\fbox{…}` of the final message. Missing boxes score zero.
 Percentages retain their scale. A simple assignment such as `x=8` can match a number,
-but a false equality cannot stand in for it. Plain words are compared as text.
+but a false equality cannot stand in for it. Bare words of two or more letters
+are compared as text. Use explicit multiplication for products of variables.
 Equivalent forms can still score zero, especially tuples written for column vectors
 or inequalities written for intervals. Name the grader when comparing results.

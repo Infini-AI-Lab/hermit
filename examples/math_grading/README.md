@@ -54,7 +54,7 @@ compares integers directly and ignores leading zeros.
 
 For symbolic answers, [math_compare.py](utils/math_compare.py) uses Math-Verify
 0.9.0's LaTeX extractor. Each comparison runs in a child process with a 60-second
-wall limit and a 2 GiB address-space limit on Linux. A reported timeout or memory
+wall limit and a 2 GiB address-space limit on Linux. A failed parse, timeout or memory
 limit scores zero with `judge.extra.compared=false`. Count these separately
 from `summary.errors`.
 
@@ -65,5 +65,5 @@ dataset, GPU, CLI login or model service.
 
 ```bash
 python -m pip install -e '.[test]' -r examples/math_grading/requirements.txt
-python -m pytest examples/aime examples/math_grading tests/core/test_selection.py
+python -m pytest examples/aime examples/*math* tests/core/test_selection.py
 ```

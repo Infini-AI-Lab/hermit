@@ -48,7 +48,7 @@ def answer(last_message: str, task: dict) -> dict:
 
 def equal(given: str, reference: str) -> bool | None:
     """Math-Verify's equivalence of the agent's answer and the reference (math_compare.py), in a process of its own;
-    None when it did not finish within COMPARE_TIMEOUT_S (the process is killed) or ran past its memory bound."""
+    None if parsing failed or comparison exceeded its time or memory limit."""
     try:
         done = subprocess.run([sys.executable, str(HERE / "math_compare.py")], capture_output=True, text=True,
                               input=json.dumps({"given": given, "reference": reference}), timeout=COMPARE_TIMEOUT_S)
@@ -87,5 +87,5 @@ def score(task: dict, output, answers: dict, train: set[str], *, integer=False) 
         right = equal(given, reference)
     if right is None:
         return {"score": 0.0, "answered": True, "compared": False,
-                "feedback": f"comparison exceeded its time or memory limit{hint}"}
+                "feedback": f"comparison failed to parse or exceeded its time or memory limit{hint}"}
     return {"score": float(right), "answered": True, "feedback": "correct" if right else "incorrect" + hint}
