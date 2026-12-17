@@ -143,6 +143,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- `examples/musique/`: MuSiQue-Ans with the paragraphs the dataset gives (150/300 questions of its training set, its
+  whole development set of 2,417 as the test), its official exact match and F1, with GEPA: GLM 5.3 Flash acting and
+  GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
   `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and

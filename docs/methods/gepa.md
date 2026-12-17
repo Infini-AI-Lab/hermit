@@ -19,7 +19,8 @@ data:
 ```
 
 Add this to a complete task config with `llm` credentials. The
-[OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations.
+[OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations, and so has
+[`examples/musique/`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/musique), on multi-hop questions.
 
 ## One framework step
 

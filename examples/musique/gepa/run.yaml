@@ -1,0 +1,40 @@
+# MuSiQue-Ans (arXiv 2108.00573) with GEPA: 150 train and 300 validation questions of its training set, the 2,417 of its
+# development set as the test, exact match. GEPA with its default reflection minibatch of 3 and Pareto selection over
+# the validation questions, one pass over the training questions (50 steps). GLM 5.3 Flash acts.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/musique_fields.py:musique_task
+  train: ../utils/benchmark/splits/train.txt
+  val: ../utils/benchmark/splits/val.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: react
+  concurrency: 24
+  params:
+    prompt: ../utils/agent/prompt.md   # ADAPTER.md goes at {context}
+    max_tokens: 16384
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0      # starts with no instructions learned (`--adapter root`)
+evolver:
+  name: gepa
+model: fireworks/accounts/fireworks/models/glm-5p3-flash   # the agent's; `model=<backend>/<model id>` moves it
+llm:                           # the optimizer
+  model: fireworks/accounts/fireworks/models/glm-5p3     # <backend>/<model id>; the price is the backend's
+  extra_body: {reasoning_effort: medium}
+environment:                   # the task sandbox: the prompt only, never the answers
+  read: [../utils/agent/prompt.md]
+sandbox:
+  enabled: true
+trainer:
+  run_name: glm-gepa
+  output_dir: runs
+  tree_dir: runs/trees/glm-gepa
+  epochs: 1
+  budget: {usd: 40, hours: 30}
+  call_timeout_min: 180
+eval:
+  repeats: 1
