@@ -1,0 +1,52 @@
+# run.yaml with GPT-5.6-Luna at medium effort acting and learning on the machine's own ChatGPT login (`codex login`; no
+# API key), each call a Codex session.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/hotpotqa_fields.py:hotpotqa_task
+  train: ../utils/benchmark/splits/train.txt
+  val: ../utils/benchmark/splits/val.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 3
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: react
+  concurrency: 8
+  model:                           # one Codex session per question: Codex adds its own instructions, keeps a shell
+    cli: codex                     # (its workspace is empty) and applies no cap on the output tokens
+    model: gpt-5.6-luna
+    login: chatgpt
+    effort: medium
+    web_search: false
+    isolation: sandbox             # a bubblewrap sandbox of its own: an empty workspace, the login's hosts
+    timeout: 3600
+    plan_max_wait_s: null          # a call waits for the plan's window however long it holds
+  params:
+    prompt: ../utils/agent/prompt.md   # ADAPTER.md goes at {context}
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0      # starts with no instructions learned (`--adapter root`)
+evolver:
+  name: gepa
+llm:                           # the optimizer: the acting model, one Codex session per chat call
+  cli: codex
+  model: gpt-5.6-luna
+  login: chatgpt
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+environment:                   # the task sandbox: the prompt only, never the answers
+  read: [../utils/agent/prompt.md]
+sandbox:
+  enabled: true
+trainer:
+  run_name: luna-gepa
+  output_dir: runs
+  tree_dir: runs/trees/luna-gepa
+  epochs: 1
+  budget: {usd: null, hours: 120}     # the login's plan has no price
+  call_timeout_min: 600
+eval:
+  repeats: 1

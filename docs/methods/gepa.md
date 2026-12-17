@@ -21,6 +21,8 @@ data:
 Add this to a complete task config with `llm` credentials. The
 [OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations.
 
+The [HotpotQA recipe](../recipes/hotpotqa.md) uses the GEPA paper’s questions with supplied passages.
+
 ## One framework step
 
 GEPA reflects on the current batch's trajectories, tests a child on the same tasks, and evaluates accepted

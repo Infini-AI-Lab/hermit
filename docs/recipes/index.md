@@ -6,6 +6,7 @@ Pick a recipe by the task and evaluation protocol. Recipes specify actual integr
 | Recipe | What you need | Methods | What it demonstrates |
 |---|---|---|---|
 | [OfficeQA](officeqa.md) | Gated dataset, parsed source pages, SkillOpt acting dependencies, model access | GEPA, SkillOpt, Harness², Continual Harness, ReHarness, Meta-Harness Adapter, ACE, AHE Adapter, RRSI Adapter, OPRO; direct chat or Codex harness | Skill optimization for a document agent in the SkillOpt paper's split, seed skill, and scoring |
+| [HotpotQA](hotpotqa.md) | Prepared HotpotQA data, pyarrow, model access | GEPA | Answer multi-hop questions over supplied distractor passages |
 | [OfficeQA_harbor](officeqa_harbor.md) | Docker, Harbor, a ChatGPT login or a Claude subscription | No adapter (a baseline for methods) | The OfficeQA paper's prompt, scorer and full corpus in Harbor, with an explicit network allowlist |
 | [LIBERO to LIBERO-Pro](libero.md) | Python and episode records for analysis, a simulator for a new run | ASPIRE, RATs, RAX, RHO, CaP-Agent0 | Test robot programs after objects move or goals change |
 | [AgentDojo](agentdojo.md) | Pinned official checkout, frozen payload logs, Docker, model access | SHE, EvoSafeHarness | Matched victim and grouped frozen TEST comparison; native utility/ASR and explicit error denominators |
