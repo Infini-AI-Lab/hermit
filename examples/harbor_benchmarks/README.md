@@ -5,6 +5,9 @@ Hermit and writes one run configuration per benchmark. Each trial uses Hermit's 
 environment and the environment judge. The example uses installed Hermit APIs from this
 checkout and keeps the optional converter dependencies separate.
 
+For reported results, follow the [study protocol](STUDY.md). It separates release
+evaluation from adaptation and provides optional checks before and after a run.
+
 ## First run without a model
 
 Use Git, uv (or Python with pip) and Docker Compose v2. From the repository root run
@@ -133,7 +136,7 @@ cfg=build/meta/run.yaml
 
 The optional `--trained` check requires a nonempty proposal distinct from the original
 prompt after trimming whitespace and scores for both on every training and validation
-task, even when the seed wins. OPRO can finalize the seed after a failed
+task, even when the seed wins. It also verifies the validation winner and tie breaks. OPRO can finalize the seed after a failed
 optimizer call or a duplicate reply. Inspect the private run state if the check fails.
 Ensure that Harbor's cache (`XDG_CACHE_HOME`) and the learner's CLI work directories
 (`HERMIT_HOMES`) have space. Use private directories outside the checkout.

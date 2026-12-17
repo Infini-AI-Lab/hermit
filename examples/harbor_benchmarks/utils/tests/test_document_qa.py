@@ -134,7 +134,9 @@ class TestVisionTasks:
     def test_docvqa_excludes_every_training_page_of_a_held_out_document(self):
         self.doc("train", [(1, 10), (2, 10), (3, 20), (4, 30)])
         self.doc("val", [(5, 10), (6, 40)])
-        splits = docvqa.prepare(self.root, self.dest)
+        population = {}
+        splits = docvqa.prepare(self.root, self.dest, population=population)
+        assert population == {"train": 4, "excluded": 2, "holdout": 2}
         assert splits["test"] == ["docvqa-5", "docvqa-6"]
         assert set(splits["train"] + splits["val"]) == {"docvqa-3", "docvqa-4"}
         assert len(splits["val"]) == 1

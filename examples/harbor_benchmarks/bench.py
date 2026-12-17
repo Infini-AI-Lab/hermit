@@ -77,12 +77,14 @@ def use_qemu_forwarding(task):
         path.write_text(text.replace(guest, "127.0.0.1"))
 
 
-def generate(args, work):
+def generate(args, work, population):
     name = args.name
     dest = work / "tasks"
     dest.mkdir()
     if name not in UPSTREAM:
         adapter = importlib.import_module((".adapters." if __package__ else "adapters.") + name, package=__package__)
+        if name == "docvqa":
+            return adapter.prepare(args.source, dest, args.limit, population=population)
         return adapter.prepare(args.source, dest, args.limit)
     version = subprocess.check_output(["git", "-C", args.upstream, "rev-parse", "HEAD"], text=True).strip()
     if version != HARBOR_REF:
@@ -186,7 +188,8 @@ def build(args):
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp) / "bundle"
         work.mkdir()
-        splits = generate(args, work)
+        population = {}
+        splits = generate(args, work, population)
         tasks = work / "tasks"
         rows = dataset.index(tasks)
         if not rows:
@@ -204,6 +207,8 @@ def build(args):
         meta = {"name": args.name, "limit": args.limit, "converter": HARBOR_REF if args.name in UPSTREAM else "local",
                 "protocol": ("research by " + UPSTREAM[args.name] if args.research else
                              "evaluation only" if args.name in UPSTREAM else "adapter split")}
+        if population:
+            meta["population"] = population
         if args.name == "osworld":
             meta["osworld_network"] = args.osworld_network
         (work / "dataset.lock").write_text(json.dumps(dataset.lock_of(tasks, source=meta), indent=2))

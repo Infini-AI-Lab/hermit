@@ -121,3 +121,18 @@ class TestIntegration:
             parser = script.split("cat > parser.py <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
             compile(parser, "parser.py", "exec")
             assert "grading did not finish" in script
+
+
+@pytest.mark.skipif(not (ROOT / ".local/venv/bin/harbor").is_file(), reason="requires the example's Harbor runtime")
+def test_a_frozen_plan_cannot_be_overwritten_or_reused_after_a_bundle_edit(tmp_path):
+    out = tmp_path / "meta"
+    frozen = tmp_path / "plan.json"
+    subprocess.run([sys.executable, ROOT / "bench.py", "metaworld", "--source",
+                    ROOT / "adapters/metaworld/ml45.json", "--out", out], check=True)
+    subprocess.run([sys.executable, ROOT / "check.py", out, "--freeze", frozen], check=True)
+    assert json.loads(frozen.read_text())["counts"] == {"train": 40, "val": 5, "test": 5}
+    with pytest.raises(FileExistsError):
+        check(out, freeze=frozen)
+    (out / "task-info/README.md").write_text("Changed instructions")
+    with pytest.raises(ValueError, match="frozen plan"):
+        check(out, results=frozen)

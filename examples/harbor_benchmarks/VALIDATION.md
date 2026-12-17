@@ -219,3 +219,19 @@ records in the run's `sandbox/` directory reported `probe.passed: true` for
 `learner-1.json`, `learner-2.json` and `llm-1.json`. These checks establish isolation.
 The training check was stopped before the complete comparison. The raw launch
 records, prompts and task results stay local.
+
+## Study checks
+
+[The study guide](STUDY.md) describes the optional pre-run plan and post-run
+audit. On macOS the freeze check accepted the five larger bundles listed above,
+including the repository and application research splits, and rejected a capped
+three-task MBPP bundle. A fresh primary SWE-bench Multilingual bundle retained all
+300 issues for evaluation. A command-line report on that bundle used **synthetic**
+alternating rewards to check aggregation, with no model invocation. This checks
+the report reader only. No new benchmark performance result follows from it.
+
+The example tests cover shuffled pairs, invalid or missing rewards, a wrong
+adapter commit, split and plan drift, and validation selection. Run them with
+`python -m pytest examples/harbor_benchmarks/utils/tests -q` from the repository
+root. The optional full-manifest Meta-World test requires the example Harbor
+installation and reads all 50 task directories without launching containers.

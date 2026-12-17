@@ -126,3 +126,21 @@ def test_user_network_forwards_the_guest_without_changing_the_vm_address(tmp_pat
     assert "127.0.0.1:5000/screen_size" in service["healthcheck"]["test"][-1]
     assert service["volumes"] == main["volumes"]
     assert all('"127.0.0.1"' in path.read_text() for path in paths)
+
+
+@pytest.mark.parametrize("value", [None, False, float("nan"), -1, 2])
+def test_training_requires_valid_scores_for_every_candidate(value):
+    splits = {"train": ["a"], "val": ["b"]}
+    seed = {"text": "", "train": {"a": 0}, "val": {"b": 1}}
+    proposal = {"text": "Try again.", "train": {"a": value}, "val": {"b": 0}}
+    state = {"candidates": [seed, proposal], "steps": [{"replies": 1}], "final": 0}
+    with pytest.raises(ValueError, match="incomplete OPRO train"):
+        check_training(state, splits)
+
+
+def test_training_cannot_select_the_training_winner_over_better_validation():
+    seed = {"text": "", "train": {"a": 1}, "val": {"b": 0}}
+    proposal = {"text": "Try again.", "train": {"a": 0}, "val": {"b": 1}}
+    state = {"candidates": [seed, proposal], "steps": [{"replies": 1}], "final": 0}
+    with pytest.raises(ValueError, match="selection"):
+        check_training(state, {"train": ["a"], "val": ["b"]})

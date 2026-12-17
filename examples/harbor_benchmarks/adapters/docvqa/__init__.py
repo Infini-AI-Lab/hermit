@@ -34,12 +34,16 @@ def questions(rows: list[dict], split: str) -> Iterator[Question]:
         yield Question(f"docvqa-{number}", row["question"], row["image"], row["answers"], split, "sp")
 
 
-def prepare(source: Path, dest: Path, limit: int | None = None) -> dict[str, list[str]]:
+def prepare(source: Path, dest: Path, limit: int | None = None, *,
+            population: dict | None = None) -> dict[str, list[str]]:
     # Official test labels are hidden. Keep all labelled validation pages out of evolution.
     train = annotations(source, "train")
     holdout = annotations(source, "val")
+    original = len(train)
     held_out = {document(r) for r in holdout}
     train = [r for r in train if document(r) not in held_out]
+    if population is not None:
+        population.update(train=original, excluded=original - len(train), holdout=len(holdout))
     documents = {document(r) for r in train}
     ordered = sorted(documents, key=lambda x: hashlib.sha256(x.encode("utf-8")).digest())
     dev = set(ordered[:max(1, len(ordered) // 10)]) if len(ordered) > 1 else set()
