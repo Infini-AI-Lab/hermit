@@ -139,8 +139,14 @@ def test_an_incomplete_outer_box_does_not_hide_a_complete_inner_box():
     (r"8\%", "8", False),
     ("8", "8%", False),
     (r"8\%", "0.08", True),
+    (r"8\text{\%}", "8", False),
+    (r"8\text{\%}", "0.08", True),
+    ("8 percent", "8", False),
+    ("x=9=8", "x=8", False),
+    ("x=x+1", "x+1", False),
     ("9=8", "8", False),
     ("x=8", "8", True),
+    ("on", "no", False),
     ("east", "seat", False),
     ("east", r"\text{east}", True),
 ])
@@ -148,7 +154,9 @@ def test_percentages_equations_and_words_keep_their_meaning(given, reference, ri
     assert compare.compare(given, reference) is right
 
 
-@pytest.mark.parametrize("stage", ["math_verify.parser.extract_target_from_pred", "math_verify.grader.sympy_expr_eq"])
+@pytest.mark.parametrize("stage", [
+    "math_verify.parser.extract_target_from_pred", "math_verify.parser.parse_latex_cached", "math_verify.grader.sympy_expr_eq",
+])
 @pytest.mark.parametrize("error", ["timeout", "memory"])
 def test_an_internal_limit_is_reported_as_an_unfinished_comparison(monkeypatch, stage, error):
     from math_verify.errors import TimeoutException
@@ -160,4 +168,4 @@ def test_an_internal_limit_is_reported_as_an_unfinished_comparison(monkeypatch, 
     monkeypatch.setattr(grade, "equal", compare.compare)
     result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "9"}), {"t": {"answer": "8"}}, set())
     assert result == {"score": 0.0, "answered": True, "compared": False,
-                      "feedback": "comparison exceeded its time or memory limit"}
+                      "feedback": "comparison failed to parse or exceeded its time or memory limit"}
