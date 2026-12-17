@@ -2,7 +2,7 @@
 last complete `\\boxed{}`; it is right when Math-Verify, run in a process of its own, finds it equal to the reference,
 read by its LaTeX extractor alone (never sympy's parse_expr, on the model's text); a comparison past its time limit is
 killed and scored 0, and none holds another judge; a reply without an answer is fed back with the agent's own
-reason. No stand-ins: Math-Verify itself, which the tests skip without."""
+reason. Uses Math-Verify itself and injects resource failures at its parser and verifier."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -77,7 +77,7 @@ def test_an_answer_whose_arithmetic_never_ends_holds_no_other_judge():
 
 
 def test_a_comparison_past_its_time_limit_is_killed_and_scores_0(monkeypatch):
-    monkeypatch.setattr(grade, "COMPARE_TIMEOUT_S", 0.2)     # shorter than the process's start
+    monkeypatch.setattr(grade, "COMPARE_TIMEOUT_S", 0)  # expire immediately, independent of machine speed
     started = time.time()
     result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "70"}), {"t": {"answer": "70"}}, {"t"})
     assert result["score"] == 0.0 and result["compared"] is False and "70" in result["feedback"]
@@ -133,3 +133,31 @@ def test_held_out_feedback_never_includes_the_reference(monkeypatch, compared):
 
 def test_an_incomplete_outer_box_does_not_hide_a_complete_inner_box():
     assert grade.last_boxed(r"\boxed{outer \boxed{inner}" + r"\boxed{" * 10000) == "inner"
+
+
+@pytest.mark.parametrize("given, reference, right", [
+    (r"8\%", "8", False),
+    ("8", "8%", False),
+    (r"8\%", "0.08", True),
+    ("9=8", "8", False),
+    ("x=8", "8", True),
+    ("east", "seat", False),
+    ("east", r"\text{east}", True),
+])
+def test_percentages_equations_and_words_keep_their_meaning(given, reference, right):
+    assert compare.compare(given, reference) is right
+
+
+@pytest.mark.parametrize("stage", ["math_verify.parser.extract_target_from_pred", "math_verify.grader.sympy_expr_eq"])
+@pytest.mark.parametrize("error", ["timeout", "memory"])
+def test_an_internal_limit_is_reported_as_an_unfinished_comparison(monkeypatch, stage, error):
+    from math_verify.errors import TimeoutException
+
+    def fail(*args, **kwargs):
+        raise (TimeoutException if error == "timeout" else MemoryError)("private-marker")
+
+    monkeypatch.setattr(stage, fail)
+    monkeypatch.setattr(grade, "equal", compare.compare)
+    result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "9"}), {"t": {"answer": "8"}}, set())
+    assert result == {"score": 0.0, "answered": True, "compared": False,
+                      "feedback": "comparison exceeded its time or memory limit"}

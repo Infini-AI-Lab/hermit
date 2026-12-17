@@ -10,8 +10,8 @@ tools are fixed; the adapter is what changes. The adapter is deployed into the w
 lays it out for that CLI: `ADAPTER.md` is the agent's instructions (a block of `AGENTS.md` for Codex, `CLAUDE.md` for
 Claude Code), and the rest of the adapter is copied to `hermit/<adapter id>/`.
 
-The score is 1 when the content of the last `\boxed{}` in the agent's final message equals the reference (compared as
-values, so `070` and `70` are the same answer), else 0; a reply without a `\boxed{}` scores 0. Each problem runs in a
-fresh workspace: nothing the agent writes in one problem reaches another.
+The judge reads the last complete \boxed{} or \fbox{} in the final message. It accepts decimal digits only,
+ignoring leading zeros. A matching integer scores 1. A missing box or any other answer scores 0.
+Each problem runs in a fresh workspace.
 
 Training and validation problems are AIME 2024's; the adapter is tested on AIME 2025 and AIME 2026.
