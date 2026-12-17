@@ -1,7 +1,6 @@
 """The grading the math benchmarks under examples/ share: the agent's answer is the content of the last complete
 `\\boxed{}` in its reply, as MathArena parses it (matharena/parser.py, `find_last_boxed_content`, at commit d98156f),
-and it is right when Math-Verify finds it equal to the reference (numbers, fractions, intervals, sets, matrices and
-expressions compared as values; plain text compared as text).
+and it must match the reference as an integer or by symbolic comparison.
 
     agent.params.answer: ../../math_grading/utils/grade.py:answer   # the acting agent's reply -> {answer, reply}
     environment.read: [../../math_grading/utils]                     # the hook runs in the task sandbox
@@ -73,7 +72,7 @@ def require() -> None:
                       f"python -m pip install -r {HERE.parent / 'requirements.txt'}")
 
 
-def score(task: dict, output, answers: dict, train: set[str]) -> dict:
+def score(task: dict, output, answers: dict, train: set[str], *, integer=False) -> dict:
     """Only training feedback may disclose a reference. Eval records persist the judge's feedback."""
     out = output.output if isinstance(output.output, dict) else {}
     reference = answers[task["id"]]["answer"]
@@ -82,7 +81,10 @@ def score(task: dict, output, answers: dict, train: set[str]) -> dict:
     if not given:
         why = out.get("fail_reason") or "no \\boxed{} answer in the reply"
         return {"score": 0.0, "feedback": why + hint, "answered": False}
-    right = equal(given, reference)
+    if integer:
+        right = bool(re.fullmatch(r"0*[0-9]{1,3}", given)) and given.lstrip("0") == reference.lstrip("0")
+    else:
+        right = equal(given, reference)
     if right is None:
         return {"score": 0.0, "answered": True, "compared": False,
                 "feedback": f"comparison exceeded its time or memory limit{hint}"}

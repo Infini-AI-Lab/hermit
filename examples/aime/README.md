@@ -58,9 +58,9 @@ Multiply `mean_score` by 100 for accuracy in percent. `solved_once` counts a pro
 as solved if any attempt succeeded.
 
 Each session gets MathArena's instruction, a blank line and the problem, with a one-hour
-limit. The [judge](utils/benchmark/judge.py) uses [Math-Verify](../math_grading/README.md#symbolic-grading)
-on the last complete `\boxed{…}` or `\fbox{…}` in the final message. Leading zeros do
-not change an integer's value. A missing box scores zero. The
+limit. The [judge](utils/benchmark/judge.py) reads the last complete `\boxed{…}` or
+`\fbox{…}` in the final message. It accepts decimal digits for an integer from 0 to 999
+and ignores leading zeros. A missing box, expression or percentage scores zero. The
 [MathArena runner](https://github.com/eth-sri/matharena/blob/d98156f/src/matharena/runner.py)
 asks once more for a missing box. Hermit ends the session after the CLI's final message.
 
