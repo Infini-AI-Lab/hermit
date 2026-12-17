@@ -16,7 +16,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
-from math import ceil, comb
+from math import ceil, comb, isclose
 from pathlib import Path
 
 
@@ -29,6 +29,8 @@ def g_pass(n: int, c: int, k: int, least: int) -> float:
 
 def metrics(counts: list[tuple[int, int]], k: int) -> dict:
     """{G-Pass@k_τ for τ in 0, 0.25, 0.5, 0.75, 1, and mG-Pass@k} over questions given as (n, c)."""
+    if k < 1:
+        raise ValueError("k must be positive")
     if not counts or min(n for n, _ in counts) < k:
         raise ValueError(f"every question needs at least k = {k} attempts")
     # the threshold as a count, ⌈τ·k⌉, from integers (τ = i/k as a float can round past i, as OpenCompass avoids)
@@ -39,23 +41,43 @@ def metrics(counts: list[tuple[int, int]], k: int) -> dict:
     return out
 
 
+def report(eval_dir: Path, k: int) -> dict:
+    """Only a finished eval has one row per (task, repeat) and a matching summary."""
+    summary = json.loads((eval_dir / "summary.json").read_text())
+    repeats = summary["repeats"]
+    attempts, failed = defaultdict(dict), 0
+    for line in (eval_dir / "results.jsonl").read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        task, repeat = row["id"], row["repeat"]
+        if not task or type(repeat) is not int or not 1 <= repeat <= repeats or repeat in attempts[task]:
+            raise ValueError("Invalid task or duplicate/out-of-range repeat")
+        status, score = row["status"], row["judge"]["score"]
+        if status not in ("ok", "error", "judge_error") or score not in (0, 1) or (status != "ok" and score):
+            raise ValueError("Invalid attempt status or score")
+        failed += status != "ok"
+        attempts[task][repeat] = int(score)
+    counts = [(len(a), sum(a.values())) for a in attempts.values()]
+    if not counts or len(counts) != summary["tasks"] or any(n != repeats for n, _ in counts):
+        raise ValueError("Incomplete eval: expected every task in every repeat")
+    total = sum(n for n, _ in counts)
+    accuracy = sum(c for _, c in counts) / total
+    if failed != summary["errors"] or not isclose(accuracy, summary["mean_score"]):
+        raise ValueError("Results disagree with summary.json")
+    return {"questions": len(counts), "attempts": total, "failed_attempts": failed,
+            "accuracy": accuracy, **metrics(counts, k)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("eval_dir", type=Path)
     parser.add_argument("--k", type=int, default=4)
     args = parser.parse_args()
-    attempts, failed = defaultdict(list), 0
-    for line in (args.eval_dir / "results.jsonl").read_text().splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        ok = row.get("status") == "ok"
-        failed += not ok
-        attempts[str(row["id"])].append(ok and float((row.get("judge") or {}).get("score") or 0) >= 1.0)
-    counts = [(len(a), sum(a)) for a in attempts.values()]
-    print(json.dumps({"questions": len(counts), "attempts": sum(n for n, _ in counts), "failed_attempts": failed,
-                      "accuracy": sum(c for _, c in counts) / max(1, sum(n for n, _ in counts)),
-                      **metrics(counts, args.k)}, indent=1))
+    try:
+        print(json.dumps(report(args.eval_dir, args.k), indent=1))
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.error(f"cannot score eval: {exc}")
 
 
 if __name__ == "__main__":

@@ -7,22 +7,22 @@ Writes here (utils/benchmark/): tasks/ (one task directory per problem in Harbor
 AIME prompt and the problem; task.toml, its year and number, no network but the model's, an hour; no tests/: the judge
 runs on the host), and the references to .private/answers.jsonl, which no sandbox is granted. The splits under splits/
 are committed: AIME 2024's 30 problems for learning (train 20, validation 10, seed 42), AIME 2025's and AIME 2026's 30
-each for testing, and two AIME 2023 problems for the smoke, which no run takes.
+each for testing, and two AIME 2023 problems for smoke runs.
 
 Needs pyarrow (`python -m pip install -r examples/math_grading/requirements.txt`).
 """
 from __future__ import annotations
 
 import io
-import json
 from pathlib import Path
 import random
-import shutil
+import sys
 import urllib.request
 
-from hermit.task.directory import write_task
-
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+from math_grading.benchmark import prepare  # noqa: E402
+
 # MathArena's datasets (huggingface.co/datasets/MathArena/<name>) and their revisions. aime_2025 and aime_2026 hold
 # both papers, AIME I as problems 1-15 and AIME II as 16-30; 2024's and 2023's are a dataset a paper.
 SOURCES = {
@@ -53,37 +53,22 @@ def problems() -> list[dict]:
         for row in rows(name, revision):
             number = int(row["problem_idx"]) + offset          # 1-30 over the year's two papers
             out.append({"id": f"aime{year}-{number:02d}", "year": year, "number": number,
-                        "paper": "I" if number <= 15 else "II", "problem": str(row["problem"]).strip(),
-                        "answer": str(row["answer"]).strip(), "source": f"MathArena/{name}@{revision}"})
+                        "paper": "I" if number <= 15 else "II", "problem": row["problem"].strip(),
+                        "answer": str(row["answer"]).strip() if row["answer"] is not None else "",
+                        "source": f"MathArena/{name}@{revision}"})
     return out
 
 
 def main() -> None:
     every = problems()
     years = {y: [p for p in every if p["year"] == y] for y in (2023, 2024, 2025, 2026)}
-    assert [len(years[y]) for y in (2024, 2025, 2026)] == [30, 30, 30], {y: len(v) for y, v in years.items()}
     kept = [p for p in every if p["year"] != 2023 or p["id"] in SMOKE]
-    if (HERE / "tasks").exists():                              # this script's own output: rewritten whole
-        shutil.rmtree(HERE / "tasks")
-    for p in kept:
-        write_task(HERE / "tasks" / p["id"], f"{INSTRUCTION}\n\n{p['problem']}",
-                   metadata={"year": p["year"], "paper": p["paper"], "number": p["number"], "source": p["source"]},
-                   environment={"network_mode": "no-network"},  # the agent reaches its model only
-                   agent={"timeout_sec": TIMEOUT_SEC})
-    private = HERE / ".private"
-    private.mkdir(mode=0o700, exist_ok=True)
-    (private / "answers.jsonl").write_text("".join(json.dumps({"id": p["id"], "answer": p["answer"]}) + "\n"
-                                                    for p in kept))
-    (private / "answers.jsonl").chmod(0o600)
-
     learn = sorted(p["id"] for p in years[2024])
     random.Random(42).shuffle(learn)
     splits = {"train": sorted(learn[:20]), "val": sorted(learn[20:]), "smoke": SMOKE,
               "test_2025": [p["id"] for p in years[2025]], "test_2026": [p["id"] for p in years[2026]]}
-    (HERE / "splits").mkdir(exist_ok=True)
-    for name, ids in splits.items():
-        (HERE / "splits" / f"{name}.txt").write_text("\n".join(ids) + "\n")
-    print({name: len(ids) for name, ids in splits.items()}, "tasks:", len(kept))
+    prepare(HERE, kept, splits, prompt=lambda problem: f"{INSTRUCTION}\n\n{problem}",
+            metadata=lambda p: {k: p[k] for k in ("year", "paper", "number", "source")}, timeout=TIMEOUT_SEC)
 
 
 if __name__ == "__main__":

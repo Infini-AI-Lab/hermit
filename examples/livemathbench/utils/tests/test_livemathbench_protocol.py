@@ -57,3 +57,20 @@ def test_the_202505_questions_are_tested_and_202412_questions_learned_on():
     learned = train + val + smoke
     assert [len(train), len(val), len(smoke)] == list(prepare().SIZES.values())
     assert len(set(learned)) == len(learned) and all(t.startswith("v202412-") for t in learned)
+
+
+def test_a_dataset_redirect_does_not_forward_the_download_credential(monkeypatch):
+    import urllib.request
+    module = prepare()
+    monkeypatch.setenv("HF_TOKEN", "synthetic")
+
+    def redirect(request, timeout):
+        assert request.has_header("Authorization")
+        target = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "", {}, "https://storage.invalid/file")
+        assert not target.has_header("Authorization")
+        raise StopIteration
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", redirect)
+    with pytest.raises(StopIteration):
+        module.rows(*module.TEST)

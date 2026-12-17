@@ -18,13 +18,14 @@ import json
 import os
 from pathlib import Path
 import random
-import shutil
+import sys
 import urllib.error
 import urllib.request
 
-from hermit.task.directory import write_task
-
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+from math_grading.benchmark import prepare  # noqa: E402
+
 REPO, REVISION = "opencompass/LiveMathBench", "ea05b95ab431f3ef3900ce86f864451cf5bcd699"
 TEST = ("202505", "all")
 LEARN = [("202412", name) for name in ("AMC", "CCEE", "CNMO", "WLPMC")]
@@ -43,7 +44,9 @@ def token() -> str | None:
 
 def rows(release: str, name: str) -> list[dict]:
     url = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/{release}/{name}_en.jsonl"
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {t}"} if (t := token()) else {})
+    request = urllib.request.Request(url)
+    if t := token():
+        request.add_unredirected_header("Authorization", f"Bearer {t}")
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             text = response.read().decode()
@@ -56,8 +59,9 @@ def rows(release: str, name: str) -> list[dict]:
 
 
 def questions(release: str, name: str) -> list[dict]:
-    return [{"id": f"v{release}-{name.lower()}-{i:03d}", "question": str(r["question"]).strip(),
-             "answer": str(r["answer"]).strip(), "question_type": str(r.get("question_type") or ""),
+    return [{"id": f"v{release}-{name.lower()}-{i:03d}", "question": r["question"].strip(),
+             "answer": str(r["answer"]).strip() if r["answer"] is not None else "",
+             "question_type": str(r.get("question_type") or ""),
              "subject": str(r.get("type") or ""),            # 202505 gives a subject (`type`), 202412 a question type
              "release": release, "set": name} for i, r in enumerate(rows(release, name))]
 
@@ -75,26 +79,10 @@ def main() -> None:
     for name, n in SIZES.items():
         drawn[name], at = pool[at:at + n], at + n
     kept = test + [q for part in drawn.values() for q in part]
-    if (HERE / "tasks").exists():                              # this script's own output: rewritten whole
-        shutil.rmtree(HERE / "tasks")
-    for q in kept:
-        write_task(HERE / "tasks" / q["id"], PROMPT + q["question"],
-                   metadata={"release": q["release"], "set": q["set"], "question_type": q["question_type"], "subject": q["subject"],
-                             "source": f"{REPO}@{REVISION}"},
-                   environment={"network_mode": "no-network"},  # the agent reaches its model only
-                   agent={"timeout_sec": TIMEOUT_SEC})
-    private = HERE / ".private"
-    private.mkdir(mode=0o700, exist_ok=True)
-    (private / "answers.jsonl").write_text("".join(
-        json.dumps({k: q[k] for k in ("id", "answer", "question", "question_type")}, ensure_ascii=False) + "\n"
-        for q in kept))
-    (private / "answers.jsonl").chmod(0o600)
     splits = {"test": [q["id"] for q in test], **{name: sorted(q["id"] for q in part) for name, part in drawn.items()}}
-    (HERE / "splits").mkdir(exist_ok=True)
-    for name, ids in splits.items():
-        (HERE / "splits" / f"{name}.txt").write_text("\n".join(ids) + "\n")
-    print({name: len(ids) for name, ids in splits.items()}, "tasks:", len(kept),
-          "202412 questions left out as test questions:", len(learn) - len(pool))
+    prepare(HERE, kept, splits, prompt=lambda question: PROMPT + question, question=True, timeout=TIMEOUT_SEC,
+            metadata=lambda q: {"release": q["release"], "set": q["set"], "question_type": q["question_type"],
+                                "subject": q["subject"], "source": f"{REPO}@{REVISION}"})
 
 
 if __name__ == "__main__":

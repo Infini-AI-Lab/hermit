@@ -1,3 +1,4 @@
 utils/benchmark/tasks/
 utils/benchmark/.private/
 */runs/
+.logs/

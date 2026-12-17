@@ -7,16 +7,17 @@ model reads the question, the reference and that answer in OpenCompass's English
 The judge model is a `<backend>/<model>` reference (docs/guides/model-backends.md) in LIVEMATHBENCH_JUDGE, by default
 the paper's Qwen2.5-72B-Instruct on a local vLLM server (`vllm serve Qwen/Qwen2.5-72B-Instruct`); OpenCompass's
 LiveMath-Judge (jnanliu/LiveMath-Judge) is the smaller one it offers. A judge call that fails raises: the run records a
-failed judgement (`hermit eval` counts it among its errors, and as 0 in its mean_score). An empty answer (an empty
-reply) scores 0 without a call; OpenCompass would still ask its judge model, with nothing to match."""
+failed judgement (`hermit eval` counts it among its errors, and as 0 in its mean_score)."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
+import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+from math_grading.benchmark import references  # noqa: E402
 
 DEFAULT_JUDGE = "vllm/Qwen/Qwen2.5-72B-Instruct"
 # OpenCompass's JUDGE_PROMPT_EN (opencompass/datasets/livemathbench/prompts.py at the commit above), with its doubled
@@ -37,20 +38,8 @@ Analysis:
 SETTINGS = {"temperature": 0.0, "max_tokens": 8192}      # OpenCompass's judge call: temperature 0, 8,192 out
 
 
-PRIVATE = HERE / ".private"            # prepare.py's references, with each question and its type
-_answers: dict[str, dict] | None = None
+_answers, _train = references(HERE, question=True)
 _client = None
-
-
-def answers() -> dict[str, dict]:
-    """The references by task id, read once."""
-    global _answers
-    if _answers is None:
-        path = PRIVATE / "answers.jsonl"
-        if not path.is_file():
-            raise FileNotFoundError(f"{path}: run utils/benchmark/prepare.py first")
-        _answers = {r["id"]: r for r in map(json.loads, path.read_text().splitlines()) if r}
-    return _answers
 
 
 def client():
@@ -72,16 +61,19 @@ def verdict(reply: str) -> str | None:
 
 def score(task: dict, output) -> dict:
     from hermit.agent.model.direct import Direct
-    row = answers()[task["id"]]
+    row = _answers[task["id"]]
     out = output.output if isinstance(output.output, dict) else {}
-    given = out.get("answer")
-    if not given:
-        why = out.get("fail_reason") or "no answer in the reply"
-        return {"score": 0.0, "feedback": f"{why}; the answer is {row['answer']}", "answered": False}
+    given = out.get("answer") or ""
     prompt = JUDGE_PROMPT.format(question=row["question"], gold_answer=row["answer"], answer=given)
-    reply = Direct(SETTINGS, client()).run(prompt)
+    try:
+        reply = Direct(SETTINGS, client()).run(prompt)
+    except Exception as exc:
+        # A backend error body can echo the private prompt into results.jsonl.
+        raise RuntimeError(f"LiveMathBench judge request failed ({type(exc).__name__})") from None
     said = verdict(reply.reply)
     right = said == "yes"
-    return {"score": float(right), "answered": True, "judge_verdict": said,
+    hint = f"; the answer is {row['answer']}" if task["id"] in _train else ""
+    return {"score": float(right), "answered": bool(given),
+            "judge_verdict": said if said in ("yes", "no") else None,
             "judge_tokens": sum(u.input_tokens + u.output_tokens for u in reply.usage),
-            "feedback": "correct" if right else f"answered {given}, but the answer is {row['answer']}"}
+            "feedback": "correct" if right else "incorrect" + hint}

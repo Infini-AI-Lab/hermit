@@ -1,72 +1,110 @@
 # LiveMathBench
 
-LiveMathBench in Hermit's own environment: each question is a task directory, the acting agent (Codex or Claude Code)
-solves it in a bubblewrap sandbox of its own with no network but its model's, and a judge on the host scores it as
-OpenCompass's LiveMathBench evaluator does: the answer is what its `math_postprocess_v2` takes from the agent's final
-message (the last `\boxed{}`, else the "final answer" sentence), and a judge model reads the question, the reference and
-the answer in OpenCompass's judge prompt and says yes or no. The questions are the official dataset's
-(`opencompass/LiveMathBench`, gated, at a pinned revision) with OpenCompass's English prompt: the 202505 release's
-English questions are tested, and a method learns on the 202412 release's.
+Evaluate the **100 English questions from the 202505 release**. A CLI agent solves
+each question. A separate model judges the extracted answer against the reference.
+The default run starts **400 agent sessions** and can make 400 judge calls.
+It reports accuracy and supports G-Pass@4 and mG-Pass@4.
 
-| Folder | What it holds |
-|---|---|
-| `utils/benchmark/prepare.py` | writes the task directories and the references with their questions (`.private/answers.jsonl`, which no sandbox is granted), and the splits |
-| `utils/benchmark/splits/` | `test.txt` (100): the 202505 English questions; `train.txt` (40), `val.txt` (20), `smoke.txt` (2): 202412 English questions drawn with seed 42 |
-| `utils/agent/answer.py` | the answer hook, in the task sandbox: OpenCompass's `math_postprocess_v2`, ported unchanged |
-| `utils/benchmark/judge.py` | the judge: OpenCompass's judge prompt (commit `4f3812d`, compared byte for byte) and verdict, on the model `LIVEMATHBENCH_JUDGE` names |
-| `utils/gpassk.py` | G-Pass@k and mG-Pass@k, LiveMathBench's own metrics, from an eval's attempts |
-| `utils/benchmark/task-info/` | what a learner is told about the task |
-| `baseline/` | `codex.yaml`, `claude.yaml`: `hermit eval --adapter none` on the 202505 English questions |
+## Prepare and verify
 
-Each config comes twice, Codex with GPT-5.6-Luna and Claude Code with Claude Haiku 5.5, as in [AIME](../aime/README.md).
-A run needs Linux with bubblewrap (no Docker), and the judge model.
-
-## Prepare
-
-The dataset is gated: accept its terms at `huggingface.co/datasets/opencompass/LiveMathBench` with your account, and
-sign in on the machine (`hf auth login`, or `HF_TOKEN`). Then:
+Accept the [dataset terms](https://huggingface.co/datasets/opencompass/LiveMathBench)
+with your Hugging Face account. From the repository root in a Python 3.12+ virtual
+environment, sign in with `hf auth login` or set `HF_TOKEN` through your secret manager.
+If you use the CLI, install it separately with `python -m pip install huggingface_hub`.
 
 ```bash
 python -m pip install -e .
 python examples/livemathbench/utils/benchmark/prepare.py
+python examples/math_grading/check.py livemathbench
 ```
 
-It writes 162 task directories: the 202505 release's 100 English questions (`all_en`) and 62 questions drawn with seed
-42 from the 202412 release's English sets (AMC, CCEE, CNMO, WLPMC; none is a 202505 question). The 202412 questions are
-problems to solve or blanks to fill (none has options); the 202505 ones give a subject instead (`type`), which the
-task's `[metadata]` keeps. Each task's `task.toml` gives the agent an hour and no network but its model's, and asks for
-no memory beyond the sandbox's default; the configs give the CLI the same hour (`agent.<cli>.timeout_s: 3600`) and grant
-the sandbox `../utils/agent`, where the hook that reads the answer runs.
+The [preparation script](utils/benchmark/prepare.py) downloads a pinned revision.
+The check loads both configs, tasks, hooks and references offline. Neither command
+starts a model. Expect **162 tasks** matching the [split files](utils/benchmark/splits/).
 
-## Scoring
+| Split | English source | Questions |
+|---|---|---:|
+| `test` | 202505, `all_en` | 100 |
+| `train`, `val` | 202412, AMC, CCEE, CNMO and WLPMC | 40, 20 |
+| `smoke` | Same 202412 pool | 2 |
 
-The answer is what OpenCompass's evaluator takes from a reply, its `math_postprocess_v2` (`utils/agent/answer.py`,
-ported unchanged): the last `\boxed{}`, else the sentence that says "final answer" or "answer is", else the first
-sentence. OpenCompass's evaluator then calls a judge model at temperature 0 with up to 8,192 output tokens; the paper's
-is Qwen2.5-72B-Instruct, and OpenCompass also offers the smaller LiveMath-Judge (`jnanliu/LiveMath-Judge`). The judge
-here makes the same call on the model `LIVEMATHBENCH_JUDGE` names, a `<backend>/<model>` reference ([Model
-backends](../../docs/guides/model-backends.md)), by default `vllm/Qwen/Qwen2.5-72B-Instruct` on a local vLLM server.
-Start it, and check that it answers, before a run: a run whose judge cannot be reached still runs every agent session,
-and then fails every judgement.
+The pinned test set has **100 IDs and 99 distinct English question texts**. Two IDs
+share a question and have different reference strings. Both count toward the official
+100 rows. The judge looks up each ID separately. Do not deduplicate by text when
+aggregating scores.
+
+Preparation removes question text shared with the test set before sampling with seed 42.
+Only training IDs can receive reference feedback. Keep all generated data and logs private.
+
+## Start the judge first
+
+The acting CLI receives the question. **The judge endpoint receives the question,
+reference and extracted response.** Use a backend permitted by the dataset terms.
+The default is Qwen2.5-72B-Instruct served locally on port 8000. On a GPU host with
+vLLM installed in a separate environment, start the service in another terminal.
 
 ```bash
-vllm serve Qwen/Qwen2.5-72B-Instruct      # on GPUs that hold it, port 8000 of the run's machine
-curl -s http://127.0.0.1:8000/v1/models   # answers once it is up
-export LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct
+vllm serve Qwen/Qwen2.5-72B-Instruct --host 127.0.0.1 --port 8000
 ```
 
-A judge call that fails is a failed judgement: `hermit eval` counts it among its `errors` and as 0 in its `mean_score`,
-so take an eval's numbers only when its `errors` is 0. Each verdict and its tokens are in the judgement's record
-(`judge_verdict`, `judge_tokens`). Each test question is run four times; the summary's `mean_score` is the accuracy over
-the attempts, and `utils/gpassk.py` gives G-Pass@4 and mG-Pass@4 from the same attempts (the paper draws 48 a question
-for k up to 16: `eval.repeats=48`, then `gpassk.py --k 16`). A learner reads a training question's feedback, which names
-the reference; never a validation or test question's.
+In the Hermit terminal, check the served name before spending agent quota.
+
+```bash
+export LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct
+curl -fsS http://127.0.0.1:8000/v1/models | python -c \
+  'import json, sys; print([m["id"] for m in json.load(sys.stdin)["data"]])'
+```
+
+Stop if the list omits `Qwen/Qwen2.5-72B-Instruct`. A model listing only verifies
+discovery. Use the smoke run below to verify completions. An unavailable judge can
+leave every attempt with a judgement error while the agent keeps running.
+For a different [model backend](../../docs/guides/model-backends.md), set
+`LIVEMATHBENCH_JUDGE` to its `<backend>/<model>` and report the exact model used.
 
 ## Run
 
+Use Linux with bubblewrap and a signed-in [Codex](baseline/codex.yaml) or
+[Claude Code](baseline/claude.yaml) CLI. See [setup and isolation](../math_grading/README.md#running-a-baseline).
+Each session has a one-hour limit. The following commands consume model quota.
+
 ```bash
-hermit eval --config examples/livemathbench/baseline/codex.yaml --adapter none
-python examples/livemathbench/utils/gpassk.py examples/livemathbench/baseline/runs/codex-baseline/eval/none
+profile=codex  # or claude
+config=examples/livemathbench/baseline/$profile.yaml
+hermit eval --config "$config" --adapter none \
+  data.train=../utils/benchmark/splits/train.txt data.test=../utils/benchmark/splits/smoke.txt \
+  eval.repeats=1 trainer.run_name="$profile-smoke"
 ```
 
-A method's configs train on `splits/train.txt`, select on `splits/val.txt`, and test on `splits/test.txt`.
+Under `examples/livemathbench/baseline/runs/<profile>-smoke/eval/none/`, check
+`summary.json` for 2 tasks, 1 repeat and 0 errors. In `results.jsonl` both rows
+should have `status=ok` and a recognized `judge.extra.judge_verdict`. A malformed
+verdict also scores zero, so the error count alone cannot establish judge quality.
+Keep a separate run name for each evaluation. Reusing a name overwrites the files.
+
+```bash
+hermit eval --config "$config" --adapter none
+run=examples/livemathbench/baseline/runs/$profile-baseline/eval/none
+python examples/livemathbench/utils/gpassk.py "$run" --k 4
+```
+
+## Read the result
+
+- Check **100 tasks, 4 repeats, 0 errors** and `failed_attempts=0`. Infrastructure
+  failures contribute zeros. Discard a run with failures. The [metric script](utils/gpassk.py)
+  requires both result files and rejects duplicate or incomplete rounds.
+- `mean_score` is the fraction correct across all attempts. `G-Pass@4_0` is the
+  fraction solved at least once. `G-Pass@4_0.75` requires at least three correct
+  attempts out of four. `mG-Pass@4` averages the three-of-four and four-of-four rates.
+  All values are fractions. Multiply by 100 for percentages.
+- To reproduce the [paper's sampling budget](https://arxiv.org/abs/2412.13147),
+  use `eval.repeats=48` and a new `trainer.run_name` for **4,800 sessions**, then
+  pass that run's eval directory and `--k 16` to the script. Four repeats cannot support k=16.
+
+The [answer hook](utils/agent/answer.py) follows OpenCompass's
+[`math_postprocess_v2`](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/math.py).
+It tries the last box, then a sentence containing “final answer” or “answer is”, then
+the first sentence. The [host judge](utils/benchmark/judge.py) uses the English
+[OpenCompass prompt](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/livemathbench/prompts.py)
+at temperature 0 with up to 8,192 output tokens, even for an empty extraction.
+Only a final judge label of `\boxed{yes}` scores 1. The record includes
+`judge.extra.judge_tokens` for the judge call.

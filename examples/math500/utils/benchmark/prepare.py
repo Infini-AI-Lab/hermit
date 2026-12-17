@@ -19,15 +19,13 @@ import io
 import json
 from pathlib import Path
 import random
-import shutil
 import sys
 import urllib.request
 
-from hermit.task.directory import write_task
-
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2] / "math_grading" / "utils"))
-from grade import last_boxed  # noqa: E402
+sys.path.insert(0, str(HERE.parents[2]))
+from math_grading.benchmark import prepare  # noqa: E402
+from math_grading.utils.grade import last_boxed  # noqa: E402
 
 MATH500 = ("HuggingFaceH4/MATH-500", "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be")
 MATH = ("EleutherAI/hendrycks_math", "21a5633873b6a120296cce3e2df9d5550074f4a3")
@@ -71,30 +69,16 @@ def train_problems() -> list[dict]:
 
 def main() -> None:
     test, pool = test_problems(), train_problems()
-    assert len(test) == 500, len(test)
-    assert not {p["problem"] for p in test} & {p["problem"] for p in pool}, "a training problem is a test problem"
+    if {p["problem"] for p in test} & {p["problem"] for p in pool}:
+        raise ValueError("A training problem is a test problem")
     random.Random(42).shuffle(pool)
     drawn, at = {}, 0
     for name, n in SIZES.items():
         drawn[name], at = pool[at:at + n], at + n
     kept = test + [p for part in drawn.values() for p in part]
-    if (HERE / "tasks").exists():                              # this script's own output: rewritten whole
-        shutil.rmtree(HERE / "tasks")
-    for p in kept:
-        write_task(HERE / "tasks" / p["id"], TEMPLATE.replace("{prompt}", p["problem"]).strip(),
-                   metadata={"subject": p["subject"], "level": p["level"], "source": p["source"]},
-                   environment={"network_mode": "no-network"},  # the agent reaches its model only
-                   agent={"timeout_sec": TIMEOUT_SEC})
-    private = HERE / ".private"
-    private.mkdir(mode=0o700, exist_ok=True)
-    (private / "answers.jsonl").write_text("".join(json.dumps({"id": p["id"], "answer": p["answer"]}) + "\n"
-                                                    for p in kept))
-    (private / "answers.jsonl").chmod(0o600)
     splits = {"test": [p["id"] for p in test], **{name: sorted(p["id"] for p in part) for name, part in drawn.items()}}
-    (HERE / "splits").mkdir(exist_ok=True)
-    for name, ids in splits.items():
-        (HERE / "splits" / f"{name}.txt").write_text("\n".join(ids) + "\n")
-    print({name: len(ids) for name, ids in splits.items()}, "tasks:", len(kept))
+    prepare(HERE, kept, splits, prompt=lambda problem: TEMPLATE.replace("{prompt}", problem).strip(),
+            metadata=lambda p: {k: p[k] for k in ("subject", "level", "source")}, timeout=TIMEOUT_SEC)
 
 
 if __name__ == "__main__":

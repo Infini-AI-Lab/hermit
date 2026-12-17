@@ -1,49 +1,66 @@
 # MATH-500
 
-MATH-500 in Hermit's own environment: each problem is a task directory, the acting agent (Codex or Claude Code) solves
-it in a bubblewrap sandbox of its own with no network but its model's, and a judge on the host scores the last
-`\boxed{}` of its final message against the reference with Math-Verify, 1 or 0. The test problems are
-`HuggingFaceH4/MATH-500` (OpenAI's 500 of MATH's test split) with that dataset's own prompt; a method learns on problems
-of MATH's training split (`EleutherAI/hendrycks_math`), both at pinned revisions.
+Evaluate a coding agent on the 500 held-out problems in
+[HuggingFaceH4/MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500).
+The baseline uses the dataset's prompt and four attempts per problem.
+**One full run starts 2,000 sessions.** The host grades answers with Math-Verify.
 
-| Folder | What it holds |
-|---|---|
-| `utils/benchmark/prepare.py` | writes the task directories and the references (`.private/answers.jsonl`, which no sandbox is granted) |
-| `utils/benchmark/splits/` | `test.txt`: MATH-500's 500; `train.txt` (100), `val.txt` (50), `smoke.txt` (2): MATH training problems drawn with seed 42 |
-| `utils/benchmark/judge.py` | the judge, on [`../math_grading/`](../math_grading/README.md), as AIME's |
-| `utils/benchmark/task-info/` | what a learner is told about the task |
-| `baseline/` | `codex.yaml`, `claude.yaml`: `hermit eval --adapter none` on the 500 |
+## Prepare and verify
 
-Each config comes twice, Codex with GPT-5.6-Luna and Claude Code with Claude Haiku 5.5, as in [AIME](../aime/README.md).
-A run needs Linux with bubblewrap; no Docker.
-
-## Prepare
+From the repository root in a Python 3.12+ virtual environment, download the pinned
+datasets and check both profiles. The check runs offline. Neither step calls a model.
 
 ```bash
-python -m pip install -e .
-python -m pip install -r examples/math_grading/requirements.txt
+python -m pip install -e . -r examples/math_grading/requirements.txt
 python examples/math500/utils/benchmark/prepare.py
+python examples/math_grading/check.py math500
 ```
 
-It downloads MATH-500 and MATH's training split and writes 652 task directories. A training problem's reference is the
-last `\boxed{}` of its solution, as MATH-500's answers were taken; no training problem is a MATH-500 problem (prepare
-checks). Each task's `task.toml` gives the agent half an hour and no network but its model's, and asks for no memory
-beyond the sandbox's default; the configs give the CLI the same half hour (`agent.<cli>.timeout_s: 1800`) and grant the
-sandbox `../../math_grading/utils`, where the hook that reads the answer runs.
+Expect **652 tasks**. The [preparation script](utils/benchmark/prepare.py) checks the
+selection against the [split files](utils/benchmark/splits/) and rejects an exact
+problem-text match between the training pool and MATH-500.
 
-## Scoring
+| Split | Source | Problems | Reference |
+|---|---|---:|---|
+| `test` | MATH-500 | 500 | Dataset answer |
+| `train`, `val` | [MATH training split](https://huggingface.co/datasets/EleutherAI/hendrycks_math) | 100, 50 | Last complete box in the solution |
+| `smoke` | Same training pool | 2 | Same extraction |
 
-As [AIME's](../aime/README.md#scoring): the last `\boxed{}` of the final message, equal to the reference by Math-Verify
-(`0.5` and `\frac{1}{2}` are the same answer), each test problem four times, as MATH-500's own evaluation runs it
-(`epochs: 4`, pass@1). That evaluation (its `eval.yaml`) grades with a model (`model_graded_fact`); Math-Verify is a rule
-with no model of its own. It misses some right answers written in another form than the reference: a tuple for a column
-vector, a `pmatrix` with spacing between its rows, an inequality for an interval, `-\mathbf I` for the matrix it names.
+Training, validation and smoke IDs come from one shuffle with seed 42. Each public task
+retains its subject, level and source. Only feedback for IDs in `train.txt` can
+include a reference. Keep generated tasks, private references and run artifacts local.
 
 ## Run
 
+Use Linux with bubblewrap and a signed-in [Codex](baseline/codex.yaml) or
+[Claude Code](baseline/claude.yaml) CLI. See [setup and isolation](../math_grading/README.md#running-a-baseline).
+These commands consume model quota. A session can run for up to 30 minutes.
+
 ```bash
-hermit eval --config examples/math500/baseline/codex.yaml --adapter none
+profile=codex  # or claude
+config=examples/math500/baseline/$profile.yaml
+hermit eval --config "$config" --adapter none \
+  data.train=../utils/benchmark/splits/train.txt data.test=../utils/benchmark/splits/smoke.txt \
+  eval.repeats=1 trainer.run_name="$profile-smoke"
 ```
 
-The results are under `examples/math500/baseline/runs/codex-baseline/eval/none/` (`summary.json`, `results.jsonl`). A
-method's configs train on `splits/train.txt`, select on `splits/val.txt`, and test on `splits/test.txt`.
+Check `examples/math500/baseline/runs/<profile>-smoke/eval/none/summary.json` for
+`tasks=2`, `repeats=1` and `errors=0`. Run the full set only after that check.
+
+```bash
+hermit eval --config "$config" --adapter none
+```
+
+## Read the result
+
+Open `examples/math500/baseline/runs/<profile>-baseline/eval/none/summary.json`.
+Check **500 tasks, 4 repeats and 0 errors**. Report `100 × mean_score` as the
+percentage of correct attempts. `solved_once` is the fraction of problems solved
+at least once. Set a fresh `trainer.run_name` to keep an earlier result.
+
+The [dataset recipe](https://huggingface.co/datasets/HuggingFaceH4/MATH-500/blob/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/eval.yaml)
+uses a model grader. Hermit keeps its prompt and repeat count and uses a
+[symbolic judge](../math_grading/README.md#symbolic-grading) on the last complete
+`\boxed{…}` or `\fbox{…}` of the final message. Missing boxes score zero.
+Equivalent forms can still score zero, especially tuples written for column vectors
+or inequalities written for intervals. Name the grader when comparing results.

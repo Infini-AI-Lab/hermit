@@ -14,6 +14,7 @@ run. The references stay on the host, in the benchmark's `.private/answers.jsonl
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -26,22 +27,19 @@ COMPARE_TIMEOUT_S = 60                  # one comparison's wall clock (a process
 def last_boxed(text: str) -> str | None:
     """The content of the last complete `\\boxed{...}` (or `\\fbox{...}`) in `text`, its braces balanced: a box that is
     never closed is passed over for the one before it. None when there is none."""
-    end = len(text)
-    while True:
-        start = max(text.rfind("\\boxed{", 0, end), text.rfind("\\fbox{", 0, end))
-        if start < 0:
-            return None
-        i = text.index("{", start) + 1
-        depth, begin = 1, i
-        while i < len(text):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    return text[begin:i].strip()
-            i += 1
-        end = start                     # never closed: the box before it
+    # Match braces once, even when a reply contains many unclosed boxes.
+    stack = []
+    last = -1
+    result = None
+    for match in re.finditer(r"\\(?:boxed|fbox)\{|[{}]", text):
+        if match[0].endswith("{"):
+            stack.append(match.end() if len(match[0]) > 1 else None)
+        elif stack:
+            begin = stack.pop()
+            if begin is not None and begin > last:
+                last = begin
+                result = text[begin:match.start()].strip()
+    return result
 
 
 def answer(last_message: str, task: dict) -> dict:
@@ -58,41 +56,34 @@ def equal(given: str, reference: str) -> bool | None:
     except subprocess.TimeoutExpired:
         return None
     if done.returncode != 0:
-        raise RuntimeError(f"math_compare.py failed: {done.stderr.strip()[-2000:]}")
+        raise RuntimeError(f"math_compare.py exited with status {done.returncode}")
     lines = done.stdout.strip().splitlines()     # its answer is the last line: a library may print before it
     result = json.loads(lines[-1])["equal"] if lines else None
     return None if result is None else bool(result)
 
 
 def require() -> None:
-    """Math-Verify importable by this interpreter, which equal() runs math_compare.py with: checked when a judge loads,
-    so that a run without it stops before any agent session rather than failing every judgement after them."""
-    import importlib.util
-    if importlib.util.find_spec("math_verify") is None:
-        raise ImportError(f"Math-Verify is not installed for {sys.executable}: python -m pip install -r "
-                          f"{HERE.parent / 'requirements.txt'}")
+    """Exercise the actual parser before any session, including its optional ANTLR runtime."""
+    try:
+        if equal("0.5", r"\frac{1}{2}"):
+            return
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise ImportError(f"Math-Verify self-check failed for {sys.executable}. Check the installation with "
+                      f"python -m pip install -r {HERE.parent / 'requirements.txt'}")
 
 
-def load_answers(private: Path) -> dict[str, str]:
-    path = Path(private) / "answers.jsonl"
-    if not path.is_file():
-        raise FileNotFoundError(f"{path}: run the benchmark's utils/benchmark/prepare.py first")
-    return {r["id"]: r["answer"] for r in map(json.loads, path.read_text().splitlines()) if r}
-
-
-def score(task: dict, output, answers: dict[str, str]) -> dict:
-    """1 when the last `\\boxed{}` equals the reference, else 0; the feedback names the reference (what a learner reads
-    of a training task), and why there was no answer when the agent's output says (a session that timed out)."""
+def score(task: dict, output, answers: dict, train: set[str]) -> dict:
+    """Only training feedback may disclose a reference. Eval records persist the judge's feedback."""
     out = output.output if isinstance(output.output, dict) else {}
-    reference = answers[task["id"]]
+    reference = answers[task["id"]]["answer"]
+    hint = f"; the answer is {reference}" if task["id"] in train else ""
     given = out.get("answer")
     if not given:
         why = out.get("fail_reason") or "no \\boxed{} answer in the reply"
-        return {"score": 0.0, "feedback": f"{why}; the answer is {reference}", "answered": False}
+        return {"score": 0.0, "feedback": why + hint, "answered": False}
     right = equal(given, reference)
     if right is None:
         return {"score": 0.0, "answered": True, "compared": False,
-                "feedback": f"answered {given}, which could not be compared with the answer, {reference}, within "
-                            f"{COMPARE_TIMEOUT_S} s (and 2 GB of memory, on Linux)"}
-    return {"score": float(right), "answered": True,
-            "feedback": "correct" if right else f"answered {given}, but the answer is {reference}"}
+                "feedback": f"comparison exceeded its time or memory limit{hint}"}
+    return {"score": float(right), "answered": True, "feedback": "correct" if right else "incorrect" + hint}

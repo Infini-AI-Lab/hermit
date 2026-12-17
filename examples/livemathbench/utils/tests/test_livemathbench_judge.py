@@ -2,8 +2,8 @@
 The hook takes the answer as OpenCompass's math_postprocess_v2 does (the last box, else the "final answer" sentence).
 The judge is called as the run calls it, `score(task row, output)`, with a stand-in chat client at the model's edge
 (`chat(messages, **kwargs) -> (message, usage)`, the shape hermit.agent.model.llm.ChatClient returns): the judge model
-gets OpenCompass's judge prompt at temperature 0 with 8,192 tokens, and its last `\\boxed{yes}` is the score; no
-answer is no model call, and a model call that fails raises (a failed judgement, not the agent's 0); its real client
+gets OpenCompass's judge prompt at temperature 0 with 8,192 tokens, and its last `\\boxed{yes}` is the score; an
+empty extraction still reaches the judge, and a model call that fails raises (a failed judgement, not the agent's 0); its real client
 is the default reference's, built without a call. G-Pass@k is checked against counts worked by hand, its thresholds
 as integers past k = 24."""
 from __future__ import annotations
@@ -42,11 +42,15 @@ class Model:
 
 @pytest.fixture
 def judge(tmp_path, monkeypatch):
-    module = load(UTILS / "benchmark" / "judge.py", "livemathbench_judge")
-    (tmp_path / "answers.jsonl").write_text(json.dumps(
+    monkeypatch.syspath_prepend(str(UTILS.parents[1]))
+    (tmp_path / "judge.py").write_text((UTILS / "benchmark/judge.py").read_text())
+    (tmp_path / "splits").mkdir()
+    (tmp_path / "splits/train.txt").write_text("")
+    (tmp_path / "splits/test.txt").write_text("q1\n")
+    (tmp_path / ".private").mkdir()
+    (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
         {"id": "q1", "answer": "\\frac{1}{2}", "question": "What is 1/2?", "question_type": "Problem-Solving"}) + "\n")
-    monkeypatch.setattr(module, "PRIVATE", tmp_path)
-    return module
+    return load(tmp_path / "judge.py", "livemathbench_judge")
 
 
 HOOK = load(UTILS / "agent" / "answer.py", "livemathbench_answer")
@@ -79,16 +83,16 @@ def test_the_judge_models_yes_is_the_score_and_it_reads_opencompasss_prompt(judg
 
 
 @pytest.mark.parametrize("reply", ["\\boxed{no}", "I cannot tell.", "\\boxed{yes} at first, then \\boxed{no}"])
-def test_anything_but_a_last_boxed_yes_scores_0_and_names_the_reference(judge, monkeypatch, reply):
+def test_anything_but_a_last_boxed_yes_scores_zero_without_disclosing_the_reference(judge, monkeypatch, reply):
     monkeypatch.setattr(judge, "_client", Model(reply))
     result = judge.score({"id": "q1"}, output("\\boxed{0.4}"))
-    assert result["score"] == 0.0 and "\\frac{1}{2}" in result["feedback"]
+    assert result["score"] == 0.0 and "\\frac{1}{2}" not in result["feedback"]
 
 
-def test_an_empty_reply_is_0_without_a_model_call(judge, monkeypatch):
-    model = Model("\\boxed{yes}")
+def test_an_empty_extraction_still_reaches_the_judge(judge, monkeypatch):
+    model = Model("\\boxed{no}")
     monkeypatch.setattr(judge, "_client", model)
-    assert judge.score({"id": "q1"}, output(""))["score"] == 0.0 and not model.calls
+    assert judge.score({"id": "q1"}, output(""))["score"] == 0.0 and len(model.calls) == 1
 
 
 def test_the_judges_client_is_the_default_references_built_without_a_call(judge, monkeypatch):
@@ -100,8 +104,9 @@ def test_the_judges_client_is_the_default_references_built_without_a_call(judge,
 
 def test_a_judge_call_that_fails_raises_rather_than_scoring(judge, monkeypatch):
     monkeypatch.setattr(judge, "_client", Model(error=RuntimeError("endpoint down")))
-    with pytest.raises(RuntimeError, match="endpoint down"):
+    with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score({"id": "q1"}, output("\\boxed{0.5}"))
+    assert "endpoint down" not in str(error.value)
 
 
 def test_g_pass_at_k_matches_counts_worked_by_hand():
@@ -117,3 +122,27 @@ def test_g_pass_at_k_matches_counts_worked_by_hand():
         2 / 25 * sum(gpassk.g_pass(25, 14, 25, i) for i in range(14, 26)))
     with pytest.raises(ValueError, match="at least k"):
         gpassk.metrics([(2, 1)], 4)
+
+
+def test_report_requires_a_complete_eval_with_unique_scored_repeats(tmp_path):
+    gpassk = load(UTILS / "gpassk.py", "livemathbench_gpassk")
+    (tmp_path / "summary.json").write_text(json.dumps(
+        {"tasks": 1, "repeats": 2, "errors": 1, "mean_score": 0.5}))
+    rows = [{"id": "q", "repeat": 1, "status": "ok", "judge": {"score": 1.0}},
+            {"id": "q", "repeat": 2, "status": "judge_error", "judge": {"score": 0.0}}]
+
+    def report(records, k=1):
+        (tmp_path / "results.jsonl").write_text("\n".join(map(json.dumps, records)))
+        return gpassk.report(tmp_path, k)
+
+    assert report(rows, 2)["failed_attempts"] == 1
+    with pytest.raises(ValueError, match="positive"):
+        report(rows, 0)
+    with pytest.raises(ValueError, match="Incomplete"):
+        report(rows[:1])
+    with pytest.raises(ValueError, match="duplicate"):
+        report([rows[0], rows[0]])
+    with pytest.raises(KeyError):
+        report([dict(rows[0], judge={}), rows[1]])
+    with pytest.raises(ValueError, match="disagree"):
+        report([dict(rows[0], judge={"score": 0}), rows[1]])

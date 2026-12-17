@@ -36,8 +36,9 @@ hook check also skips without an engine and the `python:3.12-slim` image.
 
 The cap-harness engine that Robosuite and LIBERO share has its tests in `examples/cap_harness/utils/tests/` (its
 stand-ins, `cap_fakes.py`, are ASPIRE's tests' too); a change to the engine runs the groups of the methods with an
-example on one of its benchmarks (`ENGINES` in `selection.py`), and `core`. The math benchmarks' grading,
-`examples/math_grading/`, is such an engine too; its tests (`utils/tests/`) need Math-Verify, which CI installs.
+example on one of its benchmarks (`ENGINES` in `selection.py`), and `core`. The math benchmarks share preparation checks in
+`examples/math_grading/`. AIME and MATH-500 use its symbolic grader, whose tests need Math-Verify.
+CI installs it. LiveMathBench tests use a stand-in judge model. None of the math tests download data.
 
 CI (`.github/workflows/tests.yml`) runs `--changed` on a pull request and the whole suite on main, daily and on
 demand.
