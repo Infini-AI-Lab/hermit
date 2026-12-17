@@ -8,7 +8,7 @@ RUN curl -fsSL https://files.pythonhosted.org/packages/source/t/textworld/textwo
 RUN --mount=type=cache,target=/root/.cache/pip pip install alfworld==0.4.2 '/tmp/textworld-1.8.0[pddl]' fast-downward-textworld==20.6.4
 RUN useradd -m -s /bin/bash player && useradd --system --create-home episode \
  && install -d -o episode -m 755 /var/lib/episode && install -d -o player /app
-COPY episode.py /opt/episode.py
+COPY --chmod=0644 episode.py /opt/episode.py
 COPY alf /usr/local/bin/alf
 COPY --chown=episode --chmod=0400 game.tw-pddl /opt/game.tw-pddl
 RUN chmod 755 /usr/local/bin/alf && echo '[]' > /var/lib/episode/actions.json

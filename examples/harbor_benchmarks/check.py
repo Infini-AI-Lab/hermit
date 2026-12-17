@@ -17,7 +17,20 @@ else:
     from bench import SPLITS, validate, grouped_split
 
 
-def check(folder):
+def check_training(state, splits):
+    """Require the comparison requested by this example's one-step OPRO config."""
+    candidates = state.get("candidates", [])
+    if len(candidates) != 2 or not any(step.get("replies") for step in state.get("steps", [])):
+        raise ValueError("OPRO did not score a new candidate. Check the optimizer call and skipped replies.")
+    if state.get("final") not in (0, 1):
+        raise ValueError("OPRO selection is incomplete")
+    for candidate in candidates:
+        for split in ("train", "val"):
+            if set(candidate.get(split, {})) != set(splits[split]):
+                raise ValueError(f"incomplete OPRO {split} scores")
+
+
+def check(folder, *, trained=False):
     folder = folder.resolve()
     manifest = json.loads((folder / "manifest.json").read_text())
     for name in ["run.yaml", *(f"splits/{k}.txt" for k in SPLITS)]:
@@ -48,11 +61,21 @@ def check(folder):
         problems = needs_errors(cfg, spec.needs, method.supports_resume)
         if problems:
             raise ValueError(problems)
+    if trained:
+        if expected != "opro":
+            raise ValueError("evaluation-only bundle has no OPRO comparison")
+        trainer = cfg.data["trainer"]
+        run = folder / trainer["output_dir"] / trainer["run_name"]
+        state = json.loads((run / "workspace/state/opro.json").read_text())
+        check_training(state, data.splits)
+        print(f"OPRO compared two candidates and selected index {state['final']}")
     print(f"{folder.name}: {counts} {evo['name']} OK")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("bundles", type=Path, nargs="+")
-    for folder in p.parse_args().bundles:
-        check(folder)
+    p.add_argument("--trained", action="store_true", help="also check that one OPRO comparison completed")
+    args = p.parse_args()
+    for folder in args.bundles:
+        check(folder, trained=args.trained)

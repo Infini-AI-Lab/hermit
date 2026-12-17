@@ -38,9 +38,9 @@ def prepare(source: Path, dest: Path, limit: int | None = None) -> dict[str, lis
     # Official test labels are hidden. Keep all labelled validation pages out of evolution.
     train = annotations(source, "train")
     holdout = annotations(source, "val")
+    held_out = {document(r) for r in holdout}
+    train = [r for r in train if document(r) not in held_out]
     documents = {document(r) for r in train}
-    if documents.intersection(document(r) for r in holdout):
-        raise ValueError("DocVQA document shared between train and holdout")
     ordered = sorted(documents, key=lambda x: hashlib.sha256(x.encode("utf-8")).digest())
     dev = set(ordered[:max(1, len(ordered) // 10)]) if len(ordered) > 1 else set()
     return package("docvqa", dest, {

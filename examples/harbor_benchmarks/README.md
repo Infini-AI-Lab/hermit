@@ -47,13 +47,18 @@ training, validation and test data. A bundle needs at least one test task.
 The table gives Harbor phase limits. Hermit reserves the smaller of 60 seconds
 or 10% of each agent phase for log delivery. The generated run leaves the other
 resource limits unchanged.
-The two [image QA tasks](adapters/document_qa/README.md) have offline containers, with
+The two [image QA tasks](adapters/document_qa/README.md) default to offline containers, with
 model calls made by AnswerAgent on the host. Other agents use the public network for the
 CLI. Verifiers are separate and offline for MBPP, LiveCodeBench, ALFWorld and Meta-World.
 SWE and OSWorld retain the upstream shared verifier and public networking. Only run
 trusted task definitions in isolated Docker infrastructure. OSWorld additionally needs
 an x86-64 Linux host with KVM, TUN, NET_ADMIN, a 40 GiB disk allocation and a
 `harbor-osworld-cache` Docker volume for the downloaded Ubuntu image.
+On hosts where the bridge cannot route to the guest, pass `--osworld-network user`.
+This retains the VM address inside the launcher, uses QEMU port forwarding and sends the
+health check, desktop client and verifier to container loopback. It still needs KVM and
+the upstream VM privileges. The default `upstream` leaves the original network intact.
+The generated task lock covers the selected layout.
 
 [Three upstream adapters](adapters/upstream/convert.py) read frozen local inputs.
 The converter quotes SWE's parser heredoc and checks grading completion. LiveCodeBench
@@ -85,9 +90,27 @@ files stay in tests/ or solution/. MBPP's original examples are part of its publ
   after moving machines because the executable and job directories use absolute paths.
 
 Real runs require Linux with bubblewrap and usable user namespaces, Docker and credentials.
-Codex uses a ChatGPT login with `gpt-5.6-luna` and medium effort. The two image agents use
-`openai/gpt-4.1` and need `OPENAI_API_KEY`. Choose available models with `--model` and
-`--vision-model` at generation time. The following commands can consume model quota.
+The CLI agent and OPRO use a ChatGPT login with `gpt-5.6-luna` and medium effort.
+Select another Codex model with `--model`. OPRO leaves sampling temperature unset
+because the Codex endpoint rejects it. Regenerate older bundles before training.
+
+- By default the task agent uses Hermit's Harbor installer for Codex 0.177.3. The
+  installer needs package registry access, a compatible shell and a supported platform.
+  To avoid a per-task install, pass `--codex-release /path/to/0.177.3-x86_64-unknown-linux-musl`.
+  Use a verified standalone Linux package for the Docker host's architecture. It must
+  contain `codex-package.json` and executable `bin/codex`. The generator checks metadata,
+  not authenticity. The Docker daemon must see the same absolute path. The whole directory
+  is mounted read-only at `/opt/hermit-codex`. Never point this at a home or credentials
+  directory. OPRO still uses the host's sandboxed Codex installation. Check its version
+  separately with `codex --version`.
+- ChartQA and DocVQA default to AnswerAgent with `openai/gpt-4.1` and require
+  `OPENAI_API_KEY`. Use `--vision-model` for another AnswerAgent model. To run Codex
+  with the image attached, pass `--vision-agent codex` and use a vision-capable model.
+  This requires a Docker engine that supports Harbor's egress allowlist and a working
+  kernel probe. Prefer the standalone release for these tasks. A failed network
+  policy check stops the trial. The example never opens unrestricted image-task egress.
+
+The following commands can consume model quota.
 Start small. The example uses concurrency one, one epoch, a 24-hour training budget and
 one full training split per step. OPRO selects between the original prompt and a new
 candidate on validation data. No learning method is added.
@@ -99,7 +122,14 @@ cfg=build/meta/run.yaml
 "$hermit" eval --config "$cfg" --adapter none
 # Only for bundles with training and validation data
 "$hermit" train --config "$cfg"
+"$py" check.py build/meta --trained
 "$hermit" eval --config "$cfg" --adapter final
 ```
+
+The optional `--trained` check requires scores for both prompts on every training and
+validation task, even when the seed wins. OPRO can finalize the seed after a failed
+optimizer call or a duplicate reply. Inspect the private run state if the check fails.
+Ensure that Harbor's cache (`XDG_CACHE_HOME`) and the learner's CLI work directories
+(`HERMIT_HOMES`) have space. Use private directories outside the checkout.
 
 See [validation and sample recipes](VALIDATION.md) for controlled tests and remaining gaps.

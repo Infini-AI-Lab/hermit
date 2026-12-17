@@ -2,7 +2,7 @@
 
 Use the [ChartQA](../chartqa/README.md) or [DocVQA](../docvqa/README.md) adapter to generate one self-contained directory per question. PNG inputs need only Python's standard library. Other image formats require Pillow on the machine that converts the dataset. Hermit's AnswerAgent drops image attachments above 20 MiB, so the converter rejects those tasks. Each task stores its own image copy. Keep the generated directories private as they contain local references and oracle scripts.
 
-Harbor 0.25 runs the tasks on Docker with a `python:3.12-slim` build base, one CPU, 2 GiB of RAM and no network in the running container. Each agent receives a 300-second Harbor timeout and the verifier receives 30 seconds. The Docker host must have the base image or be able to pull it. Only the image and question go in the build context. The solution script writes an accepted answer for positive-control tests. The verifier reads `/app/answer.txt` as UTF-8, accepts up to 8192 bytes and writes `/logs/verifier/reward.txt` and `feedback.txt`. A missing, invalid or empty prediction earns zero. The feedback contains the metric and score.
+Harbor 0.25 runs the tasks on Docker with a `python:3.12-slim` build base, one CPU, 2 GiB of RAM and no network by default in the running container. Each agent receives a 300-second Harbor timeout and the verifier receives 30 seconds. The Docker host must have the base image or be able to pull it. Only the image and question go in the build context. The solution script writes an accepted answer for positive-control tests. The verifier reads `/app/answer.txt` as UTF-8, accepts up to 8192 bytes and writes `/logs/verifier/reward.txt` and `feedback.txt`. A missing, invalid or empty prediction earns zero. The feedback contains the metric and score.
 
 The Hermit host needs a vision-capable model. With `agent.name: answer`, set these entries under `agent.params` alongside the model.
 
@@ -12,7 +12,7 @@ attachments: [/app/image.png]
 answer_file: /app/answer.txt
 ```
 
-The agent should return only the answer text. The built-in AnswerAgent delivers it to the container. A CLI agent can instead follow `instruction.md` and open the image inside the task. This path requires an appropriate network policy for the CLI if it calls a model directly.
+The agent should return only the answer text. The built-in AnswerAgent delivers it to the container. With [`--vision-agent codex`](../../README.md), Hermit passes `--image=/app/image.png` to the task CLI. The CLI follows `instruction.md` to write the answer. Hermit requests Harbor's model-host allowlist for this session. The default AnswerAgent path needs no container access to the model endpoint.
 
 Run the offline metric and conversion tests from the Hermit repository root.
 

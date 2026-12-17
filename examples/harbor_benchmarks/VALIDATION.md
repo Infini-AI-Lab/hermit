@@ -96,10 +96,91 @@ score was 1. Only the selection and trial plumbing are tested.
 The three OSWorld examples passed session setup, screenshot, action, terminal state and
 trajectory checks with simulated HTTP replies. The upstream Calc evaluator returned 1 and 0
 on two in-memory workbooks. The VM action plan compiled. No KVM device was available for
-a real desktop trial. Strict Linux sandbox execution, model-driven runs and full benchmark
+a real desktop trial. On this host, strict Linux sandbox execution, model-driven runs and full benchmark
 parity remain unverified.
 
 Additional conversion and indexing checks covered 300 SWE tasks, 964 MBPP tasks,
 3,827 eligible ALFWorld games, 50 Meta-World families and 360 OSWorld tasks from the
 pinned 368-entry index after excluding eight credential-dependent setups.
 No full-suite model evaluation was run.
+
+## Regression procedure for the eight adapters
+
+From identical inputs, generate the same bundles into fresh directories before and after
+a change. Run `check.py` on each. Compare the bytes of `tasks.jsonl` and all three
+`splits/*.txt` files, then compare the `tasks` dictionaries in `dataset.lock`. Inspect
+individual files for every mismatched digest. Generation times and absolute job paths
+are machine-specific. Compare the generated agent and evolver settings separately.
+
+This check covered all 24 smoke tasks and the 5,501 larger tasks listed above. The
+larger SWE and OSWorld runs used the evaluation-only default. All index and split
+files matched. The only task content difference in these inputs was the ALFWorld
+Dockerfile setting mode 0644 on `episode.py` for all 3,827 games and the three sample
+games. The service must be able to read its code even when generation uses umask
+077. The private game remains mode 0400. The optional OSWorld network override
+generates a different lock and was checked separately.
+
+The [runtime tests](utils/tests/test_runtime.py) load the generated configs in Hermit,
+check the real installer requests, and check OPRO's merged parameters against the
+Codex request contract. The [DocVQA regression](utils/tests/test_document_qa.py)
+uses different pages of the same document in both source splits. The initial 13
+regressions failed against the earlier adapter revision. With the changes and
+fresh samples, 51 example checks passed. The two optional native checks ran
+separately. Regenerate older bundles to pick up the runtime and split fixes.
+
+### OfficeQA comparison
+
+For both the base and candidate checkouts, run these commands from the respective
+repository roots with the same full CSV, parsed corpus, SkillOpt split and default
+image. Use a different empty output path for each checkout.
+
+```bash
+python examples/officeqa/utils/benchmark/prepare.py --csv "$CSV" --docs "$DOCS" --split-dir "$SPLIT"
+python examples/officeqa/utils/harbor/build_tasks.py --out "$OUT"
+```
+
+Compare the two generated trees from a Hermit environment.
+
+```bash
+python - "$BASE_OUT" "$CANDIDATE_OUT" <<'PY'
+import sys
+from pathlib import Path
+from hermit.harbor import dataset
+
+def files(root):
+    return {p.relative_to(root): (p.read_bytes(), p.stat().st_mode)
+            for p in root.rglob("*") if p.is_file()}
+
+a, b = map(Path, sys.argv[1:])
+assert len(list(a.glob("*/task.toml"))) == len(list(b.glob("*/task.toml"))) == 246
+assert files(a) == files(b)
+assert dataset.lock_of(a)["tasks"] == dataset.lock_of(b)["tasks"]
+PY
+```
+
+All 246 directories (50 train, 24 validation, 172 test) had identical task digests.
+All 1,478 files, including the index and mount description, matched in content and
+mode. Both preparations reported the same eight source drift warnings. No OfficeQA
+image, build recipe or committed lock changed in this example.
+
+### Linux controls
+
+The strict `checks/cli_smoke.py` run on LiveCodeBench returned 1 for one test
+task with zero errors and zero cost. The first cold build timed out. A fresh
+trial succeeded after the image build warmed up. ALFWorld's held-out walkthrough
+and empty trajectory returned 1 and 0 under umask 077. The repository's offline
+first-training example also completed check, train and final evaluation.
+
+For an optional live check with a ChatGPT login, use the commands in the
+[run guide](README.md) with a fresh three-task MBPP bundle, the standalone
+release and one worker. These commands consume model quota. The baseline
+on mbpp-11 scored 1 with zero errors. An initial learner sandbox probe passed,
+but a full cache filesystem prevented optimizer replies. OPRO kept the original
+candidate. The `--trained` check rejected that run. Never infer that a prompt
+comparison ran from an evaluation score or the presence of a final adapter.
+
+For the two vision bundles, pass `--vision-agent codex` and the same release
+option. The first Docker allowlist probes failed. Retrying under the same network
+policy completed one task per benchmark, with zero errors in each evaluation
+summary. ChartQA scored 1 and DocVQA scored 0.75. These single observations test
+image delivery and scoring only. They cannot establish benchmark performance.

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 LOCAL = ROOT / ".local"
 UPSTREAM = {"swebench_multilingual": "repository", "livecodebench": "contest date", "osworld": "application domain"}
 VISION = {"chartqa", "docvqa"}
+CODEX_VERSION = "0.177.3"
 INFO = {
     "swebench_multilingual": "Repair a repository in /testbed. Resolve the issue without breaking existing tests.",
     "mbpp": "Write the requested Python solution in /app/solution.py. The verifier runs the task tests.",
@@ -51,6 +52,32 @@ def grouped_split(groups, name):
     return {s: [k for k, g in groups.items() if assignment[g] == s] for s in SPLITS}
 
 
+def use_qemu_forwarding(task):
+    """Keep the upstream guest IP, but use QEMU's forwarded ports in the container."""
+    env = task / "environment"
+    compose = env / "docker-compose.yaml"
+    spec = yaml.safe_load(compose.read_text())
+    main = spec["services"]["main"]
+    settings = main["environment"]
+    guest = settings["VM_NET_IP"]
+    if guest != "172.30.0.2" or settings["USER_PORTS"] != "5000,8080,9222":
+        raise ValueError("unexpected upstream OSWorld network layout")
+    settings.update(NETWORK="user", VM_NET_IP="127.0.0.1")
+    main["entrypoint"] = ["/usr/bin/tini", "-s", "/usr/bin/env", f"VM_NET_IP={guest}",
+                          "/usr/local/bin/osworld-entrypoint.sh"]
+    main["healthcheck"]["test"] = ["CMD-SHELL", "curl --max-time 4 -fsS -X POST "
+                                   "http://127.0.0.1:5000/screen_size >/dev/null"]
+    compose.write_text(yaml.safe_dump(spec, sort_keys=False))
+    # CLI subprocesses can discard VM_NET_IP. Set the same fallback for both
+    # the desktop bridge and the verifier, without altering the task or reward.
+    for path in (env / "desktop/osworld/session.py", task / "tests/osworld/session.py",
+                 task / "tests/verifier.py", task / "tests/test.sh"):
+        text = path.read_text()
+        if text.count(guest) != 1 or "VM_NET_IP" not in text:
+            raise ValueError(f"unexpected VM address in {path.name}")
+        path.write_text(text.replace(guest, "127.0.0.1"))
+
+
 def generate(args, work):
     name = args.name
     dest = work / "tasks"
@@ -67,6 +94,9 @@ def generate(args, work):
         cmd.extend(["--limit", str(args.limit)])
     subprocess.run(cmd, check=True)
     groups = json.loads((work / "groups.json").read_text())
+    if name == "osworld" and args.osworld_network == "user":
+        for key in groups:
+            use_qemu_forwarding(dest / key)
     if args.research:
         return grouped_split(groups, name)
     return {"train": [], "val": [], "test": list(groups)}
@@ -77,11 +107,13 @@ def run_config(name, splits, args, folder):
             "step_size": max(1, len(splits["train"])), "shuffle_seed": 42}
     agent = {"base": "codex", "concurrency": 1,
              "model": {"name": args.model, "login": "chatgpt", "effort": "medium"},
-             "codex": {"web_search": False}}
-    if name in VISION:
+             "codex": {"web_search": False, "version": CODEX_VERSION}}
+    if name in VISION and args.vision_agent == "answer":
         agent = {"name": "answer", "concurrency": 1, "params": {
             "model": args.vision_model, "instruction_file": "/app/question.txt",
             "attachments": ["/app/image.png"], "answer_file": "/app/answer.txt", "max_tokens": 1024}}
+    elif name in VISION:
+        agent["codex"]["args"] = ["--image=/app/image.png"]
     config = {
         "data": data, "task_info": "task-info", "agent": agent,
         "environment": {"harbor": {"benchmark": "benchmark.yaml",
@@ -93,10 +125,29 @@ def run_config(name, splits, args, folder):
                     "epochs": 1, "budget": {"hours": 24}, "call_timeout_min": 720},
         "eval": {"repeats": 1},
     }
+    if args.codex_release is not None:
+        release = args.codex_release.resolve(strict=True)
+        binary = release / "bin/codex"
+        manifest = release / "codex-package.json"
+        if ("codex" not in agent or not manifest.is_file()
+                or not binary.is_file() or binary.resolve() != binary or not binary.stat().st_mode & 0o111):
+            raise ValueError(f"expected a standalone Codex {CODEX_VERSION} release with an executable bin/codex")
+        package = json.loads(manifest.read_text())
+        if (package.get("version") != CODEX_VERSION or package.get("entrypoint") != "bin/codex"
+                or "-linux-" not in package.get("target", "")):
+            raise ValueError(f"expected the Linux Codex {CODEX_VERSION} package")
+        if any(p.name not in {"bin", "codex-package.json", "codex-path", "codex-resources"}
+               for p in release.iterdir()) or any(release.rglob("auth.json")):
+            raise ValueError("mount only a clean standalone release, never a Codex home directory")
+        target = "/opt/hermit-codex"
+        agent["codex"]["bin"] = target + "/bin/codex"
+        config["environment"]["harbor"]["environment"] = {"mounts": [
+            {"type": "bind", "source": str(release), "target": target, "read_only": True}]}
     if splits["train"] and splits["val"]:
         config["evolver"] = {"name": "opro", "params": {
             "question_field": "instruction", "n_candidates": 1, "select": "validation",
-            "num_exemplars": min(3, len(splits["train"])), "top_k": 2}}
+            "num_exemplars": min(3, len(splits["train"])), "top_k": 2,
+            "temperature": None}}  # Codex sessions do not expose sampling temperature.
         config["llm"] = {"cli": "codex", "model": args.model, "login": "chatgpt",
                          "effort": "medium", "web_search": False, "isolation": "sandbox", "timeout": 3600}
     return config
@@ -154,6 +205,8 @@ def build(args):
         meta = {"name": args.name, "limit": args.limit, "converter": HARBOR_REF if args.name in UPSTREAM else "local",
                 "protocol": ("research by " + UPSTREAM[args.name] if args.research else
                              "evaluation only" if args.name in UPSTREAM else "adapter split")}
+        if args.name == "osworld":
+            meta["osworld_network"] = args.osworld_network
         (work / "dataset.lock").write_text(json.dumps(dataset.lock_of(tasks, source=meta), indent=2))
         (work / "benchmark.yaml").write_text(yaml.safe_dump({"tasks_dir": "tasks", "docker_cleanup": "images_keep"}))
         cfg = run_config(args.name, splits, args, folder)
@@ -180,13 +233,25 @@ def main():
     parser.add_argument("--converter", type=Path, default=LOCAL / "upstream/bin/python")
     parser.add_argument("--harbor", type=Path, default=LOCAL / "venv/bin/harbor")
     parser.add_argument("--model", default="gpt-5.6-luna")
-    parser.add_argument("--vision-model", default="openai/gpt-4.1")
+    parser.add_argument("--vision-agent", choices=("answer", "codex"), default="answer")
+    parser.add_argument("--vision-model", help="AnswerAgent model (default: openai/gpt-4.1)")
+    parser.add_argument("--codex-release", type=Path, help="trusted standalone Linux release directory to mount read-only")
+    parser.add_argument("--osworld-network", choices=("upstream", "user"), default="upstream")
     args = parser.parse_args()
     args.out = args.out or ROOT / "build" / args.name
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     if args.research and args.name not in UPSTREAM:
         parser.error("this adapter already defines its own splits")
+    if args.osworld_network == "user" and args.name != "osworld":
+        parser.error("--osworld-network user requires osworld")
+    if args.vision_agent == "codex" and args.name not in VISION:
+        parser.error("--vision-agent codex requires chartqa or docvqa")
+    if args.vision_model and (args.name not in VISION or args.vision_agent != "answer"):
+        parser.error("--vision-model requires the image AnswerAgent; Codex uses --model")
+    if args.codex_release and args.name in VISION and args.vision_agent != "codex":
+        parser.error("--codex-release requires --vision-agent codex for image tasks")
+    args.vision_model = args.vision_model or "openai/gpt-4.1"
     print(json.dumps(build(args), indent=2))
 
 
