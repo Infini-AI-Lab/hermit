@@ -71,7 +71,7 @@ def test_an_answer_whose_arithmetic_never_ends_holds_no_other_judge():
     other thread and, with Math-Verify's timeouts off there (signal.alarm needs the main thread), never return. In its
     own process Math-Verify's timeouts work: it scores 0 while another comparison goes on."""
     with ThreadPoolExecutor(2) as pool:
-        stuck = pool.submit(grade.score, {"id": "t"}, SimpleNamespace(output={"answer": "10^{10^{10}}"}), {"t": "70"})
+        stuck = pool.submit(grade.score, {"id": "t"}, SimpleNamespace(output={"answer": "10^{10^{10}}"}), {"t": {"answer": "70"}}, {"t"})
         assert pool.submit(grade.equal, "070", "70").result(timeout=30) is True
         assert stuck.result(timeout=grade.COMPARE_TIMEOUT_S + 10)["score"] == 0.0
 
@@ -79,22 +79,22 @@ def test_an_answer_whose_arithmetic_never_ends_holds_no_other_judge():
 def test_a_comparison_past_its_time_limit_is_killed_and_scores_0(monkeypatch):
     monkeypatch.setattr(grade, "COMPARE_TIMEOUT_S", 0.2)     # shorter than the process's start
     started = time.time()
-    result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "70"}), {"t": "70"})
+    result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "70"}), {"t": {"answer": "70"}}, {"t"})
     assert result["score"] == 0.0 and result["compared"] is False and "70" in result["feedback"]
     assert time.time() - started < 5
 
 
 def test_the_feedback_names_the_reference_and_why_there_was_no_answer():
-    answers = {"t": "70"}
+    answers = {"t": {"answer": "70"}}
     out = lambda text, **extra: SimpleNamespace(output={**grade.answer(text, {}), **extra})
-    assert grade.score({"id": "t"}, out("\\boxed{70}"), answers) == {"score": 1.0, "answered": True,
+    assert grade.score({"id": "t"}, out("\\boxed{70}"), answers, {"t"}) == {"score": 1.0, "answered": True,
                                                                      "feedback": "correct"}
-    wrong = grade.score({"id": "t"}, out("\\boxed{71}"), answers)
+    wrong = grade.score({"id": "t"}, out("\\boxed{71}"), answers, {"t"})
     assert wrong["score"] == 0.0 and "70" in wrong["feedback"]
     timed_out = grade.score({"id": "t"}, out("", fail_reason="session timed out after 3600 s without an answer"),
-                            answers)
+                            answers, {"t"})
     assert timed_out["score"] == 0.0 and timed_out["feedback"].startswith("session timed out after 3600 s")
-    assert grade.score({"id": "t"}, out("no idea"), answers)["answered"] is False
+    assert grade.score({"id": "t"}, out("no idea"), answers, {"t"})["answered"] is False
 
 
 def test_the_answer_hook_uses_the_standard_library_only():
@@ -115,8 +115,21 @@ def test_the_comparisons_answer_is_its_last_line(monkeypatch):
     assert grade.equal("070", "70") is True
 
 
-def test_a_judge_without_math_verify_stops_when_it_loads(monkeypatch):
-    import importlib.util
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+def test_a_broken_math_verify_installation_stops_the_judge_at_load_time(monkeypatch):
+    monkeypatch.setattr(grade, "equal", lambda *args: False)
     with pytest.raises(ImportError, match="requirements.txt"):
         grade.require()
+
+
+@pytest.mark.parametrize("compared", [False, None])
+def test_held_out_feedback_never_includes_the_reference(monkeypatch, compared):
+    monkeypatch.setattr(grade, "equal", lambda *args: compared)
+    for given in ("", "guess"):
+        result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": given}),
+                             {"t": {"answer": "private-marker"}}, set())
+        assert "private-marker" not in str(result)
+        assert result["score"] == 0
+
+
+def test_an_incomplete_outer_box_does_not_hide_a_complete_inner_box():
+    assert grade.last_boxed(r"\boxed{outer \boxed{inner}" + r"\boxed{" * 10000) == "inner"
