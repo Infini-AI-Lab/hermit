@@ -49,9 +49,10 @@ for the editor sessions, and trains with the editor model bound to the meter. Ea
 `codex exec --json` event stream (`agent-codex.jsonl`), `task.md`, `prompt.txt`, `last_message.txt` and what the
 adapter deployed (`harness.json`).
 
-For `run_codex_luna.yaml`, build `officeqa-codex:0.164.0` and set `CODEX_BIN` to the matching standalone
-release's `bin/codex` for the editors. The launcher copies the release under `runs/.codex-pin/<version>/`.
-Keep the original pin for a continuation and use a new run tag when changing versions.
+For a fresh `run_codex_luna.yaml` run, build `officeqa-codex:0.164.0`, unset `CLAUDE_BIN` and set
+`CODEX_BIN` to the matching standalone release's `bin/codex` for the editors. The launcher copies the
+release under `runs/.codex-pin/<version>/`. An explicit `CLAUDE_BIN` takes precedence even for Codex
+editors. Otherwise a resumed run reuses its saved pin. Use a new run tag when changing versions.
 
 ### On a Claude subscription
 

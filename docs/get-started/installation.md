@@ -109,6 +109,9 @@ on each Docker host or distribute it through your own registry. Hermit defaults 
 For native roles or profiles that disable subagents, use 0.177.3. The oldest CLI tested here that accepts
 `agents.enabled` is 0.162.0. Codex 0.134.0 treats `enabled` as a role name and fails at startup with
 `expected struct AgentRoleToml` for either boolean. Check the CLI **inside** the selected image too.
+Avoid naming a Codex role `enabled`. Both 0.164.0 and 0.177.3 expect a boolean at `agents.enabled`,
+so a role table there prevents startup.
+
 Hermit sets `features.omit_skill_descriptions = false` in the Codex homes it writes so the model can still
 choose skills by description on 0.177.3. For manual deployments set this in your own Codex home.
 

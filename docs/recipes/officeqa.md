@@ -256,11 +256,13 @@ For a new run, pass `environment.image=officeqa-codex:0.177.3` to both training 
 `trainer.run_name` and `trainer.tree_dir`, match any learner CLI separately and rerun baselines before comparing.
 Changing `HERMIT_CODEX_IMAGE` alone leaves explicit pins in place. The proxy can also be overridden with
 `environment.container.proxy=...`.
-The proxy above lets through only Fireworks. For another backend, start one with that backend's `host:port`.
-The internal network cannot reach plain-HTTP or local endpoints. For a ChatGPT login, allow
+The proxy accepts HTTPS CONNECT requests only for the listed destinations (here, Fireworks).
+The internal network has no default route out, but the CLI can still reach services on that network,
+including its gateway. For another backend, start the proxy with that backend's `host:port`.
+For a ChatGPT login, allow
 `chatgpt.com:443 auth.openai.com:443` and select a model available on the login
 (`agent.model.ref=null agent.model.name=gpt-6-luna agent.model.login=chatgpt`).
-`docker logs oq-egress` lists every connection the sessions' Codex made or was refused. The agent checks the image
+`docker logs oq-egress` lists the proxy's decisions. The agent checks the image
 and the network before its first session, the task's `prepare` the corpus, and they stop if one is missing.
 
 Eight rollouts at a time per run start eight containers; give Docker's VM enough CPUs and memory for every run you start
@@ -268,6 +270,9 @@ side by side (the Codex-harness runs behind [Results](#results) were four side b
 container runs as the host user's UID and GID with `SYS_ADMIN` granted for namespaces. On macOS, Docker's VM
 (colima, Docker Desktop) shares your home folder by default, so share only the corpus and the Codex workspaces' folder,
 and keep the answers out of both.
+
+The commands below use the configs' original `officeqa-codex:0.134.0` image. If you built 0.177.3 above,
+append `environment.image=officeqa-codex:0.177.3` to each command and use separate run and tree paths.
 
 ```bash
 hermit train --config examples/officeqa/skillopt/smoke_codex.yaml
