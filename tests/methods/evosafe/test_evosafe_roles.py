@@ -1048,6 +1048,8 @@ def test_read_only_codex_roles_disable_model_selected_subagents(profile):
     for setting in options.config:
         key, value = setting.split("=", 1)
         overrides[key.strip()] = value.strip()
+    # A whole-table override such as agents={enabled=true} can replace the dotted setting.
+    assert "agents" not in overrides, path
     assert overrides.get("agents.enabled") == "false", path
 
 
