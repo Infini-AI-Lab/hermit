@@ -1,0 +1,42 @@
+"""Exercise the host's preparation and judge preflight on synthetic task directories, without downloading data."""
+import json
+
+import pytest
+
+from examples.math_grading.benchmark import prepare, references
+from hermit.task import Benchmark
+
+
+def test_public_tasks_exclude_references_and_split_drift_preserves_the_previous_data(tmp_path):
+    splits = {"train": ["a"], "test": ["b"]}
+    (tmp_path / "splits").mkdir()
+    for name, ids in splits.items():
+        (tmp_path / f"splits/{name}.txt").write_text(ids[0] + "\n")
+    rows = [dict(id=tid, problem="synthetic", answer="private-marker") for tid in ("a", "b")]
+
+    def write(selection):
+        prepare(tmp_path, rows, selection, prompt=str, metadata=lambda row: {}, timeout=60)
+
+    with pytest.raises(FileNotFoundError, match="prepare.py"):
+        references(tmp_path)
+    write(splits)
+    with pytest.raises(ValueError, match="selection"):
+        write({"train": ["b"], "test": ["a"]})
+    tasks = Benchmark.load(tmp_path / "tasks").tasks
+    assert set(tasks) == {"a", "b"}
+    assert all("private-marker" not in str(t.given()) for t in tasks.values())
+    assert references(tmp_path) == ({k: {"id": k, "answer": "private-marker"} for k in tasks}, {"a"})
+    private = tmp_path / ".private"
+    assert private.stat().st_mode & 0o777 == 0o700
+    assert (private / "answers.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("bad", [[], ["a", "a"], ["a", "unknown"], ["a", "b"]])
+def test_a_judge_rejects_missing_duplicate_unknown_or_blank_references(tmp_path, bad):
+    (tmp_path / "splits").mkdir()
+    (tmp_path / "splits/train.txt").write_text("a\nb\n")
+    (tmp_path / ".private").mkdir()
+    (tmp_path / ".private/answers.jsonl").write_text(
+        "".join(json.dumps({"id": k, "answer": "" if k == "b" else "marker"}) + "\n" for k in bad))
+    with pytest.raises(ValueError, match="prepare.py"):
+        references(tmp_path)
