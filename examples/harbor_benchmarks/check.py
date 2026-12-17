@@ -22,6 +22,10 @@ def check_training(state, splits):
     candidates = state.get("candidates", [])
     if len(candidates) != 2 or not any(step.get("replies") for step in state.get("steps", [])):
         raise ValueError("OPRO did not score a new candidate. Check the optimizer call and skipped replies.")
+    seed, proposal = (candidate.get("text") for candidate in candidates)
+    if (not isinstance(seed, str) or not isinstance(proposal, str)
+            or not proposal.strip() or proposal.strip() == seed.strip()):
+        raise ValueError("OPRO needs a nonempty proposal distinct from the original prompt")
     if state.get("final") not in (0, 1):
         raise ValueError("OPRO selection is incomplete")
     for candidate in candidates:

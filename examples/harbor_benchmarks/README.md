@@ -126,8 +126,9 @@ cfg=build/meta/run.yaml
 "$hermit" eval --config "$cfg" --adapter final
 ```
 
-The optional `--trained` check requires scores for both prompts on every training and
-validation task, even when the seed wins. OPRO can finalize the seed after a failed
+The optional `--trained` check requires a nonempty proposal distinct from the original
+prompt after trimming whitespace and scores for both on every training and validation
+task, even when the seed wins. OPRO can finalize the seed after a failed
 optimizer call or a duplicate reply. Inspect the private run state if the check fails.
 Ensure that Harbor's cache (`XDG_CACHE_HOME`) and the learner's CLI work directories
 (`HERMIT_HOMES`) have space. Use private directories outside the checkout.

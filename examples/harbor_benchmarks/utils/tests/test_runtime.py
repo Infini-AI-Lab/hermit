@@ -84,16 +84,25 @@ def test_install_and_read_only_release_use_the_same_codex_version(tmp_path):
 
 def test_training_requires_a_scored_proposal_even_if_opro_finalized_the_seed():
     splits = {"train": ["a"], "val": ["b"]}
-    seed = {"train": {"a": 1}, "val": {"b": 1}}
+    seed = {"text": "Original prompt.", "train": {"a": 1}, "val": {"b": 1}}
     state = {"candidates": [seed], "steps": [{"replies": 0}], "final": 0}
     with pytest.raises(ValueError, match="new candidate"):
         check_training(state, splits)
     state["steps"][0]["replies"] = 1
-    state["candidates"].append({"train": {"a": 0}})
+    state["candidates"].append({"text": "New prompt.", "train": {"a": 0}})
     with pytest.raises(ValueError, match="incomplete OPRO val"):
         check_training(state, splits)
     state["candidates"][1]["val"] = {"b": 0}
     check_training(state, splits)  # The seed can legitimately win.
+
+
+@pytest.mark.parametrize("reply", ["Original prompt.", " Original prompt.\n", " ", None])
+def test_training_rejects_an_unchanged_or_empty_proposal_even_with_complete_scores(reply):
+    scores = {"train": {"a": 1}, "val": {"b": 1}}
+    state = {"candidates": [dict(scores, text="Original prompt."), dict(scores, text=reply)],
+             "steps": [{"replies": 1}], "final": 0}
+    with pytest.raises(ValueError, match="distinct"):
+        check_training(state, {"train": ["a"], "val": ["b"]})
 
 
 def test_user_network_forwards_the_guest_without_changing_the_vm_address(tmp_path):

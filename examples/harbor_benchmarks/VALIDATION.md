@@ -125,8 +125,9 @@ check the real installer requests, and check OPRO's merged parameters against th
 Codex request contract. The [DocVQA regression](utils/tests/test_document_qa.py)
 uses different pages of the same document in both source splits. The initial 13
 regressions failed against the earlier adapter revision. With the changes and
-fresh samples, 51 example checks passed. The two optional native checks ran
-separately. Regenerate older bundles to pick up the runtime and split fixes.
+fresh samples, 55 example checks passed, including four controls for empty and
+duplicate proposals that failed before the additional check. The two optional native
+checks ran separately. Regenerate older bundles to pick up the runtime and split fixes.
 
 ### OfficeQA comparison
 
