@@ -28,9 +28,8 @@ examples/<task>/
 
 ## Recipes
 
-Each of these runs a task end to end and reports a number: its README gives the commands, the result table and
-how the number was measured, and the method folders hold the trained adapters where they are included, each with
-a `.hermit/CARD.md`.
+Each recipe README gives the commands and evaluation protocol. Where measured results are available, the README
+reports them. Included trained adapters have a `.hermit/CARD.md`.
 
 | Folder | Task | Agent | Methods |
 |---|---|---|---|
@@ -38,6 +37,7 @@ a `.hermit/CARD.md`.
 | [`clbench_database/`](clbench_database/) | The CL-Bench database exploration stream (accuracy) | `CLBenchDatabaseAgent`: metaworld's host seat in CL-Bench's loop | [`prompt_only`](clbench_database/prompt_only/), [`mwm`](clbench_database/mwm/), [`reharness`](clbench_database/reharness/) |
 | [`clbench_poker/`](clbench_poker/) | The CL-Bench exploitable-poker stream (bb/hand) | `CLBenchPokerAgent` | [`prompt_only`](clbench_poker/prompt_only/), [`mwm`](clbench_poker/mwm/), [`reharness`](clbench_poker/reharness/) |
 | [`servelearnbench/`](servelearnbench/) | A ServeLearnBench scenario: serving stream, per-window tests | `ServeLearnBenchAgent`: the benchmark's own loop | [`prompt_only`](servelearnbench/prompt_only/), [`mwm`](servelearnbench/mwm/) |
+| [`musique/`](musique/) | MuSiQue-Ans: twenty paragraphs and a question of two to four hops, 150 / 300 questions of its training set and its development set (2,417) as the test, exact match | `react` with no tools, GLM 5.3 Flash, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`) | [`gepa`](musique/gepa/) |
 | [`robosuite/`](robosuite/) | The Robosuite tasks of ASPIRE's Code-as-Policy harness: development and held-out seeds, task success | Codex writing the program, GLM 5.3 Flash, on the [`cap_harness/`](cap_harness/) engine (ASPIRE's robot execution engine in its own venv through `bin/sim`), with a method's own session (ASPIRE's fix-loop subagent and verifier) | [`aspire`](robosuite/aspire/) |
 | [`libero/`](libero/) · [Pro results](libero/#results) | Train on LIBERO and test robot programs after objects move or goals change | Claude Code with Opus 5.5 for the seven reported runs | [Untrained baseline](libero/#success-rates), [RAX with and without perception](libero/rax/), [RHO](libero/rho/), [ASPIRE](libero/aspire/), [CaP-Agent0](libero/cap_agent0/), [RATs](libero/rats/) |
 | [`robodojo_sim/`](robodojo_sim/) | RoboDojo-Sim's forty-two bimanual manipulation tasks: a program that controls the robot, developed on one layout set and scored on two others, task success (a first implementation: its smoke run on the real simulator, no training run yet) | Codex writing `policy.py` (`utils/agent/task.py`), GLM 5.3 Flash, RoboDojo evaluating it as an XPolicyLab policy whose program runs in a sandbox of its own | [`prompt_only`](robodojo_sim/prompt_only/) |

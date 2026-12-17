@@ -35,6 +35,9 @@ limitations](../reference/compatibility.md#known-limitations)).
 `data.step_size` is the reflection minibatch. Validation and candidate calls add cost beyond the main batch.
 Keep validation separate from test; repeated validation selection is part of training.
 
+The [MuSiQue recipe](../recipes/musique.md) also excludes validation questions that share
+a single-hop question with a training question.
+
 ## Parameters and defaults
 
 ```{literalinclude} ../../hermit/agent/evolver/methods/gepa/evolver.yaml
