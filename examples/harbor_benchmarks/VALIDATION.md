@@ -185,3 +185,37 @@ option. The first Docker allowlist probes failed. Retrying under the same networ
 policy completed one task per benchmark, with zero errors in each evaluation
 summary. ChartQA scored 1 and DocVQA scored 0.75. These single observations test
 image delivery and scoring only. They cannot establish benchmark performance.
+
+### Evidence for sandbox and evaluation checks
+
+For a model-free strict Linux control, run the LiveCodeBench CLI command above
+without `--best-effort`. It checks the completed trial, verifier reward and
+`eval/none/summary.json` after invoking Hermit. The [ALFWorld control](checks/rollout.py)
+also checks the identity of the player, workspace access, and protection of the game
+and action log inside the task environment.
+
+For the optional live smoke checks, set `RELEASE` to the clean standalone package
+described in the [run guide](README.md). Run from the example directory with the
+sample inputs listed above and fresh output paths. The following consumes model quota.
+
+```bash
+py=.local/hermit-env/bin/python
+hermit=.local/hermit-env/bin/hermit
+"$py" bench.py mbpp --source .local/mbpp/google.jsonl --limit 3 \
+  --codex-release "$RELEASE" --out build/live/mbpp
+"$py" bench.py chartqa --source .local/vision/chartqa --limit 3 \
+  --vision-agent codex --codex-release "$RELEASE" --out build/live/chartqa
+"$py" bench.py docvqa --source .local/vision/docvqa_png --limit 3 \
+  --vision-agent codex --codex-release "$RELEASE" --out build/live/docvqa
+for name in mbpp chartqa docvqa; do
+  cfg="build/live/$name/run.yaml"
+  "$hermit" check --config "$cfg" --no-probe
+  "$hermit" eval --config "$cfg" --adapter none
+done
+```
+
+During a separate MBPP training check with a writable private cache, the launch
+records in the run's `sandbox/` directory reported `probe.passed: true` for
+`learner-1.json`, `learner-2.json` and `llm-1.json`. These checks establish isolation.
+The training check was stopped before the complete comparison. The raw launch
+records, prompts and task results stay local.
