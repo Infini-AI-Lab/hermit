@@ -14,7 +14,8 @@ python -m pip install -e . --group skillopt
 
 In a complete task config, select `evolver.name: skillopt`, provide `data.val`, and configure the learner's
 `llm`. Start with [OfficeQA](../recipes/officeqa.md), the SkillOpt paper's setting, which also uses SkillOpt on the
-acting side.
+acting side. The [SearchQA recipe](../recipes/searchqa.md) runs another of the paper’s benchmarks
+in direct chat with supplied snippets.
 
 ## Update and selection
 
