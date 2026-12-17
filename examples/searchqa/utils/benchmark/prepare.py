@@ -85,8 +85,10 @@ def write(here: Path, splits: dict[str, list[str]], rows: dict[str, dict]) -> No
     (here / "splits").mkdir(parents=True)
     private = here / ".private"
     private.mkdir(mode=0o700, exist_ok=True)
+    private.chmod(0o700)                       # also when an earlier copy was looser
     answers = private / "answers.jsonl"
     answers.touch(mode=0o600)
+    answers.chmod(0o600)
     with open(answers, "w", encoding="utf-8") as f:
         for tid in (i for name in SPLITS for i in splits[name]):
             row = rows[tid]

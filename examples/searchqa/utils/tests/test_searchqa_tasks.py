@@ -124,6 +124,17 @@ def test_a_reply_is_scored_by_exact_match_with_any_reference_answer(bench):
     assert judged("q1", None)["score"] == judged("q1", "")["score"] == 0.0
 
 
+def test_a_rerun_makes_a_looser_answer_file_private_again(tmp_path):
+    """The answers are the one thing the agent and the learner must not read: a copy left world-readable is narrowed."""
+    prepare = _module("searchqa_prepare_modes", UTILS / "benchmark" / "prepare.py")
+    (tmp_path / ".private").mkdir(mode=0o755)
+    (tmp_path / ".private" / "answers.jsonl").write_text("")
+    (tmp_path / ".private" / "answers.jsonl").chmod(0o644)
+    prepare.write(tmp_path, {name: [] for name in SPLITS}, {})
+    answers = tmp_path / ".private" / "answers.jsonl"
+    assert (answers.stat().st_mode & 0o777, answers.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+
+
 def test_a_file_that_is_not_the_pinned_one_is_refused(tmp_path):
     prepare = _module("searchqa_prepare", UTILS / "benchmark" / "prepare.py")
     (tmp_path / "data.parquet").write_bytes(b"another revision")

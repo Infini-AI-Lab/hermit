@@ -41,16 +41,16 @@ hermit eval  --config examples/searchqa/skillopt/run.yaml --adapter ../utils/ben
 
 For GPT-5.6-Luna, the same commands with `smoke_luna.yaml` and `run_luna.yaml`. Exact match is `mean_score` in
 `skillopt/runs/<run name>/eval/<adapter>/summary.json`; each question's token F1 and substring match are `f1` and
-`sub_em` in the judge's result in `results.jsonl` beside it.
+`sub_em` under `judge.extra` in `results.jsonl` beside it.
 
 ## Protocol
 
 | | |
 |---|---|
 | Questions | SkillOpt's `data/searchqa_id_split` at `79124b3`, the commit the `skillopt` group installs |
-| What the agent is sent | SkillOpt's own system prompt, the skill under its `## Skill` heading, and its user message: the snippets (cut to 6,000 characters at a document; none of these 2,000 is longer), then the question. One call, at most 16,384 output tokens (GLM) |
+| What the agent is sent | SkillOpt's own system prompt, the skill under its `## Skill` heading, and its user message: the snippets (cut to 6,000 characters at a document; none of these 2,000 is longer), then the question. One call, at most 16,384 output tokens (GLM): the cap of SkillOpt at the pinned commit, where the code of the paper's time (v0.1.0) had 512. The acting model gets no reasoning effort, where SkillOpt's SearchQA config sets medium for every call |
 | Score | SkillOpt's evaluator: exact match with any reference answer after SQuAD normalisation, on the last `<answer>...</answer>` (the last line of a reply without one). A reply that names the opening tag before using it is read from the first one, as the pinned evaluator reads it |
 | What the learner reads | The training questions' prompts, replies and scores, and SkillOpt's fail reason, which names the reference answers. Of the validation questions it uses the scores |
-| SkillOpt | The paper's settings: 4 epochs of 10 steps, batches of 40, reflection and merge minibatches of 8, learning rate 4 decaying to 2, validation gate on exact match, gated slow update, meta skill. One difference: Hermit's SkillOpt shows the epoch-end calls (slow update, meta skill) each sampled question with its snippets, where SkillOpt shows the question alone |
+| SkillOpt | The paper's settings: 4 epochs of 10 steps, batches of 40, reflection and merge minibatches of 8, learning rate 4 decaying to 2, validation gate on exact match, gated slow update, meta skill. What its analyst reads differs from SkillOpt's in three ways. Each trajectory is the reply, the reply again as the final answer and the run's status and score, where SkillOpt's is the reply and an evaluation block with the reference answers and F1; a missed question names its reference answers in the failure reason either way. Its header gives the clue as the task, where SkillOpt's is empty. The epoch-end calls (slow update, meta skill) see each sampled question with its snippets, where SkillOpt's see the question alone |
 
 The models are not the paper's, so its numbers are not this example's target.
