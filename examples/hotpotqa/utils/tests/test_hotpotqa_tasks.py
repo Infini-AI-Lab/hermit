@@ -99,6 +99,17 @@ def test_the_feedback_names_the_answer_and_shows_only_the_supporting_paragraphs(
     assert "is correct" in judged("q1", "<answer>Ann Lee</answer>")["feedback"]
 
 
+def test_a_rerun_makes_a_looser_answer_file_private_again(tmp_path):
+    """The answers are the one thing the agent and the learner must not read: a copy left world-readable is narrowed."""
+    prepare = _module("hotpotqa_prepare_modes", UTILS / "benchmark" / "prepare.py")
+    (tmp_path / ".private").mkdir(mode=0o755)
+    (tmp_path / ".private" / "answers.jsonl").write_text("")
+    (tmp_path / ".private" / "answers.jsonl").chmod(0o644)
+    prepare.write(tmp_path, {name: [] for name in SPLITS}, {})
+    answers = tmp_path / ".private" / "answers.jsonl"
+    assert (answers.stat().st_mode & 0o777, answers.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+
+
 def test_a_file_that_is_not_the_pinned_one_is_refused(prepare, tmp_path):
     (tmp_path / "data.parquet").write_bytes(b"another revision")
     with pytest.raises(SystemExit, match="not the pinned file"):

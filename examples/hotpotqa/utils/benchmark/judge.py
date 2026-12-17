@@ -3,7 +3,8 @@
 The answer is the reply's last <answer>...</answer>; a reply without one is scored on its last line (`tagged` false).
 
 The feedback is the GEPA paper's for this benchmark (gepa-ai/gepa-artifact, hotpotQA: answer_exact_match_with_feedback):
-the right answer and the text of the supporting paragraphs."""
+the right answer and the text of the supporting paragraphs, here one per line in the dataset's order where the artifact
+runs them together in a set's order."""
 from __future__ import annotations
 
 from collections import Counter

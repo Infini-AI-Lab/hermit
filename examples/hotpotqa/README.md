@@ -40,7 +40,7 @@ hermit eval  --config examples/hotpotqa/gepa/run.yaml --adapter none     # no ad
 
 For GPT-5.6-Luna, the same commands with `smoke_luna.yaml` and `run_luna.yaml`. Exact match is `mean_score` in
 `gepa/runs/<run name>/eval/<adapter>/summary.json`; each question's token F1 (`f1`) and kind (`type`: bridge or
-comparison) are in the judge's result in `results.jsonl` beside it.
+comparison) are under `judge.extra` in `results.jsonl` beside it.
 
 ## Protocol
 
@@ -49,10 +49,10 @@ comparison) are in the judge's result in `results.jsonl` beside it.
 | Questions | The GEPA artifact's draw (`gepa-ai/gepa-artifact` at `cbefbc1`) from HotpotQA's training set: the first 40% of it for test, the next 40% for validation, the last 20% for training, sampled with seed 1. All three are questions with public answers; the official development set is not used |
 | What the agent is sent | `utils/agent/prompt.md` as the system message, with the adapter's instructions between its two lines, and the question's paragraphs (ten for nearly all questions), then the question. One call with no tools, at most 16,384 output tokens (GLM) |
 | Score | Exact match with the reference answer, normalised as in HotpotQA's official evaluator, on the last `<answer>...</answer>` (the last line of a reply without one) |
-| What the learner reads | The training questions' prompts, replies and scores, and the GEPA paper's feedback for this benchmark: the right answer and the supporting paragraphs. Of the validation questions it uses the scores |
+| What the learner reads | The training questions' prompts, replies and scores, and the GEPA paper's feedback for this benchmark: the right answer and the supporting paragraphs, here one per line in the dataset's order (the artifact runs them together in no fixed order). Of the validation questions it uses the scores |
 | GEPA | Its defaults: reflection minibatch of 3, Pareto selection on the validation questions. One pass over the training questions, 50 steps: 300 validation runs at first, then 3 to 6 runs a step and 300 more for each proposal that beats its parent on the minibatch |
 
 **Not the GEPA paper's task.** The paper's agent is not given the paragraphs: a fixed program of four model calls
 searches an index of 2017 Wikipedia abstracts twice, and GEPA writes the instructions of each call. Here the paragraphs
-are given and one call answers, so the questions, metric and feedback are the paper's and the scores are not comparable
-with its table.
+are given and one call answers, so the questions and feedback are the paper's, the metric HotpotQA's own (the paper's
+DSPy metric also folds Unicode composition), and the scores are not comparable with its table.
