@@ -3,8 +3,7 @@
 Most folders contain one task. Three folders support other examples.
 [`cap_harness/`](cap_harness/) provides the execution engine for Robosuite and LIBERO and supports RoboDojo's
 simulator service. [`claude_subscription/`](claude_subscription/) contains the Claude subscription configs.
-[`math_grading/`](math_grading/) provides data checks for the math benchmarks and the symbolic grader for
-AIME and MATH-500.
+[`math_grading/`](math_grading/) provides data checks, answer extraction and grading for the math benchmarks.
 
 Each task keeps its benchmark, agent and tests alongside the configs for the methods that use them.
 
@@ -37,15 +36,15 @@ a `.hermit/CARD.md`.
 
 | Folder | Task | Agent | Methods |
 |---|---|---|---|
+| [AIME](aime/) | 2025 or 2026, 30 problems per year, four attempts each. Exact integer accuracy | Codex or Claude Code | [No adapter](aime/baseline/) |
 | [`officeqa/`](officeqa/) | OfficeQA Full in the SkillOpt paper's setting: questions about U.S. Treasury Bulletins, its 50 / 24 / 172 split, exact match | `OfficeQAAgent`: SkillOpt's own rollout, GLM 5.3 Flash, in direct chat or SkillOpt's Codex harness; a second results column with Codex + GPT-5.6-Luna acting and learning on a ChatGPT login (`*_luna.yaml`) | [`gepa`](officeqa/gepa/), [`skillopt`](officeqa/skillopt/), [`harness2_stream`](officeqa/harness2_stream/) (Harness², the paper's per-question protocol, with Codex as the acting agent), [`continual_harness`](officeqa/continual_harness/) (Continual Harness, Codex as the acting agent), [`reharness`](officeqa/reharness/) (ReHarness, Codex as the acting agent), [`meta_harness_adapter`](officeqa/meta_harness_adapter/) (Meta-Harness Adapter, Codex as the acting agent), [`ace`](officeqa/ace/) (ACE, Codex + GPT-5.6-Luna), [`ahe_adapter`](officeqa/ahe_adapter/) (AHE Adapter, Codex as the acting agent), [`rrsi_adapter`](officeqa/rrsi_adapter/) (RRSI Adapter, Codex + GPT-5.6-Luna acting and learning) |
 | [`clbench_database/`](clbench_database/) | The CL-Bench database exploration stream (accuracy) | `CLBenchDatabaseAgent`: metaworld's host seat in CL-Bench's loop | [`prompt_only`](clbench_database/prompt_only/), [`mwm`](clbench_database/mwm/), [`reharness`](clbench_database/reharness/) |
 | [`clbench_poker/`](clbench_poker/) | The CL-Bench exploitable-poker stream (bb/hand) | `CLBenchPokerAgent` | [`prompt_only`](clbench_poker/prompt_only/), [`mwm`](clbench_poker/mwm/), [`reharness`](clbench_poker/reharness/) |
+| [MATH-500](math500/) | 500 problems, four attempts each. Math-Verify accuracy | Codex or Claude Code | [No adapter](math500/baseline/) |
 | [`servelearnbench/`](servelearnbench/) | A ServeLearnBench scenario: serving stream, per-window tests | `ServeLearnBenchAgent`: the benchmark's own loop | [`prompt_only`](servelearnbench/prompt_only/), [`mwm`](servelearnbench/mwm/) |
 | [`robosuite/`](robosuite/) | The Robosuite tasks of ASPIRE's Code-as-Policy harness: development and held-out seeds, task success | Codex writing the program, GLM 5.3 Flash, on the [`cap_harness/`](cap_harness/) engine (ASPIRE's robot execution engine in its own venv through `bin/sim`), with a method's own session (ASPIRE's fix-loop subagent and verifier) | [`aspire`](robosuite/aspire/) |
 | [`libero/`](libero/) | LIBERO's five suites and LIBERO-Pro's `_swap` and `_task` perturbations, a program per task in ASPIRE's Code-as-Policy harness: development and held-out seeds, task success | Codex writing the program, on the `cap_harness/` engine (ASPIRE's LIBERO venv, seeded initial states), with a method's own session or a method-neutral prompt | [`aspire`](libero/aspire/), [`prompt_only`](libero/prompt_only/) |
 | [`robodojo_sim/`](robodojo_sim/) | RoboDojo-Sim's forty-two bimanual manipulation tasks: a program that controls the robot, developed on one layout set and scored on two others, task success (a first implementation: its smoke run on the real simulator, no training run yet) | Codex writing `policy.py` (`utils/agent/task.py`), GLM 5.3 Flash, RoboDojo evaluating it as an XPolicyLab policy whose program runs in a sandbox of its own | [`prompt_only`](robodojo_sim/prompt_only/) |
-| [AIME](aime/) | 2025 or 2026, 30 problems per year, four attempts each. Math-Verify accuracy | Codex or Claude Code | [No adapter](aime/baseline/) |
-| [MATH-500](math500/) | 500 problems, four attempts each. Math-Verify accuracy | Codex or Claude Code | [No adapter](math500/baseline/) |
 | [LiveMathBench](livemathbench/) | 100 English questions from 202505, four attempts each. Model-judged accuracy and G-Pass@k | Codex or Claude Code and a separate judge model | [No adapter](livemathbench/baseline/) |
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |

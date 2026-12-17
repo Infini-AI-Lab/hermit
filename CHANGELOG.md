@@ -197,11 +197,15 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
   all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
   with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
+- [AIME](examples/aime/README.md) for Codex and Claude Code. MathArena's 2025 and 2026 papers, scored by exact integer match.
+  Each year runs separately with four attempts per problem.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. The host grades the
+  final boxed answer with Math-Verify using the dataset's reference.
 - `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
   release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
   release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
@@ -209,22 +213,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
   no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
   No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
+- [LiveMathBench](examples/livemathbench/README.md) for Codex and Claude Code. 100 English questions from the 202505 release.
+  A separate model judges each attempt using the OpenCompass prompt. Complete runs support G-Pass@k.
 - `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
   pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
   collected commits (`utils/patches.py`), and a grader's crash (reward -1) is no score (`utils/judge.py`). No-adapter
   baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
-- LiveMathBench as a benchmark in Hermit's own environment
-  ([`examples/livemathbench/`](examples/livemathbench/README.md)): its 202505 English questions with OpenCompass's
-  prompt, judged by OpenCompass's judge prompt on a judge model (`LIVEMATHBENCH_JUDGE`), with G-Pass@k from an eval's
-  attempts; a no-adapter baseline for Codex and Claude Code, and 202412 questions drawn for a method that learns.
-- MATH-500 as a benchmark in Hermit's own environment ([`examples/math500/`](examples/math500/README.md)): its 500
-  problems with its own prompt, graded as AIME's; a no-adapter baseline for Codex and Claude Code, and 150 problems of
-  MATH's training split drawn for a method that learns.
-- AIME as a benchmark in Hermit's own environment ([`examples/aime/`](examples/aime/README.md)): MathArena's AIME 2025
-  and AIME 2026, with its prompt, as task directories; the acting CLI in a bubblewrap sandbox with no network but its
-  model's; the last `\boxed{}` judged on the host by Math-Verify (`examples/math_grading/`, with its own
-  `requirements.txt`). A no-adapter baseline for Codex and Claude Code, and AIME 2024 split for a method that learns.
 - `hermit convert` names the adapter's folder and files as a deployment does: a Claude Code plugin prints, from a
   `SessionStart` hook, where its embedded adapter is and the files no export connects (the list a deployment's
   context gives); Codex, Pi and Hermes plugins list those files under `unnamed_files` in the result and their README.

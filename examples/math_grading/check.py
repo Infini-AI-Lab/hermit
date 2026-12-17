@@ -39,6 +39,8 @@ def check(folder: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("benchmark", choices=("aime", "math500", "livemathbench"))
+    examples = Path(__file__).resolve().parents[1]
+    names = ("aime", "math500", "livemathbench")
+    parser.add_argument("benchmark", choices=[name for name in names if (examples / name).is_dir()])
     args = parser.parse_args()
-    check(Path(__file__).resolve().parents[1] / args.benchmark)
+    check(examples / args.benchmark)
