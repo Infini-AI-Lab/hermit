@@ -35,3 +35,9 @@ def test_the_judge_scores_the_boxed_answer_against_prepares_reference(judge):
     right = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output={"answer": "0.5"}))
     wrong = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output={"answer": "0.4"}))
     assert (right["score"], wrong["score"]) == (1.0, 0.0) and "\\frac{1}{2}" not in wrong["feedback"]
+
+
+def test_a_boxed_false_statement_does_not_match_its_numeric_prefix(judge):
+    reply = judge.grade.answer(r"\boxed{0.5\text{ = 9}}", {})
+    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
+    assert result["score"] == 0.0

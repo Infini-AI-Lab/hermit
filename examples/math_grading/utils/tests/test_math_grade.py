@@ -189,3 +189,25 @@ def test_an_internal_limit_is_reported_as_an_unfinished_comparison(monkeypatch, 
     result = grade.score({"id": "t"}, SimpleNamespace(output={"answer": "9"}), {"t": {"answer": "8"}}, set())
     assert result == {"score": 0.0, "answered": True, "compared": False,
                       "feedback": "comparison failed to parse or exceeded its time or memory limit"}
+
+
+@pytest.mark.parametrize("suffix", [
+    r"\text{ = 9}", r"\text{ or 9}", r"\text{ million}", r"\approx 1000", "≈1000",
+    r"\mbox{ billion}", r"\mathrm{million}", r"\text{ million dollars}",
+])
+def test_a_numeric_prefix_alone_cannot_earn_credit(suffix):
+    value = "8" + suffix
+    assert compare.compare(value, "8") is not True
+    assert compare.compare("8", value) is not True
+    assert compare.compare("0" + suffix, "0") is not True
+
+
+@pytest.mark.parametrize("value", [r"8\text{ cm}", r"8\text{ meters}", r"8\mathrm{kg}", r"8\text{ cm}^2"])
+def test_common_measurement_units_can_still_follow_a_number(value):
+    assert compare.compare(value, "8") is True
+    assert compare.compare("8", value) is True
+
+
+@pytest.mark.parametrize("value", [r"8\text{ million}", r"\pi\approx 3.14"])
+def test_a_matching_complete_answer_with_a_label_or_approximation_gets_credit(value):
+    assert compare.compare(value, value) is True

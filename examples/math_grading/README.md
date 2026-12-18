@@ -61,6 +61,12 @@ wall limit and a 2 GiB address-space limit on Linux. A failed parse, timeout or 
 limit scores zero with `judge.extra.compared=false`. Count these separately
 from `summary.errors`.
 
+The symbolic grader ignores common measurement labels such as `\text{ cm}`.
+It compares approximations as complete strings and keeps unrecognized trailing
+text after numbers. For a reference of 8, `8\text{ or 9}`, `8\text{ million}`
+and `8\approx 1000` score zero. A different spelling of an equivalent label
+or approximation can also score zero.
+
 ## Offline tests
 
 After installing dependencies, this suite uses synthetic fixtures. It needs no

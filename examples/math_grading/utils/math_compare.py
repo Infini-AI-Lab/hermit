@@ -12,6 +12,16 @@ import re
 import sys
 
 
+# Math-Verify's units option removes arbitrary trailing text, including alternatives
+# and scale factors. Strip only standalone measurement labels from a numeric answer.
+UNIT = re.compile(
+    r"(?<=[0-9}%])(?:\s|\\[,;:! ])*\\(?:text|mathrm|mbox)\{\s*"
+    r"(?:mm|cm|m|km|mg|g|kg|ml|L|ft|in|lb|mph|miles?|inches|inch|feet|foot|yards?|"
+    r"(?:centi|milli|kilo)?met(?:er|re)s?|seconds?|minutes?|hours?|days?|years?|"
+    r"degrees?|dollars?|cents?|units?)\s*\}(?:\^(?:[23]|\{[23]\}))?$"
+)
+
+
 def compare(given: str, reference: str) -> bool | None:
     from math_verify import LatexExtractionConfig, parse, verify
     from math_verify.errors import TimeoutException
@@ -25,23 +35,37 @@ def compare(given: str, reference: str) -> bool | None:
     if re.fullmatch(r"[A-Za-z]+(?: +[A-Za-z]+)*", word) and len(word) > 1:
         return untext(given) == word
 
+    # The LaTeX parser keeps only the left side of an approximation.
+    if re.search(r"\\approx(?![a-zA-Z])|≈", given + " " + reference):
+        return given.strip() == reference.strip()
+
     # Reject extra equalities before parsing can collapse a chain like 8=9=8 to 8.
     if given.count("=") > max(1, reference.count("=")):
         return False
 
     logging.getLogger("math_verify").setLevel(logging.ERROR)
 
-    def extract(text):
+    def normalize(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
         text = re.sub(r"\b(?:per(?:[-~\s]|\\[,;:! ])*cent(?:age)?|pct)\b", "%", text, flags=re.I)
-        config = LatexExtractionConfig()
         if "%" in text:
             text = re.sub(r"\\[,;:!]|~", " ", text)
             text = re.sub(r"\{\s*(\{\s*\\?%\s*\})\s*\}", r"\1", text)
             text = re.sub(r"\\(?:text[a-z]*|math[a-z]*|mbox)\s*\{\s*\\?%\.?\s*\}", "%", text)
-            # Strip trailing units only when they cannot take the percent sign with them.
-            if re.search(r"\\[a-z]+\s*\{[^}]*%", text):
-                config = LatexExtractionConfig(normalization_config=replace(config.normalization_config, units=False))
+            text = re.sub(r"%\s*\\text\{\s*(?:\.|per year)\s*\}$", "%", text)
+        return UNIT.sub("", text)
+
+    given, reference = normalize(given), normalize(reference)
+    # Unknown trailing labels can contain a second answer. Even with units disabled,
+    # parsing "0\text{ or 9}" as a product can simplify it to zero.
+    if any(re.search(r"[0-9}%](?:\s|\\[,;:! ])*\\(?:text[a-z]*|mbox|mathrm)\s*\{[^{}]*\}$", value)
+           for value in (given, reference)):
+        return given == reference
+
+    def extract(text):
+        config = LatexExtractionConfig()
+        if re.search(r"\\(?:text|mbox|math)", text):
+            config = replace(config, normalization_config=replace(config.normalization_config, units=False))
         # A parser failure can leave only a string fallback, even after a memory error.
         values = parse("$" + text + "$", extraction_config=[config],
                        fallback_mode="no_fallback", raise_on_error=True)

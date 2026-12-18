@@ -63,7 +63,8 @@ uses a model grader. Hermit keeps its prompt and repeat count and uses a
 [symbolic judge](../math_grading/README.md#symbolic-grading) on the last complete
 `\boxed{…}` or `\fbox{…}` of the final message. Missing boxes score zero.
 The grader preserves the scale of formatted percentages. A simple assignment such as `x=8` can match a number,
-but a false equality written with `=` or `\equiv` cannot. Bare words of two or more letters
+but `8\text{ = 9}` and `8\text{ or 9}` do not match 8. Approximation statements
+must match the complete reference text. Bare words of two or more letters
 are compared as text. Use explicit multiplication for products of variables.
 Equivalent forms can still score zero, especially tuples written for column vectors
 or inequalities written for intervals. Name the grader when comparing results.
