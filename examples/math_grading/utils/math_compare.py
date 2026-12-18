@@ -37,9 +37,10 @@ def compare(given: str, reference: str) -> bool | None:
         config = LatexExtractionConfig()
         if "%" in text:
             text = re.sub(r"\\[,;:!]|~", " ", text)
+            text = re.sub(r"\{\s*(\{\s*\\?%\s*\})\s*\}", r"\1", text)
             text = re.sub(r"\\(?:text[a-z]*|math[a-z]*|mbox)\s*\{\s*\\?%\.?\s*\}", "%", text)
             # Strip trailing units only when they cannot take the percent sign with them.
-            if re.search(r"\\[a-z]+\s*\{[^{}]*%", text):
+            if re.search(r"\\[a-z]+\s*\{[^}]*%", text):
                 config = LatexExtractionConfig(normalization_config=replace(config.normalization_config, units=False))
         # A parser failure can leave only a string fallback, even after a memory error.
         values = parse("$" + text + "$", extraction_config=[config],
