@@ -65,6 +65,30 @@ def compare(given: str, reference: str) -> bool | None:
 
     logging.getLogger("math_verify").setLevel(logging.ERROR)
 
+    def zero_measurement(value):
+        # Use the same decimal and fraction grammar as measurement extraction.
+        # Only inspect the adjacent factor, never a later term across + or -.
+        product = re.match(r"(?:[a-zA-Z]\s*=\s*)?(" + NUMBER
+                           + r")\s*(?:(?:\\cdot|\\times|[*·×])\s*)?(?:\\left\s*)?[\s({\[]*", value)
+        if not product:
+            return False
+        numerator = product[1].partition("}")[0]
+        if re.search(r"[1-9]", numerator):
+            return False
+        tail = value[product.end():]
+        if RATE.match(tail):
+            return True
+        # A grouped label or a product of units (km h^{-1}) can also vanish.
+        # Require a complete suffix, leaving later arithmetic and variables alone.
+        units = re.fullmatch(rf"({RATE_UNIT}(?:\s+{RATE_UNIT})*)" r"((?:\s*(?:\\right\s*)?[\])}])*)", tail)
+        if not units:
+            return False
+        words = re.findall(r"[A-Za-z]+", units[1])
+        # An ungrouped single letter in an explicit product can be a variable (0*m).
+        return any(len(word) > 1 for word in words) or (
+            (len(words) > 1 or bool(units[2])) and any(UNIT.fullmatch(word) for word in words)
+        )
+
     def normalize(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
         text = re.sub(r"\b(?:per(?:[-~\s]|\\[,;:! ])*cent(?:age)?|pct)\b", "%", text, flags=re.I)
@@ -79,7 +103,8 @@ def compare(given: str, reference: str) -> bool | None:
         grouped = re.match(rf"(\{{+)\s*({NUMBER})\s*(\}}+)", text)
         if grouped and len(grouped[1]) == len(grouped[3]):
             candidate = grouped[2] + text[grouped.end():]
-            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate) or RATE.search(candidate):
+            if (grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate) or RATE.search(candidate)
+                    or zero_measurement(candidate)):
                 text = candidate
         match = MEASUREMENT.fullmatch(text)
         if match and UNIT.fullmatch(match[2] or match[3]):
@@ -105,20 +130,15 @@ def compare(given: str, reference: str) -> bool | None:
     # measurements. Keep normal arithmetic and simple assignments available.
     scalar = re.fullmatch(NUMBER, reference) or re.fullmatch(NUMBER, given)
 
-    def zero_rate(value):
-        # Use the same decimal and fraction grammar as measurement extraction.
-        # Only inspect the adjacent factor, never a later term across + or -.
-        product = re.match(r"(?:[a-zA-Z]\s*=\s*)?(" + NUMBER
-                           + r")\s*(?:(?:\\cdot|\\times|[*·×])\s*)?(?:\\left\s*)?[\s({\[]*", value)
-        if not product:
-            return False
-        numerator = product[1].partition("}")[0]
-        return not re.search(r"[1-9]", numerator) and RATE.match(value, product.end())
-
     def has_label(value):
-        return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
-                or zero_rate(value)
-                or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
+        if re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I) or zero_measurement(value):
+            return True
+        if not scalar:
+            return False
+        # A single variable followed by an operator can cancel to a number.
+        # Keep plain words and standalone labels out of symbolic simplification.
+        prefix = re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*([A-Za-z]+)", value)
+        return prefix and (len(prefix[1]) > 1 or not re.match(r"\s*[-+^*/]", value[prefix.end():]))
 
     if has_label(given) or has_label(reference):
         return given == reference
