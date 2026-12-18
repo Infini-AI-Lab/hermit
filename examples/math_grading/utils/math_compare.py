@@ -35,7 +35,11 @@ MEASUREMENT = re.compile(
 
 # Keep rates intact even if neither side has a standalone unit. For instance,
 # simplifying both zero products first would make 0 km/h match 0 cm/s.
-RATE = re.compile(NUMBER + r"\s*(?:\{?[A-Za-z]+\}?\s*(?:/|\\div|\\per\b)|\\[dt]?frac\s*\{\s*[A-Za-z])")
+RATE_UNIT = rf"(?:{UNIT.pattern}|s|h|min)"
+RATE = re.compile(
+    rf"(?:\b|(?<=[0-9])){RATE_UNIT}\s*(?:/|\\div|\\per\b)\s*{RATE_UNIT}(?![A-Za-z])"
+    rf"|\\[dt]?frac\s*\{{\s*{RATE_UNIT}\s*\}}\s*\{{\s*{RATE_UNIT}\s*\}}"
+)
 
 
 def compare(given: str, reference: str) -> bool | None:
@@ -75,7 +79,7 @@ def compare(given: str, reference: str) -> bool | None:
         grouped = re.match(rf"(\{{+)\s*({NUMBER})\s*(\}}+)", text)
         if grouped and len(grouped[1]) == len(grouped[3]):
             candidate = grouped[2] + text[grouped.end():]
-            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate) or RATE.match(candidate):
+            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate) or RATE.search(candidate):
                 text = candidate
         match = MEASUREMENT.fullmatch(text)
         if match and UNIT.fullmatch(match[2] or match[3]):
@@ -103,7 +107,8 @@ def compare(given: str, reference: str) -> bool | None:
 
     def has_label(value):
         return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
-                or RATE.match(value)
+                or (re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER, value) and RATE.search(value))
+                or (scalar and re.search(r"\\[dt]?frac\s*\{\s*[A-Za-z]", value))
                 or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
 
     if has_label(given) or has_label(reference):
