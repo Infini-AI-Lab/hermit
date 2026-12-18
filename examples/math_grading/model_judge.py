@@ -19,4 +19,6 @@ def ask(model: str, prompt: str | list[dict]) -> tuple[str, int]:
     except Exception as exc:
         # Backend errors may echo the private reference or prompt into results.jsonl.
         raise RuntimeError(f"Math judge request failed ({type(exc).__name__})") from None
+    if result.finish_reason in ("length", "content_filter", "tool_calls", "function_call") or result.tool_calls:
+        raise RuntimeError("Math judge returned an incomplete response")
     return result.reply, sum(u.input_tokens + u.output_tokens for u in result.usage)

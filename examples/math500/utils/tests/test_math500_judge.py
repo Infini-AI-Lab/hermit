@@ -86,3 +86,13 @@ def test_backend_failures_cannot_disclose_the_prompt(judge, monkeypatch):
     with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score(TASK, RunOutput(output="submission"))
     assert "private-marker" not in str(error.value)
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls"])
+def test_an_interrupted_judge_cannot_award_credit_even_with_a_grade(judge, monkeypatch, reason):
+    def chat(messages, **kwargs):
+        return {"content": "GRADE: C", "finish_reason": reason}, Usage(model="test-grader")
+
+    monkeypatch.setattr(judge.model_judge, "client", lambda _: SimpleNamespace(chat=chat))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        judge.score(TASK, RunOutput(output="submission"))
