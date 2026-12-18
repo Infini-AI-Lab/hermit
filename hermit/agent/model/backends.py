@@ -614,12 +614,13 @@ def problems_of(binding: Binding, api: str) -> list[str]:
     url = binding.backend.messages_root if api == "messages" else binding.base_url
     try:
         target = urlsplit(url)
+        # Clients append paths to this root. Even an empty query or fragment swallows the suffix.
         valid = (target.scheme in ("http", "https") and target.hostname and target.port != 0
-                 and not any(c.isspace() for c in url))
+                 and "?" not in url and "#" not in url and not any(c.isspace() for c in url))
     except ValueError:  # malformed IPv6 or port, whose text may contain private settings
         valid = False
     if not valid:
-        out.append(f"backend {binding.backend.name!r} needs a valid HTTP or HTTPS URL")
+        out.append(f"backend {binding.backend.name!r} needs an HTTP or HTTPS URL without a query or fragment")
     if not binding.serves(api):
         hint = {"responses": "Codex speaks the OpenAI Responses API only (wire_api=\"chat\" was removed): serve the model "
                              "from a backend with `responses` among its apis (vLLM and SGLang serve /v1/responses) "

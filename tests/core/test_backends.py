@@ -269,7 +269,9 @@ def test_config_load_with_references(tmp_path, monkeypatch):
 # ---- the preflight and the probe --------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("url", ["invalid", "ftp://local/v1", "http:///v1", "https://bad host/v1",
-                                 "http://host:70000", "http://host:private-marker", "http://[broken"])
+                                 "http://host:70000", "http://host:private-marker", "http://[broken",
+                                 "https://host/v1?key=private-marker", "https://host/v1#private-marker",
+                                 "https://host/v1?", "https://host/v1#"])
 def test_preflight_rejects_invalid_backend_urls_without_echoing_them(url):
     backends = reg(environ={"VLLM_BASE_URL": url})
     problems = problems_of(resolve("vllm/m", backends), "chat")
