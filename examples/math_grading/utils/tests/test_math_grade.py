@@ -303,3 +303,30 @@ def test_rate_powers_are_preserved_without_blocking_algebraic_cancellation(given
 def test_zero_coefficients_only_guard_rates_in_the_same_product(given, reference, expected):
     assert compare.compare(given, reference) is expected
     assert compare.compare(reference, given) is expected
+
+
+@pytest.mark.parametrize("left, right", [
+    ("0 [cm]", "0 [km]"), ("0 (km)", "0 (cm)"), ("0 km h^{-1}", "0 cm s^{-1}"),
+    ("0 [km h^{-1}]", "0"), (r"0\cdot km h^{-1}", "0"), ("0 [m s^{-2}]", "0"),
+    ("0 [unknown]", "0"), ("0 [kg m]", "0"), (r"0\cdot cm", r"0\cdot km"),
+    (r"{0}\,[km h^{-1}]", "0"), (r"0\left[cm\right]", r"0\left[km\right]"),
+])
+def test_zero_cannot_erase_grouped_labels_or_compound_units(left, right):
+    assert compare.compare(left, right) is False
+    assert compare.compare(right, left) is False
+
+
+@pytest.mark.parametrize("expression, scalar", [
+    ("2x-2x+1", "1"), ("2x-2x", "0"), ("2x+3-2x", "3"),
+    (r"2x-2x+\frac{1}{3}", r"\frac{1}{3}"), ("2x^2-2x^2+4", "4"),
+    (r"0\cdot x", "0"), ("0*x*y", "0"), ("0*m", "0"), ("0*m^2", "0"), ("2*x-2*x+1", "1"),
+])
+def test_variable_terms_can_cancel_to_a_scalar(expression, scalar):
+    assert compare.compare(expression, scalar) is True
+    assert compare.compare(scalar, expression) is True
+    assert compare.compare(expression + "+1", scalar) is False
+
+
+def test_the_grading_process_preserves_units_and_allows_cancellation():
+    assert grade.equal("0 [km h^{-1}]", "0") is False
+    assert grade.equal("2x-2x+1", "1") is True
