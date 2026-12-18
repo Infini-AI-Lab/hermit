@@ -33,7 +33,12 @@ releases only. Protect all local data and outputs, including private test cases 
 ## Choose a benchmark
 
 Use `"$py" bench.py NAME --source PATH --out build/NAME`. Select a fresh output directory.
-For a bounded run pass `--limit 3`. On sources with existing splits this cycles through
+The default [research sample](STUDY.md#fixed-research-sample) uses up to 50 train,
+24 validation and 100 test tasks from the corresponding partitions. Preparation
+still converts the complete input. Only the number of trials falls. Pass `--full`
+to use every eligible task in each partition for a complete study.
+
+For a quick installation check pass `--limit 3`. On sources with existing splits this cycles through
 training, validation and test data. A bundle needs at least one test task.
 
 | Name | Input and scoring | Agent phase (s) | Usable agent time (s) | Verifier (s) | Memory |
@@ -81,6 +86,23 @@ instruction, task settings and metadata. No extra learner view is installed. Ref
 files stay in tests/ or solution/. MBPP's original examples are part of its public prompt.
 
 ## Splits and training
+
+The default sample keeps the complete partitions in `splits/full_train.txt`,
+`splits/full_val.txt` and `splits/full_test.txt`. For example, to evaluate a
+baseline on all 500 Google MBPP test IDs from a default bundle, use Hermit's
+split override and a distinct run name.
+
+```bash
+.local/hermit-env/bin/hermit eval --config build/mbpp/run.yaml --adapter none \
+  data.test=splits/full_test.txt trainer.run_name=mbpp-full-baseline
+```
+
+This separate run falls outside the sample's frozen plan. For an audited full
+comparison, prepare a fresh bundle with `--full` and freeze it before training.
+Meta-World already fits the limits and always uses its original split files
+unless preparing a smoke check. For grouped research, the complete test file
+covers only the held-out groups. To evaluate the entire upstream release,
+omit `--research` and use `--full`.
 
 - SWE-bench Multilingual, LiveCodeBench and OSWorld default to evaluation only. Opt in
   with `--research` to partition by repository, contest day or application domain.

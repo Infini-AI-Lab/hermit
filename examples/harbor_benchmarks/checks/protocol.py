@@ -1,4 +1,5 @@
 """Freeze a study before evaluation and audit complete, paired Hermit test records."""
+from collections import defaultdict
 import hashlib
 import json
 import math
@@ -10,11 +11,65 @@ PARTITIONS = {"mbpp": (374, 90, 500), "alfworld": (3553, 140, 134),
               "chartqa": (28299, 1920, 2500), "metaworld": (40, 5, 5)}
 
 
+PANEL = "panel-v1"
+LIMITS = {"train": 50, "val": 24, "test": 100}
+
+
+def panel(name, pool, groups=None):
+    """Allocate proportional quotas by largest remainder, breaking ties by seeded hash."""
+    if set(pool) != set(LIMITS):
+        raise ValueError("unexpected source splits")
+    ids = sum(pool.values(), [])
+    if len(set(ids)) != len(ids) or (groups is not None and set(groups) != set(ids)):
+        raise ValueError("duplicate or missing source IDs")
+    result = {}
+    for split, limit in LIMITS.items():
+        def rank(key):
+            return hashlib.sha256(f"{PANEL}:42:{name}:{split}:{key}".encode()).digest()
+
+        rows = pool[split]
+        if len(rows) <= limit:
+            result[split] = sorted(rows)
+            continue
+        strata = defaultdict(list)
+        for key in rows:
+            group = groups[key] if groups is not None else "all"
+            if name == "chartqa":
+                group = key.split("-")[2]
+            strata[group].append(key)
+        quotas = {g: divmod(len(keys) * limit, len(rows)) for g, keys in strata.items()}
+        leftover = limit - sum(q for q, _ in quotas.values())
+        extra = set(sorted(strata, key=lambda g: (-quotas[g][1], rank(g)))[:leftover])
+        chosen = []
+        for g, keys in strata.items():
+            n = quotas[g][0] + int(g in extra)
+            chosen.extend(sorted(keys, key=rank)[:n])
+        result[split] = sorted(chosen, key=rank)
+    return result
+
+
+def inventory(folder, manifest, splits):
+    """Reconstruct the selected IDs from the complete pre-sampling partitions."""
+    if "sampling" not in manifest:
+        return splits
+    if manifest["sampling"] != PANEL or manifest["limit"] is not None:
+        raise ValueError("invalid study sampling protocol")
+    pool = {s: (folder / f"splits/full_{s}.txt").read_text().splitlines() for s in LIMITS}
+    name = manifest["name"]
+    groups = json.loads((folder / "groups.json").read_text()) if name in EVAL else None
+    if splits != panel(name, pool, groups):
+        raise ValueError("split IDs do not match the fixed study panel")
+    return pool
+
+
 def plan(folder, manifest, splits):
     name = manifest["name"]
-    counts = tuple(len(splits[s]) for s in ("train", "val", "test"))
+    pool = inventory(folder, manifest, splits)
+    counts = tuple(len(pool[s]) for s in LIMITS)
     lock = json.loads((folder / "dataset.lock").read_text())
     source = lock["source"]
+    if source.get("sampling") != manifest.get("sampling"):
+        raise ValueError("sampling differs from lock")
     if any(manifest.get(k) != v for k, v in source.items()) or manifest["limit"] is not None:
         raise ValueError("need an uncapped bundle with matching lock metadata")
     if name in EVAL:
@@ -32,7 +87,7 @@ def plan(folder, manifest, splits):
         raise ValueError(f"unexpected release coverage for {name}: {counts}")
     if name == "mbpp":
         for split, ids in zip(("train", "val", "test"), (range(601, 975), range(511, 601), range(11, 511))):
-            if set(splits[split]) != {f"mbpp-{i}" for i in ids}:
+            if set(pool[split]) != {f"mbpp-{i}" for i in ids}:
                 raise ValueError("expected the Google MBPP partition")
     # Trainer exposes this whole directory to the learner. Only the generated README is planned.
     info = folder / "task-info"
@@ -44,7 +99,11 @@ def plan(folder, manifest, splits):
              "dataset.lock", "splits/train.txt", "splits/val.txt", "splits/test.txt"]
     if name in EVAL:
         paths.append("groups.json")
-    return {"benchmark": name, "protocol": manifest["protocol"], "counts": manifest["counts"],
+    protocol = manifest["protocol"]
+    if "sampling" in manifest:
+        paths.extend(f"splits/full_{s}.txt" for s in LIMITS)
+        protocol = f"{PANEL} / {protocol}"
+    return {"benchmark": name, "protocol": protocol, "counts": manifest["counts"],
             "evolver": manifest["evolver"],
             "sha256": {p: hashlib.sha256((folder / p).read_bytes()).hexdigest() for p in paths}}
 

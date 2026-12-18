@@ -4,7 +4,27 @@ Use the [preparation guide](README.md) to check installation on a separate small
 bundle. Reserve a fresh output directory and the complete pinned inputs for each
 reported run. Never scale a smoke score up to the release.
 
-## Define the claim first
+## Fixed research sample
+
+By default, prepare the complete eligible partitions below and select at most
+50 training, 24 validation and 100 test tasks independently within them.
+These are local research budgets. Report the realized counts and the
+`panel-v1` label. The sample has no official leaderboard standing.
+Compare methods on the same frozen IDs. Keep every task in a smaller split,
+including Meta-World's 40/5/5 families. Never fill a shortfall from another
+partition. Evaluation-only runs use only the test budget.
+
+Assign repositories, contest days, applications and DocVQA documents to
+partitions before sampling. Within each partition, stratify ChartQA by human
+and augmented source and the three upstream inputs by their grouping key.
+Use one stratum elsewhere. Allocate slots proportionally by largest remainder,
+breaking ties by ascending SHA-256 of `panel-v1:42:NAME:SPLIT:GROUP`.
+Select the lowest hashes with the task ID in place of GROUP, using UTF-8.
+Small strata may receive zero slots. The complete partitions remain in the
+bundle and the plan hashes their lists. The checker recomputes the sample
+and verifies release coverage against those complete lists.
+
+## Complete study with `--full`
 
 The primary unit is a task. For an evaluation-only release, report the baseline
 over all eligible tasks. For an adaptation study, report the mean per-task
@@ -23,8 +43,8 @@ agent. A change of model, reasoning effort or environment is a separate conditio
 | DocVQA | Local ANLS on all 5,349 labelled validation questions | Start with 39,463 train questions, remove documents shared with the holdout, reserve development documents as [specified](adapters/docvqa/README.md) |
 | Meta-World | Five held-out families in the [goal-observable policy task](adapters/metaworld/README.md) | 40 development families for training and five for selection |
 
-For the first three rows, use the default evaluation-only bundle for the primary
-score. Generate a separate bundle with `--research` for adaptation. The 70/10/20
+For the first three rows, use an evaluation-only `--full` bundle for the primary
+score. Generate a separate bundle with `--full --research` for complete adaptation. The 70/10/20
 targets count groups, so task proportions vary. Report the realized split counts.
 Do not tune on the primary evaluation and then present its subset as unseen.
 Freeze both designs before accessing outcomes and keep their learners isolated.
@@ -60,7 +80,7 @@ cfg="$bundle/run.yaml"
 "$py" check.py "$bundle" --report "$plan"
 ```
 
-The freeze check rejects capped bundles, unexpected coverage and existing runs.
+The freeze check rejects `--limit` smoke bundles, unexpected coverage and existing runs.
 It records hashes of the manifest, task lock, index, split files, group map when
 present, task information and configuration. The learner's task-info directory
 must contain only its generated README, with no symbolic links. Regenerate older DocVQA bundles

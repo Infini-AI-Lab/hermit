@@ -13,10 +13,10 @@ from hermit.common import load_callable
 
 if __package__:
     from .checks.protocol import plan, report
-    from .bench import SPLITS, validate, grouped_split
+    from .bench import SPLITS, validate
 else:
     from checks.protocol import plan, report
-    from bench import SPLITS, validate, grouped_split
+    from bench import SPLITS, validate
 
 
 def check_training(state, splits):
@@ -61,10 +61,6 @@ def check(folder, *, trained=False, freeze=None, results=None):
     if load_callable(judge["path"] + ":" + judge["name"], cfg.base) is not environment:
         raise ValueError("expected the Harbor environment judge")
     data = Benchmark.from_config(cfg)
-    if manifest["protocol"].startswith("research by"):
-        groups = json.loads((folder / "groups.json").read_text())
-        if data.splits != grouped_split(groups, manifest["name"]):
-            raise ValueError("research groups have changed")
     evo = cfg.data["evolver"]
     # A partial export can have training rows without a separate validation
     # split. Keep those rows indexed but only evaluate the test split.

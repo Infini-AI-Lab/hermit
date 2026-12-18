@@ -235,3 +235,14 @@ adapter commit, split and plan drift, and validation selection. Run them with
 `python -m pytest examples/harbor_benchmarks/utils/tests -q` from the repository
 root. The optional full-manifest Meta-World test requires the example Harbor
 installation and reads all 50 task directories without launching containers.
+
+## Fixed research samples
+
+On macOS, the default generator and `check.py --freeze` accepted Google MBPP
+and ALFWorld at 50/24/100. With `--research`, OSWorld yielded 50/24/100 and
+SWE-bench Multilingual yielded 50/24/68. The repository split had only 68
+eligible test issues. Google MBPP with `--full` retained 374/90/500. The
+configuration loader also read the 500 test IDs via the documented baseline
+override. These checks cover generation, selection and plan creation. They
+do not measure model quality. The strict `hermit check` sandbox and agent
+probe require bubblewrap, unavailable on this macOS host.

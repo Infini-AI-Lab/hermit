@@ -15,8 +15,10 @@ from hermit.environment.harbor import HarborEnvironments
 from hermit.agent.acting.agent import load_agent
 
 if __package__:
+    from .checks.protocol import PANEL, inventory, panel
     from .adapters.upstream.convert import HARBOR_REF
 else:
+    from checks.protocol import PANEL, inventory, panel
     from adapters.upstream.convert import HARBOR_REF
 
 ROOT = Path(__file__).resolve().parent
@@ -166,7 +168,13 @@ def validate(folder, harbor, *, locked=True):
     bench = Benchmark.from_config(config)
     if bench.overlaps() or not bench.tasks:
         raise ValueError(bench.overlaps() or "empty benchmark")
-    ids = sum(bench.splits.values(), [])
+    source = json.loads((folder / "dataset.lock").read_text())["source"]
+    pool = inventory(folder, source, bench.splits)
+    if source["protocol"].startswith("research by"):
+        groups = json.loads((folder / "groups.json").read_text())
+        if pool != grouped_split(groups, source["name"]):
+            raise ValueError("research groups have changed")
+    ids = sum(pool.values(), [])
     if not bench.splits["test"] or len(ids) != len(set(ids)) or set(ids) != set(bench.tasks):
         raise ValueError("need a test split, and exactly one assignment for each task")
     actor = config.data["agent"]
@@ -198,6 +206,12 @@ def build(args):
             raise ValueError("no test rows: increase --limit or provide a source with a held-out split")
         (work / "tasks.jsonl").write_text("".join(dataset.jsonl_line(row).rstrip("\n") + "\n" for row in rows))
         (work / "splits").mkdir()
+        sampled = args.limit is None and not args.full and args.name != "metaworld"
+        if sampled:
+            for key in SPLITS:
+                (work / f"splits/full_{key}.txt").write_text("".join(k + "\n" for k in splits[key]))
+            groups = json.loads((work / "groups.json").read_text()) if args.name in UPSTREAM else None
+            splits = panel(args.name, splits, groups)
         for key in SPLITS:
             (work / "splits" / f"{key}.txt").write_text("".join(k + "\n" for k in splits[key]))
         (work / "task-info").mkdir()
@@ -207,6 +221,8 @@ def build(args):
         meta = {"name": args.name, "limit": args.limit, "converter": HARBOR_REF if args.name in UPSTREAM else "local",
                 "protocol": ("research by " + UPSTREAM[args.name] if args.research else
                              "evaluation only" if args.name in UPSTREAM else "adapter split")}
+        if sampled:
+            meta["sampling"] = PANEL
         if population:
             meta["population"] = population
         if args.name == "osworld":
@@ -231,7 +247,9 @@ def main():
     parser.add_argument("name", choices=INFO)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--limit", type=int, help="cap total number of tasks, e.g. 3 for smoke")
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument("--full", action="store_true", help="use every eligible task instead of the 50/24/100 panel")
+    size.add_argument("--limit", type=int, help="cap total number of tasks, e.g. 3 for smoke")
     parser.add_argument("--research", action="store_true", help="split upstream test-only tasks for research")
     parser.add_argument("--upstream", type=Path, default=LOCAL / "harbor")
     parser.add_argument("--converter", type=Path, default=LOCAL / "upstream/bin/python")

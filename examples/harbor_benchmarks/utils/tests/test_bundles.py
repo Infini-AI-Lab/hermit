@@ -14,6 +14,8 @@ import zlib
 
 import pytest
 
+from hermit.config import Config
+from hermit.task.benchmark import Benchmark
 from hermit.task import RunOutput
 from hermit.task.verify import environment
 
@@ -140,4 +142,30 @@ def test_a_frozen_plan_cannot_be_overwritten_or_reused_after_a_bundle_edit(tmp_p
     notes.unlink()
     (out / "task-info/README.md").write_text("Changed instructions")
     with pytest.raises(ValueError, match="frozen plan"):
+        check(out, results=frozen)
+
+
+@pytest.mark.skipif(not (ROOT / ".local/venv/bin/harbor").is_file(), reason="requires the example's Harbor runtime")
+def test_default_mbpp_panel_freezes_against_all_source_ids_and_detects_replacement(tmp_path):
+    source = tmp_path / "google.jsonl"
+    source.write_text("".join(json.dumps(dict(task_id=i, text="Set x to one.", code="x = 1",
+                                              test_list=["assert x == 1"])) + "\n" for i in range(11, 975)))
+    out = tmp_path / "bundle"
+    subprocess.run([sys.executable, ROOT / "bench.py", "mbpp", "--source", source, "--out", out], check=True)
+    frozen = tmp_path / "plan.json"
+    check(out, freeze=frozen)
+    record = json.loads(frozen.read_text())
+    assert record["protocol"] == "panel-v1 / adapter split"
+    assert record["counts"] == {"train": 50, "val": 24, "test": 100}
+    assert "splits/full_test.txt" in record["sha256"]
+    assert len(list((out / "tasks").iterdir())) == 964
+    inventory = out / "splits/full_test.txt"
+    pool = inventory.read_text().splitlines()
+    assert len(pool) == 500
+    cfg = Config.load(out / "run.yaml", ["data.test=splits/full_test.txt", "trainer.run_name=mbpp-full-baseline"])
+    assert Benchmark.from_config(cfg).splits["test"] == pool
+    assert cfg.run_name() == "mbpp-full-baseline"
+    pool.remove((out / "splits/test.txt").read_text().splitlines()[0])
+    inventory.write_text("".join(k + "\n" for k in pool))
+    with pytest.raises(ValueError, match="panel"):
         check(out, results=frozen)

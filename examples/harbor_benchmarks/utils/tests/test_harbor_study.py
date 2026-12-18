@@ -67,3 +67,28 @@ def test_incomplete_or_inconsistent_pairs_do_not_produce_a_score(tmp_path, bad):
 def test_a_result_from_another_final_adapter_is_rejected(tmp_path):
     with pytest.raises(ValueError):
         comparison(tmp_path, [("b", 0, "ok"), ("a", 1, "ok")], "different")
+
+
+def test_chartqa_panel_preserves_the_two_question_sources_regardless_of_export_order():
+    from examples.harbor_benchmarks.checks.protocol import panel
+
+    pool = {s: [f"chartqa-{s}-{kind}-{i:06d}" for kind in ("human", "augmented") for i in range(120)]
+            for s in ("train", "val", "test")}
+    selected = panel("chartqa", pool)
+    assert selected == panel("chartqa", {s: ids[::-1] for s, ids in pool.items()})
+    for s, n in zip(pool, (50, 24, 100)):
+        assert len(set(selected[s])) == n
+        assert set(selected[s]) <= set(pool[s])
+        assert sum("-human-" in key for key in selected[s]) == n // 2
+
+
+def test_research_panels_never_borrow_tasks_from_other_groups_to_fill_a_quota():
+    from examples.harbor_benchmarks.bench import grouped_split
+    from examples.harbor_benchmarks.checks.protocol import panel
+
+    groups = {str(i): str(i // 30) for i in range(300)}
+    pool = grouped_split(groups, "swebench_multilingual")
+    selected = panel("swebench_multilingual", pool, groups)
+    assert [len(selected[s]) for s in pool] == [50, 24, 60]
+    assert all(set(selected[s]) <= set(pool[s]) for s in pool)
+    assert len({groups[k] for k in selected["train"]}) == 7
