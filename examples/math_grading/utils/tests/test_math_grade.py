@@ -290,3 +290,16 @@ def test_rates_do_not_shadow_variable_division(given, reference, expected):
 def test_rate_powers_are_preserved_without_blocking_algebraic_cancellation(given, reference, expected):
     assert compare.compare(given, reference) is expected
     assert compare.compare(reference, given) is expected
+
+
+@pytest.mark.parametrize("given, reference, expected", [
+    (r"\frac{0}{2}\frac{km}{h}", "0", False),
+    (r"\frac{0}{1} m/s", r"\frac{0}{1} cm/s", False),
+    (r"0+\frac{x}{y}", r"\frac{x}{y}", True),
+    (r"0+x/y", "x/y", True),
+    ("0 [km/h]", "0 [cm/s]", False),
+    (r"0\,[m/s^2]", r"0\,[m/s^3]", False),
+])
+def test_zero_coefficients_only_guard_rates_in_the_same_product(given, reference, expected):
+    assert compare.compare(given, reference) is expected
+    assert compare.compare(reference, given) is expected
