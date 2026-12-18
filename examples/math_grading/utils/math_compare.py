@@ -35,7 +35,7 @@ MEASUREMENT = re.compile(
 
 # Keep rates intact even if neither side has a standalone unit. For instance,
 # simplifying both zero products first would make 0 km/h match 0 cm/s.
-RATE_UNIT = rf"(?:{UNIT.pattern}|s|h|min)"
+RATE_UNIT = r"[A-Za-z]+(?:\s*\^\s*(?:[+-]?[0-9]+|\{\s*[+-]?[0-9]+\s*\}))?"
 RATE = re.compile(
     rf"(?:\b|(?<=[0-9])){RATE_UNIT}\s*(?:/|\\div|\\per\b)\s*{RATE_UNIT}(?![A-Za-z])"
     rf"|\\[dt]?frac\s*\{{\s*{RATE_UNIT}\s*\}}\s*\{{\s*{RATE_UNIT}\s*\}}"
@@ -107,8 +107,8 @@ def compare(given: str, reference: str) -> bool | None:
 
     def has_label(value):
         return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
-                or (re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER, value) and RATE.search(value))
-                or (scalar and re.search(r"\\[dt]?frac\s*\{\s*[A-Za-z]", value))
+                or (re.match(r"(?:[a-zA-Z]\s*=\s*)?[+-]?(?:0+(?:\.0*)?|\.0+)(?![0-9.])", value)
+                    and RATE.search(value))
                 or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
 
     if has_label(given) or has_label(reference):
