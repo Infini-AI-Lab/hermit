@@ -145,6 +145,7 @@ def test_an_incomplete_outer_box_does_not_hide_a_complete_inner_box():
     ("x=9=8", "x=8", False),
     ("x=x+1", "x+1", False),
     ("9=8", "8", False),
+    ("8=9=8", "8", False),
     (r"9\equiv 8", "8", False),
     (r"x\equiv 9\equiv 8", "x=8", False),
     ("x=8", "8", True),
@@ -159,6 +160,8 @@ def test_percentages_equations_and_words_keep_their_meaning(given, reference, ri
 @pytest.mark.parametrize("given", [
     r"8\mbox{\%}", r"8\textbf{\%}", r"8\textrm{\%}", r"8\textnormal{\%}",
     r"8\,\%", r"8\text{\,\%}", r"8\text{ per cent}", r"8\text{ percent.}",
+    r"8\text{per-cent}", r"8\text{per\ cent}", r"8\text{per~cent}", r"8\text{per\,cent}",
+    r"8\%\text{.}", r"8\%\text{ per year}",
 ])
 def test_formatted_percentages_keep_their_scale(given):
     assert compare.compare(given, "8") is False

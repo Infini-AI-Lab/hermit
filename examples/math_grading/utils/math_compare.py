@@ -25,17 +25,22 @@ def compare(given: str, reference: str) -> bool | None:
     if re.fullmatch(r"[A-Za-z]+(?: +[A-Za-z]+)*", word) and len(word) > 1:
         return untext(given) == word
 
+    # Reject extra equalities before parsing can collapse a chain like 8=9=8 to 8.
+    if given.count("=") > max(1, reference.count("=")):
+        return False
+
     logging.getLogger("math_verify").setLevel(logging.ERROR)
 
     def extract(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
-        text = re.sub(r"\b(?:per\s*cent(?:age)?|pct)\b", "%", text, flags=re.I)
+        text = re.sub(r"\b(?:per(?:[-~\s]|\\[,;:! ])*cent(?:age)?|pct)\b", "%", text, flags=re.I)
         config = LatexExtractionConfig()
         if "%" in text:
             text = re.sub(r"\\[,;:!]|~", " ", text)
             text = re.sub(r"\\(?:text[a-z]*|math[a-z]*|mbox)\s*\{\s*\\?%\.?\s*\}", "%", text)
-            # Never strip an unrecognized percentage suffix as a unit.
-            config = LatexExtractionConfig(normalization_config=replace(config.normalization_config, units=False))
+            # Strip trailing units only when they cannot take the percent sign with them.
+            if re.search(r"\\[a-z]+\s*\{[^{}]*%", text):
+                config = LatexExtractionConfig(normalization_config=replace(config.normalization_config, units=False))
         # A parser failure can leave only a string fallback, even after a memory error.
         values = parse("$" + text + "$", extraction_config=[config],
                        fallback_mode="no_fallback", raise_on_error=True)
