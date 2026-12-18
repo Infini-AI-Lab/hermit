@@ -62,7 +62,8 @@ limit scores zero with `judge.extra.compared=false`. Count these separately
 from `summary.errors`.
 
 A number can match the same value with a common measurement label such as `\text{ cm}`.
-When both answers specify units, the labels and powers must match. The grader
+When both answers specify units, the labels and integer powers must match,
+even for zero. Braces and spacing around powers are optional. The grader
 compares approximations and unrecognized text as complete strings.
 For a reference of 8, `8\text{ or 9}`, `8\text{ million}`
 and `8\approx 1000` score zero. A different spelling of an equivalent label

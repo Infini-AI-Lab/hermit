@@ -224,3 +224,24 @@ def test_two_explicit_units_must_agree(given, reference):
 
 def test_matching_units_allow_different_latex_formatting():
     assert compare.compare(r"8\,\mathrm{cm}^{2}", r"8\text{ cm}^2") is True
+
+
+@pytest.mark.parametrize("suffix", [
+    r"\quad\mathsf{ or 9}", r"\mathtt{ = 9}", r"\hbox{ or 9}\,", r"\mathnormal{ or 9}",
+])
+def test_zero_cannot_absorb_an_alternative_in_a_formatted_label(suffix):
+    assert compare.compare("0" + suffix, "0") is False
+    assert compare.compare("0", "0" + suffix) is False
+
+
+@pytest.mark.parametrize("given, reference", [
+    ("0 cm^4", "0 cm"), ("0 cm^{-1}", "0 cm"), ("0 cm ^ { 2 }", "0 cm"),
+    (r"0\mathsf{cm}", "0 km"), ("0 cm^2", "0 cm^3"),
+])
+def test_zero_does_not_hide_a_conflicting_measurement(given, reference):
+    assert compare.compare(given, reference) is False
+    assert compare.compare(reference, given) is False
+
+
+def test_matching_measurements_keep_their_power_across_spacing_and_braces():
+    assert compare.compare(r"8\,\mathrm{cm} ^ { 4 }", "8 cm^4") is True
