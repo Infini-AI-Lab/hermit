@@ -21,7 +21,8 @@ def judge(tmp_path, monkeypatch):
     (tmp_path / "splits/train.txt").write_text("")
     (tmp_path / "splits/test.txt").write_text("aime2025-01\n")
     (tmp_path / ".private").mkdir()
-    (tmp_path / ".private/answers.jsonl").write_text(json.dumps({"id": "aime2025-01", "answer": "70"}) + "\n")
+    (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
+        {"id": "aime2025-01", "split": "test", "answer": "70"}) + "\n")
     spec = importlib.util.spec_from_file_location("aime_judge", tmp_path / "judge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

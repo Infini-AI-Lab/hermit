@@ -23,7 +23,8 @@ def judge(tmp_path, monkeypatch):
     (tmp_path / "splits/train.txt").write_text("")
     (tmp_path / "splits/test.txt").write_text("test-algebra-1\n")
     (tmp_path / ".private").mkdir()
-    (tmp_path / ".private/answers.jsonl").write_text(json.dumps({"id": "test-algebra-1", "answer": "\\frac{1}{2}"}) + "\n")
+    (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
+        {"id": "test-algebra-1", "split": "test", "answer": "\\frac{1}{2}"}) + "\n")
     spec = importlib.util.spec_from_file_location("math500_judge", tmp_path / "judge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
