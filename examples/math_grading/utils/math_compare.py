@@ -21,13 +21,15 @@ UNIT = re.compile(
 )
 
 
-# Use the same wrappers for unit recognition and for the remaining text check.
-# Otherwise a zero coefficient can erase an unrecognized label during simplification.
+# Protect text and styled variables from symbolic simplification. Only a narrower
+# set of wrappers on standalone numbers denotes an optional measurement label.
 LABEL = r"\\(?:text[a-z]*|[mh]box|math[a-z]+)\s*\{"
+NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+|\\(?:d|t)?frac\{[+-]?[0-9]+\}\{[0-9]+\})"
 MEASUREMENT = re.compile(
-    r"(?<=[0-9}%])(?:\s*" + LABEL + r"\s*([A-Za-z]+)\s*\}|"
+    rf"(?P<number>{NUMBER})"
+    r"(?:\s*\\(?:text|mathrm|mbox)\s*\{\s*([A-Za-z]+)\s*\}|"
     r"(?:\s+|(?=[A-Za-z]{2}))([A-Za-z]+))"
-    r"(?:\s*\^\s*(?:\{\s*([+-]?[0-9]+)\s*\}|([+-]?[0-9]+)))?$"
+    r"(?:\s*\^\s*(?:\{\s*([+-]?[0-9]+)\s*\}|([+-]?[0-9]+)))?"
 )
 
 
@@ -64,9 +66,12 @@ def compare(given: str, reference: str) -> bool | None:
             text = re.sub(r"%\s*\\text\{\s*(?:\.|per year)\s*\}$", "%", text)
 
         # Keep the label and power until we know whether both answers specify a unit.
-        match = MEASUREMENT.search(text)
-        if match and UNIT.fullmatch(match[1] or match[2]):
-            return text[:match.start()], (match[1] or match[2], match[3] or match[4] or "1")
+        match = MEASUREMENT.fullmatch(text)
+        if match and UNIT.fullmatch(match[2] or match[3]):
+            power = match[4] or match[5] or "1"
+            digits = power.lstrip("+-0") or "0"
+            sign = "-" if power.startswith("-") and digits != "0" else ""
+            return match["number"], (match[2] or match[3], sign + digits)
         return text, None
 
     given, given_unit = normalize(given)
@@ -75,7 +80,15 @@ def compare(given: str, reference: str) -> bool | None:
         return False
 
     # Unrecognized text may contain another answer. Parsing it as a product can turn it into zero.
-    if re.search(LABEL, given + " " + reference):
+    # Do not let a zero factor erase plain words, grouped units or compound
+    # measurements. Keep normal arithmetic and simple assignments available.
+    scalar = re.fullmatch(NUMBER, reference) or re.fullmatch(NUMBER, given)
+
+    def has_label(value):
+        return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
+                or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
+
+    if has_label(given) or has_label(reference):
         return given == reference
 
     def extract(text):
