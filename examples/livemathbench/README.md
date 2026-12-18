@@ -34,7 +34,10 @@ share a question and have different reference strings. Both count toward the off
 aggregating scores.
 
 Preparation removes question text shared with the test set before sampling with seed 42.
-Only training IDs can receive reference feedback. Keep all generated data and logs private.
+Only training IDs can receive reference feedback. The judge checks each ID's split
+against the private file before the first session. If you prepared data with an older
+version, rerun `prepare.py` and the offline check above. If a split file changed,
+restore the pinned IDs first. Keep all generated data and logs private.
 
 ## Start the judge first
 
