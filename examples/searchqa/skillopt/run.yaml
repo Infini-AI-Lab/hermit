@@ -1,0 +1,55 @@
+# SearchQA in the SkillOpt paper's setting (arXiv 2605.23904): its 400/200/1,400 split, direct chat in one turn, exact
+# match, and its SkillOpt hyperparameters: 4 epochs of batches of 40 (10 steps each), minibatch 8, merge 8, learning
+# rate 4 decaying to 2, validation gate, gated slow update, meta skill. GLM 5.3 Flash acts.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/searchqa_fields.py:searchqa_task
+  train: ../utils/benchmark/splits/train.txt
+  val: ../utils/benchmark/splits/val.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 40
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  name: ../utils/agent/agent.py:SearchQAAgent
+  concurrency: 24
+  params: {max_tokens: 16384}      # SkillOpt's max_completion_tokens for SearchQA
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial SearchQA skill
+evolver:
+  name: skillopt
+  params:
+    total_steps: 40
+    minibatch_size: 8
+    merge_batch_size: 8
+    analyst_workers: 16
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    slow_update_samples: 20
+    slow_update_gate: true        # the paper gates the slow update on validation
+    use_meta_skill: true
+    prompt_env: searchqa          # SkillOpt's analyst prompts for SearchQA
+    trajectory_view: paper        # trajectories as the paper-time analyst saw them
+    promote_final: false          # the paper-time code hands back the best skill as is
+    seed: 42
+model: fireworks/accounts/fireworks/models/glm-5p3-flash   # the agent's; `model=<backend>/<model id>` moves it
+llm:                           # the optimizer: GLM 5.3 at medium effort (the paper: GPT-5.5, medium)
+  model: fireworks/accounts/fireworks/models/glm-5p3     # <backend>/<model id>; the price is the backend's
+  extra_body: {reasoning_effort: medium}
+environment:                   # the task sandbox: the agent's code only, never the answers
+  read: [../utils/agent]
+  packages: [skillopt]
+sandbox:
+  enabled: true
+trainer:
+  run_name: paper-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/paper-skillopt
+  epochs: 4
+  budget: {usd: 40, hours: 30}
+  call_timeout_min: 180
+eval:
+  repeats: 1
