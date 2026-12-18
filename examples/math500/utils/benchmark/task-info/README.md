@@ -13,6 +13,6 @@ its tools are fixed; the adapter is what changes. The adapter is deployed into t
 deploy` lays it out for that CLI: `ADAPTER.md` is the agent's instructions (a block of `AGENTS.md` for Codex,
 `CLAUDE.md` for Claude Code), and the rest of the adapter is copied to `hermit/<adapter id>/`.
 
-A separate model compares the complete final message with the reference.
+A separate judge session compares the complete final message with the reference.
 Make the final answer unambiguous and follow the requested box format. An empty
 reply scores zero. Each problem starts in a fresh workspace.

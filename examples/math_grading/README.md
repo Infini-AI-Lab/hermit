@@ -30,25 +30,28 @@ resolve relative to the YAML file.
 
 ## Model judge setup
 
-AIME runs without a judge service. For model-graded benchmarks, the service
-receives the task, reference and response to grade. Use a trusted endpoint.
-The default is Qwen2.5-72B-Instruct on local vLLM.
+AIME grades locally. Other math benchmarks use the solver's **CLI, model, effort
+and subscription** by default. Sign in once using the table above. No extra API
+key, GPU or judge server is needed.
 
-Start vLLM in a separate GPU environment.
+Each judgement uses more of the same plan. Hermit starts a fresh session in a
+separate bubblewrap sandbox with no solver history, adapter or workspace.
+The judge receives the task, private reference and submission. Use a provider
+permitted by the dataset. A failed login never switches to an API. If you use
+a proxy, include `127.0.0.1` and `localhost` in `NO_PROXY`.
+
+To choose a different judge, set the variable in the benchmark README to a
+trusted [chat-completions backend](../../docs/guides/model-backends.md) and model. An API may
+bill separately. For local vLLM, start a server in a separate GPU environment.
 
 ```bash
 vllm serve Qwen/Qwen2.5-72B-Instruct --host 127.0.0.1 --port 8000
 ```
 
-Check the served name in the Hermit terminal, then run the benchmark’s smoke test.
-
-```bash
-curl -fsS http://127.0.0.1:8000/v1/models | python -c \
-  'import json, sys; print([m["id"] for m in json.load(sys.stdin)["data"]])'
-```
-
-For another [backend](../../docs/guides/model-backends.md), set the benchmark’s
-judge variable to `<backend>/<model>`. Report the model with the score.
+CLI sampling follows the provider. Explicit chat backends request temperature 0
+and up to 8,192 output tokens. Report `judge.extra.judge_protocol` and
+`judge_model` with the score. Successful calls record `judge_tokens` separately
+from the solver's totals. Compare runs with the same judge and settings.
 
 ## Files and privacy
 

@@ -30,15 +30,17 @@ Training, validation and smoke IDs come from one shuffle with seed 42. Each publ
 retains its subject, level and source. Only feedback for IDs in `train.txt` can
 include a reference. Keep generated tasks, private references and run artifacts local.
 
-## Start the judge
+## Grading
 
 The [dataset recipe](https://huggingface.co/datasets/HuggingFaceH4/MATH-500/blob/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/eval.yaml)
 uses Inspect’s `model_graded_fact`. Hermit adapts that approach with its own
 [prompt and grade parser](utils/benchmark/judge.py). The judge receives the task,
 **private reference and full final message**. Use a trusted service.
 
-Follow [model judge setup](../math_grading/README.md#model-judge-setup).
-The default is `MATH500_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`.
+By default, each judgement uses a fresh session on the solver's subscription.
+No extra API key or GPU is needed. To use a [different judge](../math_grading/README.md#model-judge-setup),
+set `MATH500_JUDGE=<backend>/<model>`, for example
+`export MATH500_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`. Unset it to restore the default.
 
 ## Run
 
@@ -69,9 +71,8 @@ Check **500 tasks, 4 repeats and 0 errors**. Report `100 × mean_score` as the
 percentage of correct attempts. `solved_once` is the fraction of problems solved
 at least once. Set a fresh `trainer.run_name` to keep an earlier result.
 
-Report `judge.extra.judge_model` with the score. The [host client](../math_grading/model_judge.py)
-uses temperature 0 and up to 8,192 output tokens. The judge compares final values,
-including equivalent unsimplified or unboxed answers.
+Report `judge.extra.judge_protocol` and `judge.extra.judge_model` with the score.
+The judge accepts mathematically equivalent unsimplified or unboxed answers.
 A final `GRADE: C` earns 1 and `GRADE: I` earns 0. Empty replies score 0
 without a call. A failed or truncated call or a malformed grade produces `judge_error` and
 counts as zero. Resolve errors before reporting. Compare runs with the same judge.
