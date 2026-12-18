@@ -5,6 +5,7 @@ evaluates Python, and the answer is the model's text. Math-Verify's own timeouts
 thread; an answer whose arithmetic never returns (a tower of powers) is what grade.equal's limit is for."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 import re
@@ -14,7 +15,7 @@ import sys
 def compare(given: str, reference: str) -> bool | None:
     from math_verify import LatexExtractionConfig, parse, verify
     from math_verify.errors import TimeoutException
-    from sympy import Equality
+    from sympy import And, Equality
 
     # Bare words can parse as products of letters, and equations can lose their left side.
     def untext(value):
@@ -23,17 +24,20 @@ def compare(given: str, reference: str) -> bool | None:
     word = untext(reference)
     if re.fullmatch(r"[A-Za-z]+(?: +[A-Za-z]+)*", word) and len(word) > 1:
         return untext(given) == word
-    if given.count("=") > max(1, reference.count("=")):
-        return False
 
     logging.getLogger("math_verify").setLevel(logging.ERROR)
 
     def extract(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
-        text = re.sub(r"\b(?:percent(?:age)?|pct)\b", "%", text, flags=re.I)
-        text = re.sub(r"\\(?:text|mathrm)\s*\{\s*\\?%\s*\}", "%", text)
+        text = re.sub(r"\b(?:per\s*cent(?:age)?|pct)\b", "%", text, flags=re.I)
+        config = LatexExtractionConfig()
+        if "%" in text:
+            text = re.sub(r"\\[,;:!]|~", " ", text)
+            text = re.sub(r"\\(?:text[a-z]*|math[a-z]*|mbox)\s*\{\s*\\?%\.?\s*\}", "%", text)
+            # Never strip an unrecognized percentage suffix as a unit.
+            config = LatexExtractionConfig(normalization_config=replace(config.normalization_config, units=False))
         # A parser failure can leave only a string fallback, even after a memory error.
-        values = parse("$" + text + "$", extraction_config=[LatexExtractionConfig()],
+        values = parse("$" + text + "$", extraction_config=[config],
                        fallback_mode="no_fallback", raise_on_error=True)
         if not values:
             return None
@@ -44,8 +48,11 @@ def compare(given: str, reference: str) -> bool | None:
         gold, pred = extract(reference), extract(given)
         if gold is None or pred is None:
             return None
-        if "=" in given and "=" not in reference:
-            if not isinstance(pred, Equality) or not pred.lhs.is_Symbol or pred.lhs in pred.rhs.free_symbols:
+        # LaTeX relations such as \equiv can also parse as equalities.
+        if isinstance(pred, And) and pred.has(Equality) and not isinstance(gold, And):
+            return False
+        if isinstance(pred, Equality) and not isinstance(gold, Equality):
+            if "=" not in given or not pred.lhs.is_Symbol or pred.lhs in pred.rhs.free_symbols:
                 return False
         return bool(verify(gold, pred, raise_on_error=True))
     except (TimeoutException, MemoryError, ValueError, TypeError, ArithmeticError):

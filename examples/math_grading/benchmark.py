@@ -19,12 +19,13 @@ def splits_at(root: Path) -> dict[str, list[str]]:
 
 
 def validate(rows, splits, fields):
-    expected = {tid for part in splits.values() for tid in part}
-    if len(rows) != len(expected) or {r.get("id") for r in rows} != expected:
+    assigned = {tid: name for name, ids in splits.items() for tid in ids}
+    if len(rows) != len(assigned) or {r.get("id") for r in rows} != assigned.keys():
         raise ValueError("Task IDs must match the split files exactly once. Run prepare.py again.")
     for r in rows:
         if any(not isinstance(r.get(k), str) or not r[k].strip() for k in fields):
             raise ValueError("Incomplete benchmark row. Run prepare.py again.")
+    return assigned
 
 
 def references(root: Path, *, question=False):
@@ -34,7 +35,9 @@ def references(root: Path, *, question=False):
         raise FileNotFoundError(f"{path}: run the benchmark's utils/benchmark/prepare.py first")
     splits = splits_at(root)
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    validate(rows, splits, ("answer", "question") if question else ("answer",))
+    assigned = validate(rows, splits, ("answer", "question") if question else ("answer",))
+    if any(r.get("split") != assigned[r["id"]] for r in rows):
+        raise ValueError("Missing or changed split assignment. Restore the split files and rerun prepare.py.")
     return {r["id"]: r for r in rows}, set(splits["train"])
 
 
@@ -43,7 +46,7 @@ def prepare(root, rows, splits, *, prompt, metadata, timeout, question=False):
     if splits != splits_at(root):
         raise ValueError("Generated selection differs from the committed splits. Check dataset revisions.")
     field = "question" if question else "problem"
-    validate(rows, splits, ("answer", field))
+    assigned = validate(rows, splits, ("answer", field))
     private = root / ".private"
     private.mkdir(mode=0o700, exist_ok=True)
     private.chmod(0o700)
@@ -56,7 +59,9 @@ def prepare(root, rows, splits, *, prompt, metadata, timeout, question=False):
         answers = Path(tmp) / "answers.jsonl"
         with answers.open("w") as f:
             for row in rows:
-                print(json.dumps({k: row[k] for k in keys}, ensure_ascii=False), file=f)
+                record = {k: row[k] for k in keys}
+                record["split"] = assigned[row["id"]]
+                print(json.dumps(record, ensure_ascii=False), file=f)
         answers.chmod(0o600)
         if (root / "tasks").exists():
             shutil.rmtree(root / "tasks")

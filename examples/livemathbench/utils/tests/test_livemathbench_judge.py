@@ -49,7 +49,8 @@ def judge(tmp_path, monkeypatch):
     (tmp_path / "splits/test.txt").write_text("q1\n")
     (tmp_path / ".private").mkdir()
     (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
-        {"id": "q1", "answer": "\\frac{1}{2}", "question": "What is 1/2?", "question_type": "Problem-Solving"}) + "\n")
+        {"id": "q1", "split": "test", "answer": "\\frac{1}{2}", "question": "What is 1/2?",
+         "question_type": "Problem-Solving"}) + "\n")
     return load(tmp_path / "judge.py", "livemathbench_judge")
 
 
