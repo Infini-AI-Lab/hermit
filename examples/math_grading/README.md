@@ -41,6 +41,9 @@ resolve relative to the YAML file.
 
 Keep the last four locations out of Git and shared logs. Agent output can repeat
 problem text or answers. Reference feedback is restricted to IDs in `train.txt`.
+Preparation records each ID's split in the private reference file. The judge and
+the offline check reject missing or changed assignments. If you prepared data
+with an earlier version, rerun the benchmark's preparation script once.
 Do not grant the sandbox the benchmark directory.
 
 If a judge reports missing or invalid references, rerun the benchmark's preparation
