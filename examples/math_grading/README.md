@@ -64,7 +64,7 @@ from `summary.errors`.
 A standalone decimal or simple LaTeX fraction can match the same value with a common measurement label such as `\text{ cm}`.
 When both answers specify units, the labels and integer powers must match,
 even for zero. Braces and spacing around powers are optional. The grader
-compares approximations and unrecognized labels as complete strings. It does not convert units.
+compares approximations and unrecognized labels as complete strings. Only a bare number or simple numeric fraction may omit an explicit unit. The grader does not convert units.
 For a reference of 8, `8\text{ or 9}`, `8\text{ million}`
 and `8\approx 1000` score zero. A different spelling of an equivalent label
 or approximation can also score zero.

@@ -245,3 +245,18 @@ def test_zero_does_not_hide_a_conflicting_measurement(given, reference):
 
 def test_matching_measurements_keep_their_power_across_spacing_and_braces():
     assert compare.compare(r"8\,\mathrm{cm} ^ { 4 }", "8 cm^4") is True
+
+
+@pytest.mark.parametrize("value, reference", [
+    ("{0} km", "0 cm"), ("{0} cm^3", "0 cm^2"), (r"0\,\frac{km}{h}", "0 cm"),
+    ("8 ≃ 9", "8"), ("8 ≅ 9", "8"), ("0 ≃ 9", "0"), (r"8\simeq 9", "8"),
+    (r"8\cong 9", "8"), (r"0\,\frac{km}{h}", "0"), ("{0} km", "{0} cm"),
+])
+def test_grouping_and_other_relations_cannot_hide_conflicts(value, reference):
+    assert compare.compare(value, reference) is False
+    assert compare.compare(reference, value) is False
+
+
+@pytest.mark.parametrize("value", ["{0} cm", "{{0}} cm", "0", r"\frac{0}{2}"])
+def test_grouped_numbers_and_fractions_can_match_a_measurement(value):
+    assert compare.compare(value, "0 cm") is True
