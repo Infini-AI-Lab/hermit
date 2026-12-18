@@ -155,6 +155,8 @@ def validate(config) -> None:
     mode = judge.get("mode") or "host"
     if mode not in JUDGE_MODES:
         raise ValueError(f"judge.mode must be one of {list(JUDGE_MODES)}, not {mode!r}")
+    if judge.get("factory") and mode != "host":
+        raise ValueError("judge.factory requires judge.mode: host")
     for key in ("tests", "collect"):
         if judge.get(key) is not None and not isinstance(judge[key], list):
             raise ValueError(f"judge.{key} must be a list")
@@ -1050,7 +1052,8 @@ def judge_for(config, pipeline):
     d = config.data
     mode = d["judge"].get("mode") or "host"
     if mode == "host" or not isinstance(pipeline, SandboxedAgent):
-        return load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        judge = load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        return judge(config, pipeline) if d["judge"].get("factory") else judge
     return SandboxedJudge(config, pipeline)
 
 

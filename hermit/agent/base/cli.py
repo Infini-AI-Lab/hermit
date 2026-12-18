@@ -1380,6 +1380,9 @@ class Codex(CliAgent):
                         rejected=bool(rejected))
             if rejected:                                 # what session_verdict reads: Codex's own failure
                 said["failure"] = rejected[:600]         # what refused it, its status first (the runner's head)
+        elif not done and self.settings.get("strict_reply") and self.settings.get("login") == "chatgpt":
+            from hermit.agent.base.codex_stream import codex_signin_lost
+            said["login_failed"] = codex_signin_lost(raw)
         return said
 
 
@@ -1544,6 +1547,8 @@ class Claude(CliAgent):
         elif s.get("text_only") and (init.get("tools") or init.get("mcp_servers")):
             problem = "the session was to have no tools, and it reported some"
             done = False
+        elif done and s.get("strict_reply") and result_.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+            problem, done = "the session did not finish with a text reply", False
         limit = not done and (api_error == "usage_limit_reached" or (bool(CLAUDE_LIMIT.search(said))
                                                                      and "not your usage limit" not in said.lower()))
         auth = not done and not limit and (kind in CLAUDE_LOGIN_LOST or bool(CLAUDE_AUTH.search(said)))
