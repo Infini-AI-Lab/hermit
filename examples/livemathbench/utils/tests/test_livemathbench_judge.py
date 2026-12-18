@@ -74,10 +74,11 @@ def test_the_answer_is_what_opencompass_takes_from_a_reply(reply, answer):
 
 def test_the_judge_models_yes_is_the_score_and_it_reads_opencompasss_prompt(judge, monkeypatch):
     model = Model("The two agree. \\boxed{yes}")
-    monkeypatch.setattr(judge, "_client", model)
+    monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
+    monkeypatch.setenv("LIVEMATHBENCH_JUDGE", "vllm/live-test")
     result = judge.score({"id": "q1"}, output("... so \\boxed{0.5}"))
     assert result["score"] == 1.0 and result["feedback"] == "correct" and result["judge_verdict"] == "yes"
-    assert result["judge_tokens"] == 57
+    assert result["judge_tokens"] == 57 and result["judge_model"] == "vllm/live-test"
     messages, kwargs = model.calls[0]
     assert messages == [{"role": "user", "content": judge.JUDGE_PROMPT.format(
         question="What is 1/2?", gold_answer="\\frac{1}{2}", answer="0.5")}]
@@ -86,26 +87,24 @@ def test_the_judge_models_yes_is_the_score_and_it_reads_opencompasss_prompt(judg
 
 @pytest.mark.parametrize("reply", ["\\boxed{no}", "I cannot tell.", "\\boxed{yes} at first, then \\boxed{no}"])
 def test_anything_but_a_last_boxed_yes_scores_zero_without_disclosing_the_reference(judge, monkeypatch, reply):
-    monkeypatch.setattr(judge, "_client", Model(reply))
+    monkeypatch.setattr(judge.model_judge, "client", lambda _: Model(reply))
     result = judge.score({"id": "q1"}, output("\\boxed{0.4}"))
     assert result["score"] == 0.0 and "\\frac{1}{2}" not in result["feedback"]
 
 
 def test_an_empty_extraction_still_reaches_the_judge(judge, monkeypatch):
     model = Model("\\boxed{no}")
-    monkeypatch.setattr(judge, "_client", model)
+    monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
     assert judge.score({"id": "q1"}, output(""))["score"] == 0.0 and len(model.calls) == 1
 
 
-def test_the_judges_client_is_the_default_references_built_without_a_call(judge, monkeypatch):
-    monkeypatch.delenv("LIVEMATHBENCH_JUDGE", raising=False)
-    monkeypatch.setattr(judge, "_client", None)
-    client = judge.client()
+def test_the_judges_client_is_the_default_references_built_without_a_call(judge):
+    client = judge.model_judge.client(judge.model_judge.DEFAULT_JUDGE)
     assert client.base_url.rstrip("/") == "http://127.0.0.1:8000/v1" and client.model == "Qwen/Qwen2.5-72B-Instruct"
 
 
 def test_a_judge_call_that_fails_raises_rather_than_scoring(judge, monkeypatch):
-    monkeypatch.setattr(judge, "_client", Model(error=RuntimeError("endpoint down")))
+    monkeypatch.setattr(judge.model_judge, "client", lambda _: Model(error=RuntimeError("endpoint down")))
     with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score({"id": "q1"}, output("\\boxed{0.5}"))
     assert "endpoint down" not in str(error.value)

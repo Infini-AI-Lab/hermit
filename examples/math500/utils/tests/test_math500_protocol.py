@@ -1,7 +1,7 @@
 """MATH-500's protocol, read from its committed files alone (no download): MATH-500's 500 problems are tested, and
 100 training, 50 validation and 2 smoke problems of MATH's training split are for a method that learns, none a test
 problem; each baseline config names its profile's CLI, model, login and effort, with no web search, the task's own time,
-the answer hook granted to the task sandbox, four attempts a problem, and is `hermit eval`'s alone."""
+the full final reply for the host judge, four attempts a problem, and is `hermit eval`'s alone."""
 from __future__ import annotations
 
 import importlib.util
@@ -39,13 +39,14 @@ def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_al
     assert (agent["base"], agent["model"]) == (cli, {"name": model, "login": login, "effort": "medium"})
     assert agent[cli]["web_search"] is False
     assert agent[cli]["timeout_s"] == prepare().TIMEOUT_SEC             # the session ends on the task's own time
-    assert config["environment"]["read"] == ["../../math_grading/utils"]      # the answer hook, in the task sandbox
-    assert agent["params"]["answer"] == "../../math_grading/utils/grade.py:answer"
+    assert not config.get("environment", {}).get("read")
+    assert not agent.get("params", {}).get("answer")
     assert config["judge"]["path"] == "../utils/benchmark/judge.py"
     assert config["data"]["test"] == "../utils/benchmark/splits/test.txt" and config["eval"]["repeats"] == 4
     assert (config["data"]["train"], config["template"], config["evolver"]) == (
         "../utils/benchmark/splits/smoke.txt", "prompt-only@1.0", {"name": "eval-only"})
-    loaded = Config.load(path)                               # loads as hermit loads it; hermit train refuses it
+    loaded = Config.load(path)
+    assert not loaded.data["agent"]["params"].get("answer")
     with pytest.raises(ValueError, match="No Evolver named 'eval-only'"):
         find(loaded.data["evolver"]["name"], loaded.base)
 

@@ -2,7 +2,7 @@
 
 Evaluate Codex or Claude Code on one AIME year at a time. Each run covers both papers,
 with **30 problems × 4 independent attempts = 120 sessions**. Report the mean accuracy
-for each year separately. The default is 2025.
+for each year separately. The default is 2025. Integer grading runs locally.
 
 ## Prepare and verify
 

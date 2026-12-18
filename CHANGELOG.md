@@ -204,8 +204,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
-- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. The host grades the
-  final boxed answer with Math-Verify using the dataset's reference.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A separate model grades
+  the full final message against the reference on the host.
 - `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
   release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
   release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is

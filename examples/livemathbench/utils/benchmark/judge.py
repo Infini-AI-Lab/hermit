@@ -17,9 +17,9 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
+from math_grading import model_judge  # noqa: E402
 from math_grading.benchmark import references  # noqa: E402
 
-DEFAULT_JUDGE = "vllm/Qwen/Qwen2.5-72B-Instruct"
 # OpenCompass's JUDGE_PROMPT_EN (opencompass/datasets/livemathbench/prompts.py at the commit above), with its doubled
 # braces as str.format reads them
 JUDGE_PROMPT = '''Please act as an expert in grading mathematics exam papers, and judge whether the following answers match the standard answers, i.e., whether the examinee answered correctly. Here are some evaluation criteria:
@@ -35,22 +35,8 @@ Examinee's Answer: {answer}
 
 Analysis:
 '''
-SETTINGS = {"temperature": 0.0, "max_tokens": 8192}      # OpenCompass's judge call: temperature 0, 8,192 out
-
 
 _answers, _train = references(HERE, question=True)
-_client = None
-
-
-def client():
-    """The judge model's chat client, once per process (Layer 1: hermit.agent.model)."""
-    global _client
-    if _client is None:
-        from hermit.agent.model.backends import registry, resolve
-        from hermit.agent.model.llm import ChatClient
-        _client = ChatClient.from_spec(resolve(os.environ.get("LIVEMATHBENCH_JUDGE", DEFAULT_JUDGE),
-                                               registry()).spec())
-    return _client
 
 
 def verdict(reply: str) -> str | None:
@@ -60,20 +46,16 @@ def verdict(reply: str) -> str | None:
 
 
 def score(task: dict, output) -> dict:
-    from hermit.agent.model.direct import Direct
     row = _answers[task["id"]]
     out = output.output if isinstance(output.output, dict) else {}
     given = out.get("answer") or ""
     prompt = JUDGE_PROMPT.format(question=row["question"], gold_answer=row["answer"], answer=given)
-    try:
-        reply = Direct(SETTINGS, client()).run(prompt)
-    except Exception as exc:
-        # A backend error body can echo the private prompt into results.jsonl.
-        raise RuntimeError(f"LiveMathBench judge request failed ({type(exc).__name__})") from None
-    said = verdict(reply.reply)
+    model = os.environ.get("LIVEMATHBENCH_JUDGE", model_judge.DEFAULT_JUDGE)
+    reply, tokens = model_judge.ask(model, prompt)
+    said = verdict(reply)
     right = said == "yes"
     hint = f"; the answer is {row['answer']}" if task["id"] in _train else ""
     return {"score": float(right), "answered": bool(given),
             "judge_verdict": said if said in ("yes", "no") else None,
-            "judge_tokens": sum(u.input_tokens + u.output_tokens for u in reply.usage),
+            "judge_model": model, "judge_tokens": tokens,
             "feedback": "correct" if right else "incorrect" + hint}

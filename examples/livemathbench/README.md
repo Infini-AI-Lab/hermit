@@ -39,30 +39,12 @@ against the private file before the first session. If you prepared data with an 
 version, rerun `prepare.py` and the offline check above. If a split file changed,
 restore the pinned IDs first. Keep all generated data and logs private.
 
-## Start the judge first
+## Start the judge
 
-The acting CLI receives the question. **The judge endpoint receives the question,
-reference and extracted response.** Use a backend permitted by the dataset terms.
-The default is Qwen2.5-72B-Instruct served locally on port 8000. On a GPU host with
-vLLM installed in a separate environment, start the service in another terminal.
-
-```bash
-vllm serve Qwen/Qwen2.5-72B-Instruct --host 127.0.0.1 --port 8000
-```
-
-In the Hermit terminal, check the served name before spending agent quota.
-
-```bash
-export LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct
-curl -fsS http://127.0.0.1:8000/v1/models | python -c \
-  'import json, sys; print([m["id"] for m in json.load(sys.stdin)["data"]])'
-```
-
-Stop if the list omits `Qwen/Qwen2.5-72B-Instruct`. A model listing only verifies
-discovery. Use the smoke run below to verify completions. An unavailable judge can
-leave every attempt with a judgement error while the agent keeps running.
-For a different [model backend](../../docs/guides/model-backends.md), set
-`LIVEMATHBENCH_JUDGE` to its `<backend>/<model>` and report the exact model used.
+Follow [model judge setup](../math_grading/README.md#model-judge-setup).
+The default is `LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`.
+The service receives the question, private reference and extracted answer.
+Choose an endpoint permitted by the dataset terms.
 
 ## Run
 
@@ -112,5 +94,5 @@ text at periods, so `The answer is 0.5.` yields `0`.
 The [host judge](utils/benchmark/judge.py) uses the English
 [OpenCompass prompt](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/livemathbench/prompts.py)
 at temperature 0 with up to 8,192 output tokens, even for an empty extraction.
-Only a final judge label of `\boxed{yes}` scores 1. The record includes
-`judge.extra.judge_tokens` for the judge call.
+Only a final judge label of `\boxed{yes}` scores 1. The [client](../math_grading/model_judge.py)
+records `judge.extra.judge_model` and `judge.extra.judge_tokens`.

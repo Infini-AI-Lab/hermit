@@ -1,12 +1,5 @@
-# LiveMathBench, the baseline: Codex with GPT-5.6-Luna and no adapter, on the 202505 release's English questions,
-# four times each, an hour each, no web search. Codex runs GPT-5.6-Luna at medium effort on the ChatGPT login (`codex login`, no API key).
-# The judge is a model too: LIVEMATHBENCH_JUDGE, a `<backend>/<model>` reference (default
-# vllm/Qwen/Qwen2.5-72B-Instruct, the paper's, on a local vLLM server); see ../README.md.
-#
-#   hermit eval --config examples/livemathbench/baseline/codex.yaml --adapter none
-#
-# The accuracy is the summary's mean_score (runs/codex-baseline/eval/none/ beside this file); utils/gpassk.py gives
-# G-Pass@k from the same eval.
+# LiveMathBench with Codex. See ../README.md for setup and smoke commands.
+# Start the judge first. Override the default with LIVEMATHBENCH_JUDGE=<backend>/<model>.
 data:
   tasks: ../utils/benchmark/tasks
   train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing
