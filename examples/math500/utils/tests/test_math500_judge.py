@@ -11,6 +11,7 @@ from hermit.agent.model.usage import Usage
 from hermit.common import RunOutput
 from hermit.task.task import Task
 from hermit.task.verify import judge_verifier
+from hermit.trainer.rollout import run_one
 
 JUDGE = Path(__file__).resolve().parents[1] / "benchmark" / "judge.py"
 TASK = {"id": "synthetic", "instruction": "synthetic task"}
@@ -88,11 +89,18 @@ def test_backend_failures_cannot_disclose_the_prompt(judge, monkeypatch):
     assert "private-marker" not in str(error.value)
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls"])
-def test_an_interrupted_judge_cannot_award_credit_even_with_a_grade(judge, monkeypatch, reason):
+@pytest.mark.parametrize("metadata, status", [
+    ({}, "ok"), ({"finish_reason": "stop"}, "ok"),
+    ({"finish_reason": "length"}, "judge_error"), ({"finish_reason": "content_filter"}, "judge_error"),
+    ({"finish_reason": "tool_calls"}, "judge_error"), ({"finish_reason": "function_call"}, "judge_error"),
+    ({"finish_reason": "stop", "tool_calls": [{"id": "private-marker"}]}, "judge_error"),
+])
+def test_only_a_completed_judge_reply_can_award_credit(judge, monkeypatch, metadata, status):
     def chat(messages, **kwargs):
-        return {"content": "GRADE: C", "finish_reason": reason}, Usage(model="test-grader")
+        return {"content": "private-marker\nGRADE: C", **metadata}, Usage(model="test-grader")
 
     monkeypatch.setattr(judge.model_judge, "client", lambda _: SimpleNamespace(chat=chat))
-    with pytest.raises(RuntimeError, match="incomplete"):
-        judge.score(TASK, RunOutput(output="submission"))
+    record = run_one(TASK, None, lambda *_: RunOutput(output="submission"), judge.score)
+    assert record["status"] == status
+    assert record["judge"]["score"] == int(status == "ok")
+    assert "private-marker" not in str(record)
