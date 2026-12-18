@@ -330,3 +330,41 @@ def test_variable_terms_can_cancel_to_a_scalar(expression, scalar):
 def test_the_grading_process_preserves_units_and_allows_cancellation():
     assert grade.equal("0 [km h^{-1}]", "0") is False
     assert grade.equal("2x-2x+1", "1") is True
+
+
+@pytest.mark.parametrize("separator", ["*", "·", "×", r"\cdot ", r"\times ", r"\,"])
+def test_zero_preserves_compound_units_across_multiplication_signs(separator):
+    for left, right in [
+        (f"0 m^2{separator}kg", "0"),
+        (f"0 m^2{separator}s^{{-2}}", "0"),
+        (f"0 [km{separator}h^{{-1}}]", "0"),
+        (f"0 [km{separator}h^{{-1}}]", f"0 [cm{separator}s^{{-1}}]"),
+        (f"0 m{separator}s", "0"),
+        (rf"0\cdot m{separator}s^{{-2}}", "0"),
+        (f"0*(m{separator}s^{{-2}})", "0"),
+    ]:
+        assert compare.compare(left, right) is False
+        assert compare.compare(right, left) is False
+
+
+@pytest.mark.parametrize("factor", ["m", "g", "L", "x", "m^2", "m^{2}", "m*x", "x*m", "m x", "m+1"])
+def test_parentheses_do_not_turn_explicit_variable_products_into_measurements(factor):
+    for expression in (f"0*({factor})", rf"0\cdot ({factor})", rf"0\times\left({factor}\right)"):
+        assert compare.compare(expression, "0") is True
+        assert compare.compare("0", expression) is True
+        assert compare.compare(expression, "1") is False
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("0*(m)", "0*m"), ("0*(m^2)", "0*m^2"), ("0*m*x", "0"), ("0*m*g", "0"),
+    ("0m*x", "0"), ("0x*m", "0"), ("0 x*m", "0"), ("0 m*x", "0"), ("0m*g", "0"),
+    ("0*(m^2)+5", "5"), ("0*m+2x-2x", "0"), ("2x/3-2x/3+5", "5"),
+])
+def test_algebraic_products_keep_their_value_across_grouping_and_cancellation(expression, expected):
+    assert compare.compare(expression, expected) is True
+    assert compare.compare(expected, expression) is True
+
+
+def test_the_child_grader_distinguishes_an_explicit_variable_from_a_compound_unit():
+    assert grade.equal(r"0 m^2\cdot kg", "0") is False
+    assert grade.equal(r"0\cdot (m)", "0") is True

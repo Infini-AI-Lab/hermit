@@ -36,6 +36,11 @@ MEASUREMENT = re.compile(
 # Keep rates intact even if neither side has a standalone unit. For instance,
 # simplifying both zero products first would make 0 km/h match 0 cm/s.
 RATE_UNIT = r"[A-Za-z]+(?:\s*\^\s*(?:[+-]?[0-9]+|\{\s*[+-]?[0-9]+\s*\}))?"
+MULTIPLY = r"(?:\\cdot|\\times|[*·×])"
+UNIT_PRODUCT = re.compile(
+    rf"(?P<factors>{RATE_UNIT}(?:(?:\s*{MULTIPLY}\s*|\s+){RATE_UNIT})*)"
+    r"(?:\s*(?:\\right\s*)?[\])}])*"
+)
 RATE = re.compile(
     rf"{RATE_UNIT}\s*(?:/|\\div|\\per\b)\s*{RATE_UNIT}(?![A-Za-z])"
     rf"|\\[dt]?frac\s*\{{\s*{RATE_UNIT}\s*\}}\s*\{{\s*{RATE_UNIT}\s*\}}"
@@ -69,7 +74,8 @@ def compare(given: str, reference: str) -> bool | None:
         # Use the same decimal and fraction grammar as measurement extraction.
         # Only inspect the adjacent factor, never a later term across + or -.
         product = re.match(r"(?:[a-zA-Z]\s*=\s*)?(" + NUMBER
-                           + r")\s*(?:(?:\\cdot|\\times|[*·×])\s*)?(?:\\left\s*)?[\s({\[]*", value)
+                           + rf")(?P<space>\s*)(?P<operator>{MULTIPLY}\s*)?"
+                           + r"(?:\\left\s*)?(?P<group>[\s({\[]*)", value)
         if not product:
             return False
         numerator = product[1].partition("}")[0]
@@ -80,14 +86,27 @@ def compare(given: str, reference: str) -> bool | None:
             return True
         # A grouped label or a product of units (km h^{-1}) can also vanish.
         # Require a complete suffix, leaving later arithmetic and variables alone.
-        units = re.fullmatch(rf"({RATE_UNIT}(?:\s+{RATE_UNIT})*)" r"((?:\s*(?:\\right\s*)?[\])}])*)", tail)
+        units = UNIT_PRODUCT.fullmatch(tail)
         if not units:
             return False
-        words = re.findall(r"[A-Za-z]+", units[1])
-        # An ungrouped single letter in an explicit product can be a variable (0*m).
-        return any(len(word) > 1 for word in words) or (
-            (len(words) > 1 or bool(units[2])) and any(UNIT.fullmatch(word) for word in words)
-        )
+        factors = re.sub(MULTIPLY, " ", units["factors"])
+        words = re.findall(r"[A-Za-z]+", factors)
+        if any(len(word) > 1 for word in words):
+            return True
+        # Parentheses alone do not turn 0*(m) into a measurement.
+        # Keep variable products such as 0x*m out of the unit grammar.
+        if not all(UNIT.fullmatch(w) or w in ("s", "h") for w in words):
+            return False
+        if "[" in product["group"]:
+            return True
+        if len(words) > 1:
+            # Inverse time denotes a rate even after an explicit multiplication.
+            if re.search(r"[sh]\s*\^\s*\{?\s*-", factors):
+                return True
+            if not re.search(MULTIPLY, units["factors"]):
+                return True
+            return bool(product["space"] and not product["operator"])
+        return bool(product["group"].strip() and not product["operator"] and UNIT.fullmatch(words[0]))
 
     def normalize(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
