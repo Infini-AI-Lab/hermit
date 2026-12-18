@@ -1,8 +1,15 @@
 # Math benchmark setup and grading
 
-Choose a benchmark in the [examples index](../README.md#recipes). Its README gives
-the preparation commands, smoke run, session count and scoring protocol. For a
-first run, start with [AIME](../aime/README.md).
+Start with [AIME](../aime/README.md). Each baseline runs four attempts per problem.
+
+| Benchmark | Test problems | Sessions | Judge | Metrics |
+|---|---:|---:|---|---|
+| AIME | 30 per year | 120 per year | Integer match | Accuracy |
+| MATH-500 | 500 | 2,000 | Math-Verify | Accuracy |
+| LiveMathBench | 100 | 400 | Separate model service | Accuracy, G-Pass@4, mG-Pass@4 |
+
+Accuracy averages all attempts. Find each setup and smoke run in the
+[examples index](../README.md#recipes).
 
 ## Running a baseline
 

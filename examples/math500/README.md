@@ -62,6 +62,8 @@ The [dataset recipe](https://huggingface.co/datasets/HuggingFaceH4/MATH-500/blob
 uses a model grader. Hermit keeps its prompt and repeat count and uses a
 [symbolic judge](../math_grading/README.md#symbolic-grading) on the last complete
 `\boxed{…}` or `\fbox{…}` of the final message. Missing boxes score zero.
+Math-Verify uses six decimal places when rounding floating-point comparisons.
+For example, `0.333333` can match `1/3`.
 The grader preserves the scale of formatted percentages. A simple assignment such as `x=8` can match a number,
 but `8\text{ = 9}` and `8\text{ or 9}` do not match 8. Approximation statements
 must match the complete reference text. If both answers specify units, the labels
