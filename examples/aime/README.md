@@ -62,7 +62,10 @@ limit. The [judge](utils/benchmark/judge.py) reads the last complete `\boxed{…
 `\fbox{…}` in the final message. It accepts decimal digits for an integer from 0 to 999
 and ignores leading zeros. A missing box, expression or percentage scores zero. The
 [MathArena runner](https://github.com/eth-sri/matharena/blob/d98156f/src/matharena/runner.py)
-asks once more for a missing box. Hermit ends the session after the CLI's final message.
+can ask once more for a missing box, and its [non-strict parser](https://github.com/eth-sri/matharena/blob/d98156f/src/matharena/parser.py#L366-L395)
+can fall back to the last integer. Hermit does neither. Report the year and
+attempts per problem alongside accuracy. With only 30 problems, a few outcomes
+can move the average noticeably.
 
 Keep generated tasks, private references, logs and per-attempt results local.
 Only feedback for IDs in `train.txt` can include a reference.
