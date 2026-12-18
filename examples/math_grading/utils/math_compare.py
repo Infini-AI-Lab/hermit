@@ -15,10 +15,9 @@ import sys
 # Math-Verify's units option removes arbitrary trailing text, including alternatives
 # and scale factors. Strip only standalone measurement labels from a numeric answer.
 UNIT = re.compile(
-    r"(?<=[0-9}%])(?:\s|\\[,;:! ])*\\(?:text|mathrm|mbox)\{\s*"
     r"(?:mm|cm|m|km|mg|g|kg|ml|L|ft|in|lb|mph|miles?|inches|inch|feet|foot|yards?|"
     r"(?:centi|milli|kilo)?met(?:er|re)s?|seconds?|minutes?|hours?|days?|years?|"
-    r"degrees?|dollars?|cents?|units?)\s*\}(?:\^(?:[23]|\{[23]\}))?$"
+    r"degrees?|dollars?|cents?|units?)"
 )
 
 
@@ -36,7 +35,7 @@ def compare(given: str, reference: str) -> bool | None:
         return untext(given) == word
 
     # The LaTeX parser keeps only the left side of an approximation.
-    if re.search(r"\\approx(?![a-zA-Z])|≈", given + " " + reference):
+    if re.search(r"\\approx(?![a-zA-Z])|≈|~=", given + " " + reference):
         return given.strip() == reference.strip()
 
     # Reject extra equalities before parsing can collapse a chain like 8=9=8 to 8.
@@ -48,24 +47,31 @@ def compare(given: str, reference: str) -> bool | None:
     def normalize(text):
         # Normalize percent units before Math-Verify can drop them as trailing text.
         text = re.sub(r"\b(?:per(?:[-~\s]|\\[,;:! ])*cent(?:age)?|pct)\b", "%", text, flags=re.I)
+        text = re.sub(r"\\(?:q?quad\b|[,;:! ])|~", " ", text).strip()
         if "%" in text:
-            text = re.sub(r"\\[,;:!]|~", " ", text)
             text = re.sub(r"\{\s*(\{\s*\\?%\s*\})\s*\}", r"\1", text)
             text = re.sub(r"\\(?:text[a-z]*|math[a-z]*|mbox)\s*\{\s*\\?%\.?\s*\}", "%", text)
             text = re.sub(r"%\s*\\text\{\s*(?:\.|per year)\s*\}$", "%", text)
-        return UNIT.sub("", text)
 
-    given, reference = normalize(given), normalize(reference)
-    # Unknown trailing labels can contain a second answer. Even with units disabled,
-    # parsing "0\text{ or 9}" as a product can simplify it to zero.
-    if any(re.search(r"[0-9}%](?:\s|\\[,;:! ])*\\(?:text[a-z]*|mbox|mathrm)\s*\{[^{}]*\}$", value)
-           for value in (given, reference)):
+        # Keep the label and power until we know whether both answers specify a unit.
+        match = re.search(r"(?<=[0-9}%])(?:\s*\\(?:text|mathrm|mbox)\s*\{\s*([A-Za-z]+)\s*\}|"
+                          r"(?:\s+|(?=[A-Za-z]{2}))([A-Za-z]+))(?:\^([23]|\{[23]\}))?$", text)
+        if match and UNIT.fullmatch(match[1] or match[2]):
+            return text[:match.start()], (match[1] or match[2], (match[3] or "1").strip("{}"))
+        return text, None
+
+    given, given_unit = normalize(given)
+    reference, reference_unit = normalize(reference)
+    if given_unit and reference_unit and given_unit != reference_unit:
+        return False
+
+    # Unrecognized text may contain another answer. Parsing it as a product can turn it into zero.
+    if re.search(r"\\(?:text[a-z]*|mbox|mathrm|mathit|mathbf)\s*\{", given + " " + reference):
         return given == reference
 
     def extract(text):
         config = LatexExtractionConfig()
-        if re.search(r"\\(?:text|mbox|math)", text):
-            config = replace(config, normalization_config=replace(config.normalization_config, units=False))
+        config = replace(config, normalization_config=replace(config.normalization_config, units=False))
         # A parser failure can leave only a string fallback, even after a memory error.
         values = parse("$" + text + "$", extraction_config=[config],
                        fallback_mode="no_fallback", raise_on_error=True)
