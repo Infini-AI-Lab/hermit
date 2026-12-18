@@ -268,6 +268,15 @@ def test_config_load_with_references(tmp_path, monkeypatch):
 
 # ---- the preflight and the probe --------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("url", ["invalid", "ftp://local/v1", "http:///v1", "https://bad host/v1",
+                                 "http://host:70000", "http://host:private-marker", "http://[broken"])
+def test_preflight_rejects_invalid_backend_urls_without_echoing_them(url):
+    backends = reg(environ={"VLLM_BASE_URL": url})
+    problems = problems_of(resolve("vllm/m", backends), "chat")
+    assert problems and "URL" in problems[0] and "private-marker" not in str(problems)
+    assert not problems_of(resolve("sglang/m", backends), "chat")
+
+
 def test_problems_dialect_and_key(monkeypatch):
     r = reg()
     monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
