@@ -1,6 +1,8 @@
 """Run one isolated subscription session per judgement, or use an explicit chat backend."""
 from functools import partial
+from ipaddress import IPv6Address, ip_address
 import os
+from socket import inet_aton
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 
@@ -16,7 +18,15 @@ from hermit.isolate import HOME_SECRETS, SandboxedAgent, cli_sandbox, run_secret
 def _check_proxy(url):
     target = urlsplit(url)
     host = (target.hostname or "").rstrip(".")
-    if host in ("localhost", "127.0.0.1", "::1") and getproxies().get(target.scheme) and not proxy_bypass(target.netloc):
+    try:
+        # Numeric addresses only. inet_aton also recognizes short forms such as 127.1.
+        address = ip_address(host if ":" in host else inet_aton(host))
+        if isinstance(address, IPv6Address):
+            address = address.ipv4_mapped or address
+        local = address.is_loopback
+    except (OSError, ValueError):
+        local = host == "localhost"
+    if local and getproxies().get(target.scheme) and not proxy_bypass(target.netloc):
         raise ValueError("Exclude the local judge from the proxy (NO_PROXY) before sending references")
 
 
@@ -32,7 +42,7 @@ def bind(score, variable, config, pipeline):
             raise ValueError(f"{variable} requires a chat-completions backend and model")
         if pipeline is not None:
             if problems_of(binding, "chat"):
-                raise ValueError(f"Check the API key for {variable}")
+                raise ValueError(f"Check the backend URL and API key for {variable}")
             _check_proxy(binding.base_url)
         return partial(score, model=({"ref": binding.ref}, ChatClient.from_spec(binding.spec())))
 
