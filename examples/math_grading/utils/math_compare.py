@@ -47,7 +47,7 @@ def compare(given: str, reference: str) -> bool | None:
         return untext(given) == word
 
     # The LaTeX parser keeps only the left side of an approximation.
-    if re.search(r"\\approx(?![a-zA-Z])|≈|~=", given + " " + reference):
+    if re.search(r"\\(?:approx|simeq|cong|sim|asymp)(?![a-zA-Z])|[≈≃≅≊≋≒≓∼≍]|~=", given + " " + reference):
         return given.strip() == reference.strip()
 
     # Reject extra equalities before parsing can collapse a chain like 8=9=8 to 8.
@@ -66,6 +66,12 @@ def compare(given: str, reference: str) -> bool | None:
             text = re.sub(r"%\s*\\text\{\s*(?:\.|per year)\s*\}$", "%", text)
 
         # Keep the label and power until we know whether both answers specify a unit.
+        # Unwrap a grouped numeric atom only, never braces inside a fraction.
+        grouped = re.match(rf"(\{{+)\s*({NUMBER})\s*(\}}+)", text)
+        if grouped and len(grouped[1]) == len(grouped[3]):
+            candidate = grouped[2] + text[grouped.end():]
+            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate):
+                text = candidate
         match = MEASUREMENT.fullmatch(text)
         if match and UNIT.fullmatch(match[2] or match[3]):
             power = match[4] or match[5] or "1"
@@ -79,6 +85,12 @@ def compare(given: str, reference: str) -> bool | None:
     if given_unit and reference_unit and given_unit != reference_unit:
         return False
 
+    if given_unit or reference_unit:
+        # Dropping a label is safe only when the other side is a bare number.
+        # An unparsed compound unit can disappear in a product with zero.
+        if not all(re.fullmatch(NUMBER, value) for value in (given, reference)):
+            return False
+
     # Unrecognized text may contain another answer. Parsing it as a product can turn it into zero.
     # Do not let a zero factor erase plain words, grouped units or compound
     # measurements. Keep normal arithmetic and simple assignments available.
@@ -86,6 +98,7 @@ def compare(given: str, reference: str) -> bool | None:
 
     def has_label(value):
         return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
+                or (scalar and re.search(r"\\[dt]?frac\s*\{\s*[A-Za-z]", value))
                 or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
 
     if has_label(given) or has_label(reference):
