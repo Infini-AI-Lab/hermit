@@ -37,7 +37,7 @@ MEASUREMENT = re.compile(
 # simplifying both zero products first would make 0 km/h match 0 cm/s.
 RATE_UNIT = r"[A-Za-z]+(?:\s*\^\s*(?:[+-]?[0-9]+|\{\s*[+-]?[0-9]+\s*\}))?"
 RATE = re.compile(
-    rf"(?:\b|(?<=[0-9])){RATE_UNIT}\s*(?:/|\\div|\\per\b)\s*{RATE_UNIT}(?![A-Za-z])"
+    rf"{RATE_UNIT}\s*(?:/|\\div|\\per\b)\s*{RATE_UNIT}(?![A-Za-z])"
     rf"|\\[dt]?frac\s*\{{\s*{RATE_UNIT}\s*\}}\s*\{{\s*{RATE_UNIT}\s*\}}"
 )
 
@@ -105,10 +105,19 @@ def compare(given: str, reference: str) -> bool | None:
     # measurements. Keep normal arithmetic and simple assignments available.
     scalar = re.fullmatch(NUMBER, reference) or re.fullmatch(NUMBER, given)
 
+    def zero_rate(value):
+        # Use the same decimal and fraction grammar as measurement extraction.
+        # Only inspect the adjacent factor, never a later term across + or -.
+        product = re.match(r"(?:[a-zA-Z]\s*=\s*)?(" + NUMBER
+                           + r")\s*(?:(?:\\cdot|\\times|[*·×])\s*)?(?:\\left\s*)?[\s({\[]*", value)
+        if not product:
+            return False
+        numerator = product[1].partition("}")[0]
+        return not re.search(r"[1-9]", numerator) and RATE.match(value, product.end())
+
     def has_label(value):
         return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
-                or (re.match(r"(?:[a-zA-Z]\s*=\s*)?[+-]?(?:0+(?:\.0*)?|\.0+)(?![0-9.])", value)
-                    and RATE.search(value))
+                or zero_rate(value)
                 or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
 
     if has_label(given) or has_label(reference):
