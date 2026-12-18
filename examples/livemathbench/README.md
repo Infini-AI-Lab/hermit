@@ -77,7 +77,7 @@ python examples/livemathbench/utils/gpassk.py "$run" --k 4
 - Check **100 tasks, 4 repeats, 0 errors**. The [metric script](utils/gpassk.py)
   counts execution errors in `failed_attempts` and completed calls without a valid
   yes/no label in `invalid_verdicts`. Both score zero. Require both counts to be
-  zero before reporting accuracy. Duplicate or incomplete rounds are rejected.
+  zero before reporting accuracy. The script rejects missing or duplicate attempts and scores that conflict with the verdict.
 - `mean_score` is the fraction correct across all attempts. `G-Pass@4_0` is the
   fraction solved at least once. `G-Pass@4_0.75` requires at least three correct
   attempts out of four. `mG-Pass@4` averages the three-of-four and four-of-four rates.

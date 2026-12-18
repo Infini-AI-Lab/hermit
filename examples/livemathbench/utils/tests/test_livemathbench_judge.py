@@ -129,7 +129,7 @@ def test_report_requires_a_complete_eval_with_unique_scored_repeats(tmp_path):
     gpassk = load(UTILS / "gpassk.py", "livemathbench_gpassk")
     (tmp_path / "summary.json").write_text(json.dumps(
         {"tasks": 1, "repeats": 2, "errors": 1, "mean_score": 0.5}))
-    rows = [{"id": "q", "repeat": 1, "status": "ok", "judge": {"score": 1.0}},
+    rows = [{"id": "q", "repeat": 1, "status": "ok", "judge": {"score": 1.0, "extra": {"judge_verdict": "yes"}}},
             {"id": "q", "repeat": 2, "status": "judge_error", "judge": {"score": 0.0}}]
 
     def report(records, k=1):
@@ -137,6 +137,9 @@ def test_report_requires_a_complete_eval_with_unique_scored_repeats(tmp_path):
         return gpassk.report(tmp_path, k)
 
     assert report(rows, 2)["failed_attempts"] == 1
+    for label in ("no", None):
+        with pytest.raises(ValueError, match="verdict"):
+            report([dict(rows[0], judge={"score": 1, "extra": {"judge_verdict": label}}), rows[1]])
     with pytest.raises(ValueError, match="positive"):
         report(rows, 0)
     with pytest.raises(ValueError, match="Incomplete"):

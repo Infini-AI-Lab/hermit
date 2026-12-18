@@ -59,8 +59,12 @@ def report(eval_dir: Path, k: int) -> dict:
             raise ValueError("Invalid attempt status or score")
         if status != "ok":
             failed += 1
-        elif row["judge"].get("extra", {}).get("judge_verdict") not in ("yes", "no"):
-            invalid_verdicts += 1
+        else:
+            verdict = row["judge"].get("extra", {}).get("judge_verdict")
+            if score != int(verdict == "yes"):
+                raise ValueError("Judge verdict and score disagree")
+            if verdict not in ("yes", "no"):
+                invalid_verdicts += 1
         attempts[task][repeat] = int(score)
     counts = [(len(a), sum(a.values())) for a in attempts.values()]
     if not counts or len(counts) != summary["tasks"] or any(n != repeats for n, _ in counts):

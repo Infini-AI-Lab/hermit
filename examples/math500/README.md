@@ -73,5 +73,5 @@ Report `judge.extra.judge_model` with the score. The [host client](../math_gradi
 uses temperature 0 and up to 8,192 output tokens. The judge compares final values,
 including equivalent unsimplified or unboxed answers.
 A final `GRADE: C` earns 1 and `GRADE: I` earns 0. Empty replies score 0
-without a call. A failed call or malformed grade produces `judge_error` and
+without a call. A failed or truncated call or a malformed grade produces `judge_error` and
 counts as zero. Resolve errors before reporting. Compare runs with the same judge.
