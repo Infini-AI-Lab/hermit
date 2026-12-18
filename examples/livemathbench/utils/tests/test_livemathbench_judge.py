@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import pytest
 
 from hermit.agent.model.usage import Usage
+from hermit.common import RunOutput
+from hermit.trainer.rollout import run_one
 
 UTILS = Path(__file__).resolve().parents[1]
 
@@ -30,14 +32,16 @@ def load(path: Path, name: str):
 class Model:
     """A judge model that answers with `reply` and keeps what it was sent."""
 
-    def __init__(self, reply="", error=None):
+    def __init__(self, reply="", error=None, **metadata):
+        self.metadata = metadata
         self.reply, self.error, self.calls = reply, error, []
 
     def chat(self, messages, **kwargs):
         self.calls.append((messages, kwargs))
         if self.error:
             raise self.error
-        return {"role": "assistant", "content": self.reply}, Usage(model="judge", input_tokens=50, output_tokens=7)
+        message = {"role": "assistant", "content": self.reply, **self.metadata}
+        return message, Usage(model="judge", input_tokens=50, output_tokens=7)
 
 
 @pytest.fixture
@@ -108,6 +112,26 @@ def test_a_judge_call_that_fails_raises_rather_than_scoring(judge, monkeypatch):
     with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score({"id": "q1"}, output("\\boxed{0.5}"))
     assert "endpoint down" not in str(error.value)
+
+
+def test_interrupted_yes_replies_are_failed_attempts_not_invalid_verdicts(judge, monkeypatch, tmp_path):
+    gpassk = load(UTILS / "gpassk.py", "livemathbench_gpassk")
+    rows = []
+    for metadata in [{}, {"finish_reason": "stop"}, {"finish_reason": "length"},
+                     {"finish_reason": "content_filter"}, {"finish_reason": "tool_calls"},
+                     {"finish_reason": "function_call"}, {"tool_calls": [{"id": "private-marker"}]}]:
+        model = Model(r"private-marker \boxed{yes}", **metadata)
+        monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
+        row = run_one({"id": "q1"}, None, lambda *_: RunOutput(output={"answer": "submission"}), judge.score)
+        assert "private-marker" not in str(row)
+        rows.append(dict(row, repeat=len(rows) + 1))
+    assert [r["status"] for r in rows] == ["ok"] * 2 + ["judge_error"] * 5
+    assert [r["judge"]["score"] for r in rows] == [1, 1, 0, 0, 0, 0, 0]
+    (tmp_path / "results.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    (tmp_path / "summary.json").write_text(json.dumps(
+        {"tasks": 1, "repeats": 7, "errors": 5, "mean_score": 2 / 7}))
+    result = gpassk.report(tmp_path, 4)
+    assert result["failed_attempts"] == 5 and result["invalid_verdicts"] == 0
 
 
 def test_g_pass_at_k_matches_counts_worked_by_hand():
