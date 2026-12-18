@@ -3,7 +3,7 @@
 Evaluate a coding agent on the 500 held-out problems in
 [HuggingFaceH4/MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500).
 The baseline uses the dataset's prompt and four attempts per problem.
-**One full run starts 2,000 sessions.** The host grades answers with Math-Verify.
+**One full run starts 2,000 agent sessions and makes up to 2,000 judge calls.**
 
 ## Prepare and verify
 
@@ -30,6 +30,16 @@ Training, validation and smoke IDs come from one shuffle with seed 42. Each publ
 retains its subject, level and source. Only feedback for IDs in `train.txt` can
 include a reference. Keep generated tasks, private references and run artifacts local.
 
+## Start the judge
+
+The [dataset recipe](https://huggingface.co/datasets/HuggingFaceH4/MATH-500/blob/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/eval.yaml)
+uses Inspect’s `model_graded_fact`. Hermit adapts that approach with its own
+[prompt and grade parser](utils/benchmark/judge.py). The judge receives the task,
+**private reference and full final message**. Use a trusted service.
+
+Follow [model judge setup](../math_grading/README.md#model-judge-setup).
+The default is `MATH500_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`.
+
 ## Run
 
 Use Linux with bubblewrap and a signed-in [Codex](baseline/codex.yaml) or
@@ -45,7 +55,8 @@ hermit eval --config "$config" --adapter none \
 ```
 
 Check `examples/math500/baseline/runs/<profile>-smoke/eval/none/summary.json` for
-`tasks=2`, `repeats=1` and `errors=0`. Run the full set only after that check.
+`tasks=2`, `repeats=1` and `errors=0`. Check that both rows in `results.jsonl`
+have a `judge.extra.judge_verdict` of `C` or `I` before the full run.
 
 ```bash
 hermit eval --config "$config" --adapter none
@@ -58,16 +69,9 @@ Check **500 tasks, 4 repeats and 0 errors**. Report `100 × mean_score` as the
 percentage of correct attempts. `solved_once` is the fraction of problems solved
 at least once. Set a fresh `trainer.run_name` to keep an earlier result.
 
-The [dataset recipe](https://huggingface.co/datasets/HuggingFaceH4/MATH-500/blob/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/eval.yaml)
-uses a model grader. Hermit keeps its prompt and repeat count and uses a
-[symbolic judge](../math_grading/README.md#symbolic-grading) on the last complete
-`\boxed{…}` or `\fbox{…}` of the final message. Missing boxes score zero.
-Math-Verify uses six decimal places when rounding floating-point comparisons.
-For example, `0.333333` can match `1/3`.
-The grader preserves the scale of formatted percentages. A simple assignment such as `x=8` can match a number,
-but `8\text{ = 9}` and `8\text{ or 9}` do not match 8. Approximation statements
-must match the complete reference text. If both answers specify units, the labels
-and powers must agree. Bare words of two or more letters
-are compared as text. Use explicit multiplication for products of variables.
-Equivalent forms can still score zero, especially tuples written for column vectors
-or inequalities written for intervals. Name the grader when comparing results.
+Report `judge.extra.judge_model` with the score. The [host client](../math_grading/model_judge.py)
+uses temperature 0 and up to 8,192 output tokens. The judge compares final values,
+including equivalent unsimplified or unboxed answers.
+A final `GRADE: C` earns 1 and `GRADE: I` earns 0. Empty replies score 0
+without a call. A failed call or malformed grade produces `judge_error` and
+counts as zero. Resolve errors before reporting. Compare runs with the same judge.

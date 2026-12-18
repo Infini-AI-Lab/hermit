@@ -1,12 +1,5 @@
-# AIME, the baseline: Claude Code with Claude Haiku 5.5 and no adapter, on AIME 2025's 30 problems, four times each, an hour
-# each, no web search; AIME 2026's with `data.test=../utils/benchmark/splits/test_2026.txt` and a run name of its own
-# (below). Claude Code runs Claude Haiku 5.5 at medium effort on a Claude subscription (`claude setup-token`, the token exported as CLAUDE_CODE_OAUTH_TOKEN; no API key).
-#
-#   hermit eval --config examples/aime/baseline/claude.yaml --adapter none
-#   hermit eval --config examples/aime/baseline/claude.yaml --adapter none \
-#       data.test=../utils/benchmark/splits/test_2026.txt trainer.run_name=claude-baseline-2026
-#
-# The accuracy is the summary's mean_score (runs/claude-baseline/eval/none/ beside this file).
+# AIME with Claude Code. See ../README.md for setup and smoke commands.
+# Defaults to 2025. Run 2026 separately with its own test split and run name.
 data:
   tasks: ../utils/benchmark/tasks
   train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing

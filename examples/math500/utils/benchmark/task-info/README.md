@@ -13,7 +13,6 @@ its tools are fixed; the adapter is what changes. The adapter is deployed into t
 deploy` lays it out for that CLI: `ADAPTER.md` is the agent's instructions (a block of `AGENTS.md` for Codex,
 `CLAUDE.md` for Claude Code), and the rest of the adapter is copied to `hermit/<adapter id>/`.
 
-The score is 1 when the content of the last `\boxed{}` in the agent's final message equals the reference, else 0; a
-reply without a `\boxed{}` scores 0. Equality is Math-Verify's: numbers, fractions, intervals, sets, matrices and
-expressions are compared as values (`0.5` and `\frac{1}{2}` are the same answer), text as text. Each problem runs in a
-fresh workspace: nothing the agent writes in one problem reaches another.
+A separate model compares the complete final message with the reference.
+Make the final answer unambiguous and follow the requested box format. An empty
+reply scores zero. Each problem starts in a fresh workspace.

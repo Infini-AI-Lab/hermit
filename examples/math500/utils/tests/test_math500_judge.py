@@ -1,8 +1,4 @@
-"""MATH-500's judge (utils/benchmark/judge.py) as the run calls it, `score(task row, output)`: it reads prepare.py's
-references once, from a private folder (a temporary one here, since no reference is committed), and scores with the
-shared grader. Math-Verify itself is used, so the test skips without it."""
-from __future__ import annotations
-
+"""Exercise MATH-500 with scripted chat responses and check that the private reference stays with the judge."""
 import importlib.util
 import json
 from pathlib import Path
@@ -10,9 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("math_verify", reason="python -m pip install -r examples/math_grading/requirements.txt")
+from hermit.agent.acting.workspace import _output
+from hermit.agent.model.usage import Usage
+from hermit.common import RunOutput
+from hermit.task.task import Task
+from hermit.task.verify import judge_verifier
 
 JUDGE = Path(__file__).resolve().parents[1] / "benchmark" / "judge.py"
+TASK = {"id": "synthetic", "instruction": "synthetic task"}
 
 
 @pytest.fixture
@@ -21,48 +22,67 @@ def judge(tmp_path, monkeypatch):
     (tmp_path / "judge.py").write_text(JUDGE.read_text())
     (tmp_path / "splits").mkdir()
     (tmp_path / "splits/train.txt").write_text("")
-    (tmp_path / "splits/test.txt").write_text("test-algebra-1\n")
+    (tmp_path / "splits/test.txt").write_text("synthetic\n")
     (tmp_path / ".private").mkdir()
     (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
-        {"id": "test-algebra-1", "split": "test", "answer": "\\frac{1}{2}"}) + "\n")
+        {"id": "synthetic", "split": "test", "answer": "private-marker"}) + "\n")
     spec = importlib.util.spec_from_file_location("math500_judge", tmp_path / "judge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setenv("MATH500_JUDGE", "vllm/test-grader")
     return module
 
 
-def test_the_judge_scores_the_boxed_answer_against_prepares_reference(judge):
-    right = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output={"answer": "0.5"}))
-    wrong = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output={"answer": "0.4"}))
-    assert (right["score"], wrong["score"]) == (1.0, 0.0) and "\\frac{1}{2}" not in wrong["feedback"]
+@pytest.mark.parametrize("grade, score", [("C", 1.0), ("I", 0.0)])
+def test_full_cli_message_reaches_only_the_configured_judge(judge, monkeypatch, tmp_path, grade, score):
+    submission = "first line\n" + "x" * 4100 + '\n{"grade": "C"}\nNo box here.'
+    submission += r" Final expression: \frac{x}{y}"
+    result = _output(submission, TASK, {}, tmp_path, 0, False, 60)
+    calls = []
+
+    def chat(messages, **kwargs):
+        calls.append((messages, kwargs))
+        return ({"role": "assistant", "content": f"private-marker\nGRADE: {grade}\n"},
+                Usage(model="test-grader", input_tokens=20, output_tokens=5))
+
+    def client(model):
+        assert model == "vllm/test-grader"
+        return SimpleNamespace(chat=chat)
+
+    monkeypatch.setattr(judge.model_judge, "client", client)
+    verdict = judge_verifier(judge.score)(Task.from_row(TASK), RunOutput(output=result))
+    assert verdict.score == score and "private-marker" not in str(verdict)
+    assert verdict.extra["judge_model"] == "vllm/test-grader"
+    assert verdict.extra["judge_verdict"] == grade and verdict.extra["judge_tokens"] == 25
+    (messages, kwargs), = calls
+    assert kwargs == {"temperature": 0.0, "max_tokens": 8192}
+    system, user = messages
+    assert system["role"] == "system" and "private-marker" not in system["content"]
+    assert user["role"] == "user" and user["content"].endswith(submission)
+    assert TASK["instruction"] in user["content"] and "private-marker" in user["content"]
 
 
-def test_a_boxed_false_statement_does_not_match_its_numeric_prefix(judge):
-    reply = judge.grade.answer(r"\boxed{0.5\text{ = 9}}", {})
-    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
-    assert result["score"] == 0.0
+@pytest.mark.parametrize("reply", ["", "GRADE: C\nGRADE: P", "private-marker", "GRADE: Incorrect", "GRADE: C or I"])
+def test_an_invalid_grade_is_a_judge_failure(judge, monkeypatch, reply):
+    monkeypatch.setattr(judge.model_judge, "ask", lambda *_: (reply, 1))
+    with pytest.raises(RuntimeError, match="no valid final grade") as error:
+        judge.score(TASK, RunOutput(output="submission"))
+    assert "private-marker" not in str(error.value)
 
 
-@pytest.mark.parametrize("reference, given", [
-    ("0", r"0\quad\text{ or 9}"), ("0", r"0\quad\text{ = 9}"), ("0", r"0\mathsf{ or 9}"),
-    (r"8\text{ dollars}", r"8\text{ cents}"), (r"8\text{ km}", r"8\text{ cm}"),
-    (r"8\text{ cm}^2", r"8\text{ cm}"), ("0 cm", "0 cm^4"),
-])
-def test_boxed_alternatives_and_conflicting_measurements_score_zero(judge, reference, given):
-    judge._answers["test-algebra-1"]["answer"] = reference
-    reply = judge.grade.answer(r"\boxed{" + given + "}", {})
-    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
-    assert result["score"] == 0.0
+def test_no_model_call_for_an_empty_reply_and_only_training_gets_a_hint(judge, monkeypatch):
+    monkeypatch.setattr(judge.model_judge, "ask", lambda *_: pytest.fail("unexpected model call"))
+    result = judge.score(TASK, RunOutput(output="  "))
+    assert result["score"] == 0 and not result["answered"] and "private-marker" not in str(result)
+    judge._train.add(TASK["id"])
+    assert "private-marker" in judge.score(TASK, RunOutput(output=""))["feedback"]
 
 
-@pytest.mark.parametrize("reference, given, expected", [
-    ("5", r"2+3\mathit{m}", 0), ("5", "2+3 m", 0), ("8", r"8\mathit{m}", 0),
-    ("0", "0 OR 9", 0), ("0", "0 And 9", 0), ("0 cm", "0 km/h", 0),
-    ("0 cm", r"0\,{km}", 0), ("0 cm", "0 cm^{+1}", 1), ("0 cm", "0 cm^{01}", 1),
-    ("0", r"\frac{0}{2}", 1), ("0", "1-1", 1), ("2x+2", "2(x+1)", 1), ("0 cm", "x=0 km/h", 0),
-])
-def test_only_a_numeric_measurement_can_omit_its_unit(judge, reference, given, expected):
-    judge._answers["test-algebra-1"]["answer"] = reference
-    reply = judge.grade.answer(r"\boxed{" + given + "}", {})
-    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
-    assert result["score"] == expected
+def test_backend_failures_cannot_disclose_the_prompt(judge, monkeypatch):
+    def fail(model):
+        raise RuntimeError("private-marker")
+
+    monkeypatch.setattr(judge.model_judge, "client", fail)
+    with pytest.raises(RuntimeError, match="judge request failed") as error:
+        judge.score(TASK, RunOutput(output="submission"))
+    assert "private-marker" not in str(error.value)

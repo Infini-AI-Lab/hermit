@@ -23,9 +23,10 @@ def check(folder: Path) -> None:
         if set(bench.tasks) != expected or bench.overlaps():
             raise ValueError("Check the task directories and split files")
         params = config.data["agent"]["params"]
-        hook = load_callable(params["answer"], config.base)
-        if hook(r"\boxed{marker}", {})["answer"] != "marker":
-            raise ValueError("Answer hook failed")
+        if params.get("answer"):
+            hook = load_callable(params["answer"], config.base)
+            if hook(r"\boxed{marker}", {})["answer"] != "marker":
+                raise ValueError("Answer hook failed")
         judge_for(config, None)  # validates all private rows on import, without sending a judge request
         for task in bench.tasks.values():
             row = task.public
