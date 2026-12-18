@@ -9,7 +9,7 @@ from the n without replacement are right, Σ_{j=⌈τk⌉}^{k} C(c, j) C(n−c, 
 the questions; mG-Pass@k is (2/k) Σ_{i=⌈k/2⌉+1}^{k} G-Pass@k_{i/k}. The paper draws n = 48 (k up to 16); the configs
 here run 4 (`eval.repeats`), which gives k up to 4: `eval.repeats=48` for the paper's. A failed attempt (a judgement
 that failed, a run that is not the agent's result) counts as wrong, as `hermit eval`'s mean_score counts it, and is
-counted apart.
+counted apart. A completed call without a recognized judge label counts toward invalid_verdicts.
 """
 from __future__ import annotations
 
@@ -45,7 +45,8 @@ def report(eval_dir: Path, k: int) -> dict:
     """Only a finished eval has one row per (task, repeat) and a matching summary."""
     summary = json.loads((eval_dir / "summary.json").read_text())
     repeats = summary["repeats"]
-    attempts, failed = defaultdict(dict), 0
+    attempts = defaultdict(dict)
+    failed = invalid_verdicts = 0
     for line in (eval_dir / "results.jsonl").read_text().splitlines():
         if not line.strip():
             continue
@@ -56,7 +57,10 @@ def report(eval_dir: Path, k: int) -> dict:
         status, score = row["status"], row["judge"]["score"]
         if status not in ("ok", "error", "judge_error") or score not in (0, 1) or (status != "ok" and score):
             raise ValueError("Invalid attempt status or score")
-        failed += status != "ok"
+        if status != "ok":
+            failed += 1
+        elif row["judge"].get("extra", {}).get("judge_verdict") not in ("yes", "no"):
+            invalid_verdicts += 1
         attempts[task][repeat] = int(score)
     counts = [(len(a), sum(a.values())) for a in attempts.values()]
     if not counts or len(counts) != summary["tasks"] or any(n != repeats for n, _ in counts):
@@ -66,7 +70,7 @@ def report(eval_dir: Path, k: int) -> dict:
     if failed != summary["errors"] or not isclose(accuracy, summary["mean_score"]):
         raise ValueError("Results disagree with summary.json")
     return {"questions": len(counts), "attempts": total, "failed_attempts": failed,
-            "accuracy": accuracy, **metrics(counts, k)}
+            "invalid_verdicts": invalid_verdicts, "accuracy": accuracy, **metrics(counts, k)}
 
 
 def main() -> None:

@@ -63,6 +63,7 @@ def output(text):
 
 @pytest.mark.parametrize("reply, answer", [
     ("so \\boxed{0.5}", "0.5"),
+    ("The answer is 0.5.", "0"),  # OpenCompass splits unboxed text at the first period.
     ("so \\boxed{{1,2}}", "1,2"),                                     # one pair of outer braces stripped
     ("We compute it. The final answer is $\\frac{1}{2}$. Done", "\\frac{1}{2}"),   # no box: the sentence
     ("It is 7. Then more", "Itis7"),                                    # neither: the first sentence, normalized
@@ -147,3 +148,18 @@ def test_report_requires_a_complete_eval_with_unique_scored_repeats(tmp_path):
         report([dict(rows[0], judge={}), rows[1]])
     with pytest.raises(ValueError, match="disagree"):
         report([dict(rows[0], judge={"score": 0}), rows[1]])
+
+
+def test_invalid_verdicts_are_separate_from_wrong_answers_and_execution_errors(tmp_path):
+    gpassk = load(UTILS / "gpassk.py", "livemathbench_gpassk")
+    (tmp_path / "summary.json").write_text(json.dumps(
+        {"tasks": 1, "repeats": 4, "errors": 1, "mean_score": 0.25}))
+    rows = [{"id": "q", "repeat": i, "status": status,
+             "judge": {"score": int(label == "yes"), "extra": {"judge_verdict": label}}}
+            for i, (status, label) in enumerate(
+                [("ok", "yes"), ("ok", "no"), ("ok", None), ("judge_error", None)], 1)]
+    (tmp_path / "results.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    report = gpassk.report(tmp_path, 4)
+    assert report["invalid_verdicts"] == 1
+    assert report["failed_attempts"] == 1
+    assert report["accuracy"] == 0.25 and report["G-Pass@4_0"] == 1

@@ -92,9 +92,10 @@ python examples/livemathbench/utils/gpassk.py "$run" --k 4
 
 ## Read the result
 
-- Check **100 tasks, 4 repeats, 0 errors** and `failed_attempts=0`. Infrastructure
-  failures contribute zeros. Discard a run with failures. The [metric script](utils/gpassk.py)
-  requires both result files and rejects duplicate or incomplete rounds.
+- Check **100 tasks, 4 repeats, 0 errors**. The [metric script](utils/gpassk.py)
+  counts execution errors in `failed_attempts` and completed calls without a valid
+  yes/no label in `invalid_verdicts`. Both score zero. Require both counts to be
+  zero before reporting accuracy. Duplicate or incomplete rounds are rejected.
 - `mean_score` is the fraction correct across all attempts. `G-Pass@4_0` is the
   fraction solved at least once. `G-Pass@4_0.75` requires at least three correct
   attempts out of four. `mG-Pass@4` averages the three-of-four and four-of-four rates.
@@ -106,7 +107,9 @@ python examples/livemathbench/utils/gpassk.py "$run" --k 4
 The [answer hook](utils/agent/answer.py) follows OpenCompass's
 [`math_postprocess_v2`](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/math.py).
 It tries the last box, then a sentence containing “final answer” or “answer is”, then
-the first sentence. The [host judge](utils/benchmark/judge.py) uses the English
+the first sentence. Keep decimals inside `\boxed{…}`. OpenCompass splits unboxed
+text at periods, so `The answer is 0.5.` yields `0`.
+The [host judge](utils/benchmark/judge.py) uses the English
 [OpenCompass prompt](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/livemathbench/prompts.py)
 at temperature 0 with up to 8,192 output tokens, even for an empty extraction.
 Only a final judge label of `\boxed{yes}` scores 1. The record includes
