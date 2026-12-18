@@ -161,7 +161,7 @@ def test_percentages_equations_and_words_keep_their_meaning(given, reference, ri
     r"8\mbox{\%}", r"8\textbf{\%}", r"8\textrm{\%}", r"8\textnormal{\%}",
     r"8\,\%", r"8\text{\,\%}", r"8\text{ per cent}", r"8\text{ percent.}",
     r"8\text{per-cent}", r"8\text{per\ cent}", r"8\text{per~cent}", r"8\text{per\,cent}",
-    r"8\%\text{.}", r"8\%\text{ per year}",
+    r"8\%\text{.}", r"8\%\text{ per year}", r"8\text{{\%}}", r"8\mbox{{\%}}",
 ])
 def test_formatted_percentages_keep_their_scale(given):
     assert compare.compare(given, "8") is False
@@ -171,6 +171,7 @@ def test_formatted_percentages_keep_their_scale(given):
 
 def test_unrecognized_percent_formatting_cannot_turn_into_an_integer():
     assert compare.compare(r"8\textbf{\text{\%}}", "8") is not True
+    assert compare.compare(r"8\text{{{\%}}}", "8") is not True
 
 
 @pytest.mark.parametrize("stage", [
