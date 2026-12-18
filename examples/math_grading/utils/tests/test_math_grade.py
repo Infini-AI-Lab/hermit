@@ -270,3 +270,13 @@ def test_grouped_numbers_and_fractions_can_match_a_measurement(value):
 def test_approximate_relations_and_compound_units_keep_their_meaning(value, reference, expected):
     assert compare.compare(value, reference) is expected
     assert compare.compare(reference, value) is expected
+
+
+@pytest.mark.parametrize("given, reference, expected", [
+    ("2x/3", r"\frac{2x}{3}", True), ("2x/4", "x/2", True),
+    (r"0\cdot\frac{km}{h}", "0", False), (r"0\times\frac{km}{h}", "0", False),
+    (r"0(\frac{km}{h})", "0", False),
+])
+def test_rates_do_not_shadow_variable_division(given, reference, expected):
+    assert compare.compare(given, reference) is expected
+    assert compare.compare(reference, given) is expected
