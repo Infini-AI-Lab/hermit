@@ -564,6 +564,8 @@ judge:
 
 Paths are relative to the config file. `agent.name` includes the class or function name; `judge.path` names the file
 or module and `judge.name` names the function (default `score`). `agent.params` is the agent's to read.
+For a host judge that needs run settings, set `judge.factory: true`. Hermit calls the named
+function once with `(config, pipeline)` to obtain a regular `judge(task, output)` callable.
 
 Run the [offline example](trainer.md#minimal-example) to exercise these interfaces. For a real model and document
 environment, see [OfficeQA](../recipes/officeqa.md).

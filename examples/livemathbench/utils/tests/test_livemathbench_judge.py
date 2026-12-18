@@ -4,7 +4,7 @@ The judge is called as the run calls it, `score(task row, output)`, with a stand
 (`chat(messages, **kwargs) -> (message, usage)`, the shape hermit.agent.model.llm.ChatClient returns): the judge model
 gets OpenCompass's judge prompt at temperature 0 with 8,192 tokens, and its last `\\boxed{yes}` is the score; an
 empty extraction still reaches the judge, and a model call that fails raises (a failed judgement, not the agent's 0); its real client
-is the default reference's, built without a call. G-Pass@k is checked against counts worked by hand, its thresholds
+uses an explicit vLLM reference, built without a call. G-Pass@k is checked against counts worked by hand, its thresholds
 as integers past k = 24."""
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import pytest
 
 from hermit.agent.model.usage import Usage
 from hermit.common import RunOutput
+from hermit.config import Config
 from hermit.trainer.rollout import run_one
 
 UTILS = Path(__file__).resolve().parents[1]
@@ -55,7 +56,12 @@ def judge(tmp_path, monkeypatch):
     (tmp_path / ".private/answers.jsonl").write_text(json.dumps(
         {"id": "q1", "split": "test", "answer": "\\frac{1}{2}", "question": "What is 1/2?",
          "question_type": "Problem-Solving"}) + "\n")
-    return load(tmp_path / "judge.py", "livemathbench_judge")
+    module = load(tmp_path / "judge.py", "livemathbench_judge")
+    monkeypatch.setenv("LIVEMATHBENCH_JUDGE", "vllm/live-test")
+    config = Config.load(UTILS.parent / "baseline/codex.yaml")
+    module.score = module.build(config, None)
+    module.client = module.score.keywords["model"][1]
+    return module
 
 
 HOOK = load(UTILS / "agent" / "answer.py", "livemathbench_answer")
@@ -78,8 +84,7 @@ def test_the_answer_is_what_opencompass_takes_from_a_reply(reply, answer):
 
 def test_the_judge_models_yes_is_the_score_and_it_reads_opencompasss_prompt(judge, monkeypatch):
     model = Model("The two agree. \\boxed{yes}")
-    monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
-    monkeypatch.setenv("LIVEMATHBENCH_JUDGE", "vllm/live-test")
+    monkeypatch.setattr(judge.client, "chat", model.chat)
     result = judge.score({"id": "q1"}, output("... so \\boxed{0.5}"))
     assert result["score"] == 1.0 and result["feedback"] == "correct" and result["judge_verdict"] == "yes"
     assert result["judge_tokens"] == 57 and result["judge_model"] == "vllm/live-test"
@@ -91,24 +96,24 @@ def test_the_judge_models_yes_is_the_score_and_it_reads_opencompasss_prompt(judg
 
 @pytest.mark.parametrize("reply", ["\\boxed{no}", "I cannot tell.", "\\boxed{yes} at first, then \\boxed{no}"])
 def test_anything_but_a_last_boxed_yes_scores_zero_without_disclosing_the_reference(judge, monkeypatch, reply):
-    monkeypatch.setattr(judge.model_judge, "client", lambda _: Model(reply))
+    monkeypatch.setattr(judge.client, "chat", Model(reply).chat)
     result = judge.score({"id": "q1"}, output("\\boxed{0.4}"))
     assert result["score"] == 0.0 and "\\frac{1}{2}" not in result["feedback"]
 
 
 def test_an_empty_extraction_still_reaches_the_judge(judge, monkeypatch):
     model = Model("\\boxed{no}")
-    monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
+    monkeypatch.setattr(judge.client, "chat", model.chat)
     assert judge.score({"id": "q1"}, output(""))["score"] == 0.0 and len(model.calls) == 1
 
 
-def test_the_judges_client_is_the_default_references_built_without_a_call(judge):
-    client = judge.model_judge.client(judge.model_judge.DEFAULT_JUDGE)
-    assert client.base_url.rstrip("/") == "http://127.0.0.1:8000/v1" and client.model == "Qwen/Qwen2.5-72B-Instruct"
+def test_an_explicit_vllm_reference_uses_the_local_server(judge):
+    client = judge.client
+    assert client.base_url.rstrip("/") == "http://127.0.0.1:8000/v1" and client.model == "live-test"
 
 
 def test_a_judge_call_that_fails_raises_rather_than_scoring(judge, monkeypatch):
-    monkeypatch.setattr(judge.model_judge, "client", lambda _: Model(error=RuntimeError("endpoint down")))
+    monkeypatch.setattr(judge.client, "chat", Model(error=RuntimeError("endpoint down")).chat)
     with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score({"id": "q1"}, output("\\boxed{0.5}"))
     assert "endpoint down" not in str(error.value)
@@ -121,7 +126,7 @@ def test_interrupted_yes_replies_are_failed_attempts_not_invalid_verdicts(judge,
                      {"finish_reason": "content_filter"}, {"finish_reason": "tool_calls"},
                      {"finish_reason": "function_call"}, {"tool_calls": [{"id": "private-marker"}]}]:
         model = Model(r"private-marker \boxed{yes}", **metadata)
-        monkeypatch.setattr(judge.model_judge, "client", lambda _: model)
+        monkeypatch.setattr(judge.client, "chat", model.chat)
         row = run_one({"id": "q1"}, None, lambda *_: RunOutput(output={"answer": "submission"}), judge.score)
         assert "private-marker" not in str(row)
         rows.append(dict(row, repeat=len(rows) + 1))

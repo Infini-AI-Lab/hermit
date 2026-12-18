@@ -204,8 +204,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
-- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A separate model grades
-  the full final message against the reference on the host.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A fresh session grades
+  the full final message on the same subscription by default.
 - `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
   release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
   release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
@@ -214,7 +214,7 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
   No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
 - [LiveMathBench](examples/livemathbench/README.md) for Codex and Claude Code. 100 English questions from the 202505 release.
-  A separate model judges each attempt using the OpenCompass prompt. Complete runs support G-Pass@k.
+  A fresh session uses the OpenCompass prompt on the same subscription by default. Complete runs support G-Pass@k.
 - `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
   pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the

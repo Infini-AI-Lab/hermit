@@ -2,13 +2,13 @@
 import importlib.util
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from hermit.agent.acting.workspace import _output
 from hermit.agent.model.usage import Usage
 from hermit.common import RunOutput
+from hermit.config import Config
 from hermit.task.task import Task
 from hermit.task.verify import judge_verifier
 from hermit.trainer.rollout import run_one
@@ -31,6 +31,9 @@ def judge(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setenv("MATH500_JUDGE", "vllm/test-grader")
+    config = Config.load(JUDGE.parents[2] / "baseline/codex.yaml")
+    module.score = module.build(config, None)
+    module.client = module.score.keywords["model"][1]
     return module
 
 
@@ -46,11 +49,8 @@ def test_full_cli_message_reaches_only_the_configured_judge(judge, monkeypatch, 
         return ({"role": "assistant", "content": f"private-marker\nGRADE: {grade}\n"},
                 Usage(model="test-grader", input_tokens=20, output_tokens=5))
 
-    def client(model):
-        assert model == "vllm/test-grader"
-        return SimpleNamespace(chat=chat)
-
-    monkeypatch.setattr(judge.model_judge, "client", client)
+    assert judge.client.model == "test-grader"
+    monkeypatch.setattr(judge.client, "chat", chat)
     verdict = judge_verifier(judge.score)(Task.from_row(TASK), RunOutput(output=result))
     assert verdict.score == score and "private-marker" not in str(verdict)
     assert verdict.extra["judge_model"] == "vllm/test-grader"
@@ -80,10 +80,10 @@ def test_no_model_call_for_an_empty_reply_and_only_training_gets_a_hint(judge, m
 
 
 def test_backend_failures_cannot_disclose_the_prompt(judge, monkeypatch):
-    def fail(model):
+    def fail(*args, **kwargs):
         raise RuntimeError("private-marker")
 
-    monkeypatch.setattr(judge.model_judge, "client", fail)
+    monkeypatch.setattr(judge.client, "chat", fail)
     with pytest.raises(RuntimeError, match="judge request failed") as error:
         judge.score(TASK, RunOutput(output="submission"))
     assert "private-marker" not in str(error.value)
@@ -99,7 +99,7 @@ def test_only_a_completed_judge_reply_can_award_credit(judge, monkeypatch, metad
     def chat(messages, **kwargs):
         return {"content": "private-marker\nGRADE: C", **metadata}, Usage(model="test-grader")
 
-    monkeypatch.setattr(judge.model_judge, "client", lambda _: SimpleNamespace(chat=chat))
+    monkeypatch.setattr(judge.client, "chat", chat)
     record = run_one(TASK, None, lambda *_: RunOutput(output="submission"), judge.score)
     assert record["status"] == status
     assert record["judge"]["score"] == int(status == "ok")

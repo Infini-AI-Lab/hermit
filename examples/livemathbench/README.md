@@ -1,7 +1,7 @@
 # LiveMathBench
 
 Evaluate the **100 English questions from the 202505 release**. A CLI agent solves
-each question. A separate model judges the extracted answer against the reference.
+each question. A fresh session judges the extracted answer against the reference.
 The default run starts **400 agent sessions** and can make 400 judge calls.
 It reports accuracy and supports G-Pass@4 and mG-Pass@4.
 
@@ -39,12 +39,15 @@ against the private file before the first session. If you prepared data with an 
 version, rerun `prepare.py` and the offline check above. If a split file changed,
 restore the pinned IDs first. Keep all generated data and logs private.
 
-## Start the judge
+## Grading
 
-Follow [model judge setup](../math_grading/README.md#model-judge-setup).
-The default is `LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`.
-The service receives the question, private reference and extracted answer.
-Choose an endpoint permitted by the dataset terms.
+The judge uses the solver's model and subscription in a separate sandbox.
+No extra API key or GPU is needed. The provider receives the question, private
+reference and extracted answer. Check the dataset terms before running.
+
+For a [different judge](../math_grading/README.md#model-judge-setup), set
+`LIVEMATHBENCH_JUDGE=<backend>/<model>`, for example
+`export LIVEMATHBENCH_JUDGE=vllm/Qwen/Qwen2.5-72B-Instruct`. Unset it to restore the default.
 
 ## Run
 
@@ -93,6 +96,6 @@ the first sentence. Keep decimals inside `\boxed{…}`. OpenCompass splits unbox
 text at periods, so `The answer is 0.5.` yields `0`.
 The [host judge](utils/benchmark/judge.py) uses the English
 [OpenCompass prompt](https://github.com/open-compass/opencompass/blob/4f3812d4a1fb7ab80ab1f91e04494881400a165b/opencompass/datasets/livemathbench/prompts.py)
-at temperature 0 with up to 8,192 output tokens, even for an empty extraction.
+even for an empty extraction.
 Only a final judge label of `\boxed{yes}` scores 1. The [client](../math_grading/model_judge.py)
-records `judge.extra.judge_model` and `judge.extra.judge_tokens`.
+records the model, protocol and token usage in `judge.extra`. Report the model and protocol with the score.

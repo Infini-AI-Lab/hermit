@@ -1,5 +1,5 @@
 # LiveMathBench with Claude Code. See ../README.md for setup and smoke commands.
-# Start the judge first. Override the default with LIVEMATHBENCH_JUDGE=<backend>/<model>.
+# Grade on the same subscription in a fresh session. Optional override: LIVEMATHBENCH_JUDGE=<backend>/<model>.
 data:
   tasks: ../utils/benchmark/tasks
   train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing
@@ -14,7 +14,9 @@ agent:
 environment:
   read: [../utils/agent]                   # the answer hook (answer.py:answer), which runs in the task sandbox
 judge:
-  path: ../utils/benchmark/judge.py    # on the host: OpenCompass's judge model (LIVEMATHBENCH_JUDGE) on the reference
+  path: ../utils/benchmark/judge.py
+  name: build
+  factory: true
 template: prompt-only@1.0              # placeholder (see data.train)
 task_info: ../utils/benchmark/task-info  # what hermit check asks of a training config
 evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config

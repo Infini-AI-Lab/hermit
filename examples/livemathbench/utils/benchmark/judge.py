@@ -1,16 +1,10 @@
-"""LiveMathBench's judge, on the host, as OpenCompass's LiveMathBenchEvaluator scores an answer
-(opencompass/datasets/livemathbench/, commit 4f3812d4a1fb7ab80ab1f91e04494881400a165b): the answer is what its
-`math_postprocess_v2` takes from the agent's reply (utils/agent/answer.py, the agent's answer hook), and a judge
-model reads the question, the reference and that answer in OpenCompass's English judge prompt, at temperature 0 with
-8,192 output tokens; the score is 1 when the last `\\boxed{}` of its reply is `yes`, else 0.
+"""Grade the extracted answer with OpenCompass's English LiveMathBench prompt (4f3812d4a1fb7ab80ab1f91e04494881400a165b).
 
-The judge model is a `<backend>/<model>` reference (docs/guides/model-backends.md) in LIVEMATHBENCH_JUDGE, by default
-the paper's Qwen2.5-72B-Instruct on a local vLLM server (`vllm serve Qwen/Qwen2.5-72B-Instruct`); OpenCompass's
-LiveMath-Judge (jnanliu/LiveMath-Judge) is the smaller one it offers. A judge call that fails raises: the run records a
-failed judgement (`hermit eval` counts it among its errors, and as 0 in its mean_score)."""
+A fresh subscription session or an explicit backend compares the answer to the private reference.
+Only a final boxed yes earns credit. A failed call is an execution error.
+"""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import re
 import sys
@@ -45,17 +39,20 @@ def verdict(reply: str) -> str | None:
     return found[-1] if found else None
 
 
-def score(task: dict, output) -> dict:
+def build(config, pipeline):
+    return model_judge.bind(score, "LIVEMATHBENCH_JUDGE", config, pipeline)
+
+
+def score(task: dict, output, *, model) -> dict:
     row = _answers[task["id"]]
     out = output.output if isinstance(output.output, dict) else {}
     given = out.get("answer") or ""
     prompt = JUDGE_PROMPT.format(question=row["question"], gold_answer=row["answer"], answer=given)
-    model = os.environ.get("LIVEMATHBENCH_JUDGE", model_judge.DEFAULT_JUDGE)
-    reply, tokens = model_judge.ask(model, prompt)
+    reply, usage = model_judge.ask(model, prompt)
     said = verdict(reply)
     right = said == "yes"
     hint = f"; the answer is {row['answer']}" if task["id"] in _train else ""
     return {"score": float(right), "answered": bool(given),
             "judge_verdict": said if said in ("yes", "no") else None,
-            "judge_model": model, "judge_tokens": tokens,
+            **usage,
             "feedback": "correct" if right else "incorrect" + hint}
