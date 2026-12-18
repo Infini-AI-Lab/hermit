@@ -21,6 +21,16 @@ UNIT = re.compile(
 )
 
 
+# Use the same wrappers for unit recognition and for the remaining text check.
+# Otherwise a zero coefficient can erase an unrecognized label during simplification.
+LABEL = r"\\(?:text[a-z]*|[mh]box|math[a-z]+)\s*\{"
+MEASUREMENT = re.compile(
+    r"(?<=[0-9}%])(?:\s*" + LABEL + r"\s*([A-Za-z]+)\s*\}|"
+    r"(?:\s+|(?=[A-Za-z]{2}))([A-Za-z]+))"
+    r"(?:\s*\^\s*(?:\{\s*([+-]?[0-9]+)\s*\}|([+-]?[0-9]+)))?$"
+)
+
+
 def compare(given: str, reference: str) -> bool | None:
     from math_verify import LatexExtractionConfig, parse, verify
     from math_verify.errors import TimeoutException
@@ -54,10 +64,9 @@ def compare(given: str, reference: str) -> bool | None:
             text = re.sub(r"%\s*\\text\{\s*(?:\.|per year)\s*\}$", "%", text)
 
         # Keep the label and power until we know whether both answers specify a unit.
-        match = re.search(r"(?<=[0-9}%])(?:\s*\\(?:text|mathrm|mbox)\s*\{\s*([A-Za-z]+)\s*\}|"
-                          r"(?:\s+|(?=[A-Za-z]{2}))([A-Za-z]+))(?:\^([23]|\{[23]\}))?$", text)
+        match = MEASUREMENT.search(text)
         if match and UNIT.fullmatch(match[1] or match[2]):
-            return text[:match.start()], (match[1] or match[2], (match[3] or "1").strip("{}"))
+            return text[:match.start()], (match[1] or match[2], match[3] or match[4] or "1")
         return text, None
 
     given, given_unit = normalize(given)
@@ -66,7 +75,7 @@ def compare(given: str, reference: str) -> bool | None:
         return False
 
     # Unrecognized text may contain another answer. Parsing it as a product can turn it into zero.
-    if re.search(r"\\(?:text[a-z]*|mbox|mathrm|mathit|mathbf)\s*\{", given + " " + reference):
+    if re.search(LABEL, given + " " + reference):
         return given == reference
 
     def extract(text):

@@ -41,3 +41,15 @@ def test_a_boxed_false_statement_does_not_match_its_numeric_prefix(judge):
     reply = judge.grade.answer(r"\boxed{0.5\text{ = 9}}", {})
     result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
     assert result["score"] == 0.0
+
+
+@pytest.mark.parametrize("reference, given", [
+    ("0", r"0\quad\text{ or 9}"), ("0", r"0\quad\text{ = 9}"), ("0", r"0\mathsf{ or 9}"),
+    (r"8\text{ dollars}", r"8\text{ cents}"), (r"8\text{ km}", r"8\text{ cm}"),
+    (r"8\text{ cm}^2", r"8\text{ cm}"), ("0 cm", "0 cm^4"),
+])
+def test_boxed_alternatives_and_conflicting_measurements_score_zero(judge, reference, given):
+    judge._answers["test-algebra-1"]["answer"] = reference
+    reply = judge.grade.answer(r"\boxed{" + given + "}", {})
+    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
+    assert result["score"] == 0.0
