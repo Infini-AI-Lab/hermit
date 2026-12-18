@@ -53,3 +53,16 @@ def test_boxed_alternatives_and_conflicting_measurements_score_zero(judge, refer
     reply = judge.grade.answer(r"\boxed{" + given + "}", {})
     result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
     assert result["score"] == 0.0
+
+
+@pytest.mark.parametrize("reference, given, expected", [
+    ("5", r"2+3\mathit{m}", 0), ("5", "2+3 m", 0), ("8", r"8\mathit{m}", 0),
+    ("0", "0 OR 9", 0), ("0", "0 And 9", 0), ("0 cm", "0 km/h", 0),
+    ("0 cm", r"0\,{km}", 0), ("0 cm", "0 cm^{+1}", 1), ("0 cm", "0 cm^{01}", 1),
+    ("0", r"\frac{0}{2}", 1), ("0", "1-1", 1), ("2x+2", "2(x+1)", 1), ("0 cm", "x=0 km/h", 0),
+])
+def test_only_a_numeric_measurement_can_omit_its_unit(judge, reference, given, expected):
+    judge._answers["test-algebra-1"]["answer"] = reference
+    reply = judge.grade.answer(r"\boxed{" + given + "}", {})
+    result = judge.score({"id": "test-algebra-1"}, SimpleNamespace(output=reply))
+    assert result["score"] == expected
