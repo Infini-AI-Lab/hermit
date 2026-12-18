@@ -280,3 +280,13 @@ def test_approximate_relations_and_compound_units_keep_their_meaning(value, refe
 def test_rates_do_not_shadow_variable_division(given, reference, expected):
     assert compare.compare(given, reference) is expected
     assert compare.compare(reference, given) is expected
+
+
+@pytest.mark.parametrize("given, reference, expected", [
+    (r"0\frac{m}{s^2}", r"0\frac{m}{s^3}", False), ("0 km/hr", "0 cm/hr", False),
+    (r"0\frac{m}{s^{2}}", r"0\frac{m}{s^{3}}", False),
+    (r"\frac{x+1}{2}-\frac{x-1}{2}", "1", True),
+])
+def test_rate_powers_are_preserved_without_blocking_algebraic_cancellation(given, reference, expected):
+    assert compare.compare(given, reference) is expected
+    assert compare.compare(reference, given) is expected
