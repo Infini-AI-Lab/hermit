@@ -14,4 +14,4 @@ _answers, _train = references(HERE)
 
 
 def score(task: dict, output) -> dict:
-    return grade.score(task, output, _answers, _train, integer=True)
+    return grade.score(task, output, _answers, _train)

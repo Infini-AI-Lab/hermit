@@ -1,12 +1,5 @@
-# AIME, the baseline: Codex with GPT-5.6-Luna and no adapter, on AIME 2025's 30 problems, four times each, an hour
-# each, no web search; AIME 2026's with `data.test=../utils/benchmark/splits/test_2026.txt` and a run name of its own
-# (below). Codex runs GPT-5.6-Luna at medium effort on the ChatGPT login (`codex login`, no API key).
-#
-#   hermit eval --config examples/aime/baseline/codex.yaml --adapter none
-#   hermit eval --config examples/aime/baseline/codex.yaml --adapter none \
-#       data.test=../utils/benchmark/splits/test_2026.txt trainer.run_name=codex-baseline-2026
-#
-# The accuracy is the summary's mean_score (runs/codex-baseline/eval/none/ beside this file).
+# AIME with Codex. See ../README.md for setup and smoke commands.
+# Defaults to 2025. Run 2026 separately with its own test split and run name.
 data:
   tasks: ../utils/benchmark/tasks
   train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing
