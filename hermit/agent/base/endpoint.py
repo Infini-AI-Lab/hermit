@@ -392,6 +392,12 @@ def cli_answer(agent: BaseAgent, request: dict, abort: threading.Event | None = 
         return _DROP
     if not result.extra.get("served") or not (result.reply.strip() or result.finish_reason == "length"):
         return _no_reply(agent, result)                       # a reply cut at the output limit is one, marked so
+    # A caller requiring an unaided reply must check before the chat envelope drops the CLI trajectory.
+    if agent.settings.get("strict_reply") and (
+        result.timed_out or result.exit_code or result.extra.get("failed") or result.extra.get("model_refusal")
+        or result.tool_calls or any(s.kind in ("command", "file_change", "tool_call") for s in result.trajectory)
+    ):
+        return 400, b'{"error":{"message":"session failed or used tools"}}', {}
     body = {"id": f"chatcmpl-{secrets.token_hex(6)}", "object": "chat.completion", "created": int(time.time()),
             "model": result.extra.get("served_model") or request.get("model") or agent.settings.get("model"),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": result.reply},
