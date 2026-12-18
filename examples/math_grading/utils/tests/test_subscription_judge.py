@@ -185,19 +185,29 @@ def test_invalid_or_proxied_overrides_fail_before_solving(monkeypatch, ref):
     assert "private-marker" not in str(error.value)
 
 
-@pytest.mark.parametrize("url", ["http://127.1:8000/v1", "http://127.0.0.2:8000/v1", "http://[::ffff:127.0.0.2]:8000/v1"])
-def test_judge_refuses_proxied_loopback_before_solving(monkeypatch, url):
+@pytest.mark.parametrize("host", ["127.1", "127.0.0.2", "[::ffff:127.0.0.2]", "0.0.0.0", "[::]"])
+def test_judge_refuses_proxied_local_addresses_before_solving(monkeypatch, host):
     from examples.math_grading import model_judge
 
     config = Config.load(EXAMPLES / "math500/baseline/codex.yaml")
     monkeypatch.setenv("MATH500_JUDGE", "vllm/local")
-    monkeypatch.setenv("VLLM_BASE_URL", url)
+    monkeypatch.setenv("VLLM_BASE_URL", f"http://{host}:8000/v1")
     monkeypatch.setenv("http_proxy", "http://proxy.invalid")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     with pytest.raises(ValueError, match="NO_PROXY"):
         model_judge.bind(dict, "MATH500_JUDGE", config, object())
     monkeypatch.setenv("no_proxy", "*")
     assert callable(model_judge.bind(dict, "MATH500_JUDGE", config, object()))
+
+
+def test_judge_rejects_encoded_hosts_before_solving(monkeypatch):
+    from examples.math_grading import model_judge
+
+    config = Config.load(EXAMPLES / "math500/baseline/codex.yaml")
+    monkeypatch.setenv("MATH500_JUDGE", "vllm/local")
+    monkeypatch.setenv("VLLM_BASE_URL", "http://%31%32%37.0.0.1:8000/v1")
+    with pytest.raises(ValueError, match="host"):
+        model_judge.bind(dict, "MATH500_JUDGE", config, object())
 
 
 def test_an_unfinished_claude_tool_turn_is_not_a_verdict():

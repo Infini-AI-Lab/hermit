@@ -17,13 +17,16 @@ from hermit.isolate import HOME_SECRETS, SandboxedAgent, cli_sandbox, run_secret
 
 def _check_proxy(url):
     target = urlsplit(url)
+    # urllib decodes the request host before deciding whether to use a proxy.
+    if "%" in target.netloc:
+        raise ValueError("Use an unencoded host for the judge")
     host = (target.hostname or "").rstrip(".")
     try:
         # Numeric addresses only. inet_aton also recognizes short forms such as 127.1.
         address = ip_address(host if ":" in host else inet_aton(host))
         if isinstance(address, IPv6Address):
             address = address.ipv4_mapped or address
-        local = address.is_loopback
+        local = address.is_loopback or address.is_unspecified
     except (OSError, ValueError):
         local = host == "localhost"
     if local and getproxies().get(target.scheme) and not proxy_bypass(target.netloc):
