@@ -33,6 +33,11 @@ MEASUREMENT = re.compile(
 )
 
 
+# Keep rates intact even if neither side has a standalone unit. For instance,
+# simplifying both zero products first would make 0 km/h match 0 cm/s.
+RATE = re.compile(NUMBER + r"\s*(?:\{?[A-Za-z]+\}?\s*(?:/|\\div|\\per\b)|\\[dt]?frac\s*\{\s*[A-Za-z])")
+
+
 def compare(given: str, reference: str) -> bool | None:
     from math_verify import LatexExtractionConfig, parse, verify
     from math_verify.errors import TimeoutException
@@ -47,7 +52,7 @@ def compare(given: str, reference: str) -> bool | None:
         return untext(given) == word
 
     # The LaTeX parser keeps only the left side of an approximation.
-    if re.search(r"\\(?:approx|simeq|cong|sim|asymp)(?![a-zA-Z])|[≈≃≅≊≋≒≓∼≍]|~=", given + " " + reference):
+    if re.search(r"\\(?:approx[a-z]*|simeq|cong|sim|asymp)(?![a-zA-Z])|[≈≃≅≊≋≒≓∼≍]|~=", given + " " + reference):
         return given.strip() == reference.strip()
 
     # Reject extra equalities before parsing can collapse a chain like 8=9=8 to 8.
@@ -70,7 +75,7 @@ def compare(given: str, reference: str) -> bool | None:
         grouped = re.match(rf"(\{{+)\s*({NUMBER})\s*(\}}+)", text)
         if grouped and len(grouped[1]) == len(grouped[3]):
             candidate = grouped[2] + text[grouped.end():]
-            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate):
+            if grouped.end() == len(text) or MEASUREMENT.fullmatch(candidate) or RATE.match(candidate):
                 text = candidate
         match = MEASUREMENT.fullmatch(text)
         if match and UNIT.fullmatch(match[2] or match[3]):
@@ -98,7 +103,7 @@ def compare(given: str, reference: str) -> bool | None:
 
     def has_label(value):
         return (re.search(LABEL, value) or re.search(r"\b(?:or|and)\b", value, re.I)
-                or (scalar and re.search(r"\\[dt]?frac\s*\{\s*[A-Za-z]", value))
+                or RATE.match(value)
                 or (scalar and re.match(r"(?:[a-zA-Z]\s*=\s*)?" + NUMBER + r"[\s{(]*[A-Za-z]", value)))
 
     if has_label(given) or has_label(reference):

@@ -260,3 +260,13 @@ def test_grouping_and_other_relations_cannot_hide_conflicts(value, reference):
 @pytest.mark.parametrize("value", ["{0} cm", "{{0}} cm", "0", r"\frac{0}{2}"])
 def test_grouped_numbers_and_fractions_can_match_a_measurement(value):
     assert compare.compare(value, "0 cm") is True
+
+
+@pytest.mark.parametrize("value, reference, expected", [
+    (r"8\approxeq 1000", "8", False), ("0 km/h", "0 cm/s", False), ("{0} km/h", "0", False),
+    (r"0\frac{km}{h}", r"0\frac{cm}{s}", False), ("0 m/s^2", "0 m/s", False),
+    ("{0} km/h", "0 km/h", True),
+])
+def test_approximate_relations_and_compound_units_keep_their_meaning(value, reference, expected):
+    assert compare.compare(value, reference) is expected
+    assert compare.compare(reference, value) is expected
