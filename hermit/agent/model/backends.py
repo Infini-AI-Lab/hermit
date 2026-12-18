@@ -634,8 +634,8 @@ def warnings_of(binding: Binding, api: str) -> list[str]:
     return out
 
 
-# Codex (0.162 and later) groups its sub-agent tools and every MCP server's tools as `namespace` tools in each
-# Responses request; a server that rejects the type fails every Codex session (vLLM 0.31's gpt-oss path does).
+# Probe the namespace in the Responses tools list used by Codex for MCP servers. Codex 0.177.3 can also
+# send namespaces in an additional_tools input item in code mode, which this probe doesn't exercise.
 CODEX_NAMESPACE_TOOL = {"type": "namespace", "name": "mcp__probe", "description": "Tools of the probe's MCP server.",
                         "tools": [{"type": "function", "name": "noop", "description": "Does nothing.", "strict": False,
                                    "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}]}

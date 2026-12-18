@@ -172,6 +172,7 @@ UNAVAILABLE = re.compile(r"unexpected status (?:429|5\d\d)|exceeded retry limit|
                          r"error response from daemon|cannot connect to the docker daemon|"
                          + re.escape(container.MISSING), re.I | re.M)
 CODEX_HOME_SETTINGS = ["features.shell_snapshot = false",          # a snapshot would bring back the whole environment
+                       "features.omit_skill_descriptions = false",  # keep the adapter's skill descriptions in the prompt
                        "sandbox_workspace_write.network_access = false", 'approval_policy = "never"']
 # What would send a session on `login: claude` to another bill or host. The CLI takes any of these over the token, and
 # in print mode without asking. They are dropped from the session's environment; a workspace's or a session's own
@@ -377,7 +378,7 @@ def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url
     if settings.get("login") == "chatgpt":
         lines += ['forced_login_method = "chatgpt"', *codex_login.config_lines()]
     if roles:
-        lines.append("features.multi_agent = true")
+        lines.append("agents.enabled = true")
     lines += ["", "[shell_environment_policy]", f'inherit = "{settings.get("shell_env") or "core"}"',
               'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]']
     if tools_url:
@@ -1362,7 +1363,7 @@ class Codex(CliAgent):
                 *(["-m", s["model"]] if s.get("model") else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
                 *(["--dangerously-bypass-hook-trust"] if hooks else []),
-                *(["--enable", "multi_agent"] if roles else []), *(s.get("args") or []),
+                *(["-c", "agents.enabled=true"] if roles else []), *(s.get("args") or []),
                 *(["resume", str(session)] if session else []), *(["-"] if s.get("stdin") else [prompt])]
 
     def outcome(self, raw, stream, last_file):

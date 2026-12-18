@@ -10,5 +10,5 @@ RUN apt-get update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     ca-certificates curl nodejs npm ripgrep \
  && npm install -g --silent "@openai/codex@${CODEX_VERSION}" \
- && codex --version \
+ && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}" \
  && rm -rf /var/lib/apt/lists/* /root/.npm /root/.codex

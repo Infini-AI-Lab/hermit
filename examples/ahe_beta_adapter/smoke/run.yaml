@@ -2,7 +2,7 @@
 # (../utils/scripted_user.py) inserting a message, asking a follow-up, interrupting and asking for a summary; the score
 # is the fraction of those steps that worked (the channel, not the agent).
 #
-#   export HERMIT_CODEX_RELEASE=~/.codex/packages/standalone/releases/0.170.0-x86_64-unknown-linux-musl
+#   export HERMIT_CODEX_RELEASE=~/.codex/packages/standalone/releases/0.177.3-x86_64-unknown-linux-musl
 #   hermit eval --config examples/ahe_beta_adapter/smoke/run.yaml --adapter none
 #
 # The Codex CLI is this machine's static release, mounted read-only into the task's container (a task's own acting
@@ -21,7 +21,7 @@ agent:
   codex:
     web_search: false
     bin: /opt/hermit-codex/bin/codex   # the mounted release (environment.harbor.environment.mounts)
-    version: "0.170.0"
+    version: "0.177.3"
   params:
     user:
       simulate: scripted_user:simulate  # ../utils/scripted_user.py (user.py's folder is on sys.path)

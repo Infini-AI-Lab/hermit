@@ -354,6 +354,13 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "outp
 '''
 
 
+def test_the_codex_image_recipes_build_the_container_default():
+    """OfficeQA's published container profiles have their own historical pins."""
+    release = container.DEFAULTS["image"][1].removeprefix("hermit-codex:")
+    for recipe in ("Dockerfile", "codex/Dockerfile", "codex/Dockerfile.standalone"):
+        assert f"ARG CODEX_VERSION={release}" in (ROOT / "docker" / recipe).read_text().splitlines(), recipe
+
+
 def test_a_container_session_binds_the_workspace_the_home_and_the_mounts(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -464,6 +471,37 @@ def write_stream(path: Path, events: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("not json\n" + "".join(json.dumps(e) + "\n" for e in events))
     return path
+
+
+def test_codex_exec_and_resume_keep_the_reply_and_count_each_token_once(tmp_path):
+    """Codex CLI 0.177.3 on a scripted Responses server, thread id shortened. The reported output already
+    includes reasoning tokens and the resumed turn's totals include the first turn."""
+    agent = make("codex")
+    start = [{"type": "thread.started", "thread_id": "th"}, {"type": "turn.started"}]
+    command = {"id": "item_0", "type": "command_execution", "command": "/usr/bin/bash -lc 'echo checked'"}
+    first = write_stream(tmp_path / "one.jsonl", [
+        *start,
+        {"type": "item.started", "item": {**command, "aggregated_output": "", "exit_code": None, "status": "in_progress"}},
+        {"type": "item.completed", "item": {**command, "aggregated_output": "checked\n", "exit_code": 0,
+                                            "status": "completed"}},
+        {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "<answer>42</answer>"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 210, "cached_input_tokens": 21, "cache_write_input_tokens": 0,
+                                            "output_tokens": 21, "reasoning_output_tokens": 6}},
+    ])
+    resumed = write_stream(tmp_path / "two.jsonl", [
+        *start,
+        {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "next"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 330, "cached_input_tokens": 33, "cache_write_input_tokens": 0,
+                                            "output_tokens": 33, "reasoning_output_tokens": 9}},
+    ])
+    action, reply = agent.steps(trajectory.events(first))
+    assert (action.kind, action.output, reply.text) == ("command", "checked\n", "<answer>42</answer>")
+    assert agent.last_message(resumed) == "next"
+    for log, expected in [(first, (210, 21, 21)), (resumed, (120, 12, 12))]:
+        handle, reported = agent.parse(log, "m")
+        assert handle == "th"
+        [usage] = agent.adjust_usage(tmp_path, handle, reported, resumed=log == resumed)
+        assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == expected
 
 
 def test_the_hosts_streams_as_steps(tmp_path):

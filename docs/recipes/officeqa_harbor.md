@@ -46,8 +46,10 @@ the metadata and `environment/resources/manifest.json`, which the paper's full-c
   that fails writes no reward: the run records it as `agent_error` (`verifier_failed`) and scores it 0, as Harbor
   grades it. A record's `judge.extra.rewards` also holds the verdicts at 0.1%, 1% and 5%, which say how close a wrong
   answer came; a method that reads them reads that much more than the verdict.
-- **The image.** The corpus image with Codex installed (`utils/Dockerfile`), `officeqa-corpus-codex:0.164.0`, so that
-  an environment installs nothing. Harbor installs Claude Code in each container.
+- **The image.** The corpus image with Codex installed (`utils/Dockerfile`), `officeqa-corpus-codex:0.177.3`, so that
+  an environment installs nothing for Codex. Preparation builds this tag locally from the pinned corpus digest and
+  the npm release. A separate Docker host needs a copy of the image under the same tag. Harbor installs Claude Code
+  in each container.
 - **The network.** The tasks declare `allow_internet = true`. Here the agent reaches only the hosts of an allowlist
   (Harbor's `network_mode = "allowlist"`, enforced by a sidecar per environment on the TLS name): the ChatGPT login's,
   `chatgpt.com` and `auth.openai.com`, which every task names, and the hosts of the run's own model, which Hermit adds
@@ -76,7 +78,9 @@ needs.
 
 ## Results
 
-The 2026-11-25 no-adapter baseline ran once on each of the 172 test questions using `baseline/codex.yaml`.
+The 2026-11-25 no-adapter baseline ran once on each of the 172 test questions with Codex 0.164.0.
+Use the [original snapshot](https://github.com/Infini-AI-Lab/hermit/tree/9bea557801e903ee02a848a53d3b9cba96b69ae4/examples/officeqa_harbor)
+for its `baseline/codex.yaml`, preparation script, task lock and verifier. The current config uses 0.177.3.
 These figures were recorded before the verifier began checking for a completed Codex reply. The trials have not been
 rescored with that change. The original run reported no infrastructure errors and one session that reached Codex's
 output-token limit and scored 0. Its `mean_score` is also its pass@1. Claude Code's baseline has not been run.

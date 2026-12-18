@@ -122,14 +122,12 @@ evolver:
     - shell_tool
     - --disable
     - unified_exec
-    - --disable
-    - multi_agent
+    - -c
+    - agents.enabled=false
     - --disable
     - apps
     - --disable
     - plugins
-    - --disable
-    - skill_search
     - --disable
     - image_generation
 environment:

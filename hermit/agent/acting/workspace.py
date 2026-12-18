@@ -287,7 +287,7 @@ def _session_args(backend: str, deployed: dict, work: Path) -> list[str]:
         return ["--patch", str(deployed["patch"])] if deployed.get("patch") else []
     if backend == "codex":
         return ["-c", f'projects={{"{work}" = {{ trust_level = "trusted" }} }}',
-                *(["--enable", "multi_agent"] if deployed.get("roles") else [])]
+                *(["-c", "agents.enabled=true"] if deployed.get("roles") else [])]
     if backend == "mini-swe-agent":                 # it reads the deployment's config from the workspace itself
         return []
     return ["--mcp-config", str(work / ".mcp.json")] if deployed.get("server_name") else []
