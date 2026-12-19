@@ -80,6 +80,12 @@ Never commit data, runtime state, credentials or runs.
 
 ## Check scoring independently of the agent
 
+Check the judge before a full run and whenever you change models. An exact
+answer and a blank bypass the model, so neither checks whether it recognizes
+a correct answer in a sentence. On the first task of each search dataset,
+Qwen2.5-1.5B-Instruct rejected the wrapped reference and Qwen3-4B-Instruct-2507
+accepted it. These two examples do not establish overall judge accuracy.
+
 After preparation, run the controls from the Hermit root. The search check sends
 each first task's reference, a deliberately wrong answer, the reference
 wrapped in a sentence and a blank to the host judge. The expected scores are
