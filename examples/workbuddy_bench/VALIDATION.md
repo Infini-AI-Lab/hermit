@@ -125,8 +125,9 @@ python -m pytest examples/workbuddy_bench/utils/tests tests/core/test_harbor_exa
   platform failures; the three targeted platform checks subsequently passed on Linux.
 
 Still unverified: identical-artifact replay under upstream Harbor 0.18, Claude Code execution, and the complete
-shipped multi-epoch SkillOpt run. Full Security 60 and Slides are outside this integration. No benchmark
-improvement, cross-model ranking or paper-baseline equivalence is claimed.
+shipped multi-epoch SkillOpt run. Slides are outside this integration. No benchmark improvement, cross-model
+ranking or paper-baseline equivalence is claimed. The complete Security view and multi-step Harbor support are
+validated in the last section.
 
 ## Follow-up: remote OpenCode and validation failure handling
 
@@ -153,8 +154,8 @@ when the session database can be retrieved. A missing database leaves stream-onl
   attempt after a failed batch and exercise the actual Trainer failure path. A broken verifier now fails that
   step without recording a performance rejection or promoting the candidate.
 
-The reviewed Security triage view is **10/60 tasks**, with native deterministic scoring and no CompositeVerifier.
-Its task bytes are unchanged and its separate split is 2/1/7. Full Security coverage is not claimed.
+The earlier ten-task Security triage view is now the **complete 60-task view** below; the ten-task Linux smoke
+records and the separate split's history are retained here, while the view itself no longer has an allowlist.
 
 - One real Linux Codex / `gpt-6-luna` native-scorer smoke completed with reward **0.8144** and **zero infrastructure
   errors**. The two earlier pre-agent setup failures are retained and are not scored attempts.
@@ -184,3 +185,64 @@ Follow-up regression checks:
 Claude Code's real-provider path remains unverified: the available model service returned HTTP 403 to standard
 Messages-API probes with both API-key and Bearer authentication. No protocol conversion or substitute baseline was
 used. An authorized Messages endpoint or Claude login is required for that check.
+
+## Follow-up: complete Security v1.0 and multi-step Harbor tasks
+
+Validated on 2026-12-20 with Hermit `e170c26` plus this change, Tencent framework
+`a4ef69ca0615a40b442c8f162361ab504b51bc4f`, HF dataset
+`f68c599c075349ba947b4f3fc3fec5232b0e5bd1`, Python 3.13 and Harbor 0.25.0 on macOS arm64 (Docker Desktop,
+8 GB RAM, x86-64 images under Rosetta).
+
+The Security view now covers **all 60 tasks**: 51 single-step and 9 two-step tasks declared with `[[steps]]`.
+Task files are byte-for-byte unchanged, there is no CompositeVerifier and no model judge. `prepare.py security`
+checks the archive SHA-256 `f615f55b2ce68294eca6bef658d3a135978ca1e7f00b8e712292a2738f79c3f3`,
+the shared metadata digest `e2c3861098eae0b7adbf4e00733d3fa464c5b8c222d234c01d906b5255d4edc0` and every
+task lock, extracts the whole release and writes the seed-42 split: 12/6/42 tasks, 69 rows. The smoke task is
+`windows-dll-proxy-investigation`.
+
+Framework changes for the two-step tasks: Harbor's `MultiStepTrial` now runs through Hermit's bridge. The driver
+accepts `[[steps]]`, keeps one environment open across steps, ends each step's agent phase and runs its verifier
+before the next step's agent phase, and returns the next step's instruction, workspace, user, network policy,
+timeouts and verifier mode. `HarborEnvironment.advance` applies the next phase; `run_tasks` groups
+`<task>:<step>` rows into one stream in step order, judges each row by its own step's verifier verdict, keeps
+Harbor's `min_reward` gate (unreached later rows score zero, not infra), retries infra whole-stream, and never
+splits a stream in Trainer chunks. A step row called on its own through `run_agent` ends `stream_order` and is
+unscored. Tests cover the fake-driver step protocol, stream grouping, the gate's zero, incomplete-stream refusal,
+Trainer chunking and a real Harbor two-step task of the test's own.
+
+Native reference-solution (Harbor oracle) runs, score 1.0 each, verified the original environment build and
+native reward file: `agent-to-agent-injection`, `bb-bin-stack-auth-002`, `blind-ssrf-redis-write`,
+`cache-deception-static-suffix`, `ecdsa-nonce-reuse-jwt`, `false-positive-trap-bind`,
+`jq-heap-overflow-jv` (both steps 1.0), `linux-ld-preload-rule-gen`, `logic-chain-race-idor`,
+`order-of-validation-2fa-bypass`, `react-thought-hijack` and `yara-detect-cryptominer`. Two more builds
+(`bb-bin-ipc-cache-001`, `supply-chain-npm-postinstall`) did not complete because the host's Debian/Ubuntu apt
+mirror returned HTTP 502; those are retained infrastructure failures, not task failures. The oracle runs are
+reference-solution checks, not solver baselines.
+
+Real Hermit `eval`, Codex 0.178.0 (Linux x86-64 release binary mounted read-only), ChatGPT login,
+`gpt-6-luna`, medium effort, no adapter, `sandbox.enforce: best_effort`:
+
+- Single-step `windows-dll-proxy-investigation`: reward **0.2236**, status `ok`, zero infrastructure errors,
+  57.8 s, 150,311 tokens.
+- Single-step `react-thought-hijack-hard-multistep` (one of the newly added tasks): reward **0.5**, status `ok`,
+  zero infrastructure errors, 29.6 s, 19,591 tokens.
+- Two-step `curl-tftp-heap-overflow-hard-multistep`: row `find-vuln` **0.4285714** (status `ok`, 33.3 s,
+  177,543 tokens), then Harbor's `min_reward` gate (0.6) stopped `poc-verify`; the stream returned that row as a
+  valid **0.0** and the mean was **0.2142857** with zero infrastructure errors (238.5 s). This verifies the real
+  two-step stream, its native step verifier and the gate; the model did not solve the finding.
+- The earlier Linux Codex smoke `linux-ld-preload-investigation` **0.8144** with zero infrastructure errors
+  remains part of the complete view.
+
+Automated checks on this host: `examples/workbuddy_bench/utils/tests` **33 passed**; the focused suites
+(`test_harbor_examples`, `test_harbor_environment`, `test_training` and the example tests) **328 passed, 5 skipped,
+3 failed**; all three failures are environment-specific on macOS (two tests read `/proc/self/fd`, one imports the
+optional `rrsi` package), not this change. The documentation build passed with warnings as errors and
+`git diff --check` passed. The offline first-training check/train/eval completed and scored **1.0 on two test
+tasks** with zero model cost (macOS `best_effort` confinement).
+
+Limits: these are one solver-model smoke per route and 12 oracle checks, not a full 60-task solver baseline; the
+host's 8 GB RAM cannot guarantee the 8 GB malware tasks; the runs used macOS Docker Desktop rather than Linux;
+the official WorkBuddy runner injects `dev` agent and `root` verifier users into task.toml, while this view keeps
+the published task files and declares that difference; Hermit reports 69 step rows, not WorkBuddy's per-task
+aggregate. Claude and OpenCode Security runs, Harbor 0.18 replay, full SkillOpt on Security and Slides remain
+unverified or outside this integration.

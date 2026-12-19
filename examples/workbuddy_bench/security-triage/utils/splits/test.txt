@@ -1,7 +1,0 @@
-apt-multi-source-correlation-hard-multistep
-edr-bypass-syscall-direct-hard-multistep
-linux-ld-preload-rule-gen
-rootkit-ld-preload-hard-multistep
-windows-dll-proxy-investigation
-windows-dll-sideload-investigation
-windows-dll-sideload-rule-gen

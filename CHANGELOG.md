@@ -143,8 +143,12 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
-- WorkBuddy v1.0 Code, Office and Web integrations, with pinned releases, baseline configs, scalar learning
-  feedback and a separate reviewed ten-task Security triage view using native scorers.
+- WorkBuddy v1.0 Code, Office, Web and Security integrations, with pinned releases, baseline configs, scalar
+  learning feedback and the complete 60-task Security view (51 single-step and 9 two-step tasks) using native
+  scorers.
+- Multi-step tasks in a task's Harbor environment: one environment across the steps, each step verified before the
+  next agent phase, per-step rows scored by their own verifier result, streams kept whole by Trainer chunks and
+  `run_tasks`; a step called on its own through `run_agent` ends `stream_order` (unscored).
 - OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
   deployment and session-database usage accounting.
 

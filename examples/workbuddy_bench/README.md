@@ -4,13 +4,15 @@
 [Evaluation framework](https://github.com/Tencent/workbuddy-bench/tree/a4ef69ca0615a40b442c8f162361ab504b51bc4f) ·
 [Data](https://huggingface.co/datasets/tencent/workbuddy-bench/tree/f68c599c075349ba947b4f3fc3fec5232b0e5bd1)
 
-Code, Office and Web use Harbor environments and Tencent's CompositeVerifier. Linux runs exercise all three
-judge routes; see [validation](VALIDATION.md) for the measured coverage and remaining limitations.
+Code, Office and Web use Harbor environments and Tencent's CompositeVerifier. Security adds **all 60 tasks** with
+Harbor environments and each task's native deterministic scorer: 51 single-step tasks and nine two-step tasks
+declared with `[[steps]]` and run in one environment in order. See [validation](VALIDATION.md) for the measured
+coverage and remaining limitations.
 The Web and Office verifier requires a job-scoped proxy in verifier.env via WORKBUDDY_VERIFIER_LLM_BASE_URL,
 WORKBUDDY_VERIFIER_LLM_MODEL and WORKBUDDY_VERIFIER_LLM_API_KEY. Only use a non-secret model alias as the proxy
 key. Keep real credentials on the proxy, outside the run and its logs. These example configs do not supply a proxy.
-The separate [Security triage view](security-triage/README.md) retains ten reviewed tasks and their native
-deterministic scorers; it does not cover the full Security 60. Review [Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
+The [Security view](security/README.md) covers the complete 60-task release without a model judge. Review
+[Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
 including its EU restriction and third-party terms. The release stays outside this checkout.
 
 ## Setup
@@ -35,8 +37,8 @@ The preparer fetches one pinned archive, verifies SHA-256 and extracts only the 
 Use `--archive /path/to/wb-bench-code-v1.0.tar.gz` for a local copy or
 `--cache /parent/of/wb-bench-code-v1.0` to reuse a pristine extracted release. Re-run before evaluation
 to check the task lock and the contents of dataset.toml and shared/ again. Keep the Code/Office/Web tree intact.
-The same commands with `office` or `web` prepare their data. Run grouped.py only for Code.
-`security-triage` prepares its explicit ten-task view, extracting only the reviewed tasks from the Security archive.
+The same commands with `office`, `web` or `security` prepare their data. Run grouped.py only for Code.
+`security` verifies the Security archive, its shared metadata and every task, then extracts all 60 tasks.
 
 For an API service, use an existing [model backend](../../../docs/guides/model-backends.md) and replace
 agent.model with its backend/model reference, without a subscription login. The Linux validation used
@@ -101,6 +103,40 @@ Smoke covers script_verifier, pytest_injected and repo_understanding on three tr
 descriptive baseline omit the split override and use a new run name. All 80 include training and validation.
 Never use that aggregate as the held-out score of a learned adapter. Keep per-run data private.
 Use a fresh run name for each new experiment to avoid replacing results.
+
+## Security
+
+The complete Security v1.0 set has 60 tasks across six domains: 51 single-step tasks and nine tasks whose
+`task.toml` declares `[[steps]]` (two steps each: `find-vuln` then `poc-verify`, or `unpack` then `analyze`).
+Each task's `tests/test.sh` (or each step's `steps/<name>/tests/test.sh`) writes its own numeric reward; there is
+no CompositeVerifier, no LLM judge and no judge key. Task files stay unchanged. The preparer checks the archive's
+SHA-256, the files outside `tasks/` and every task's lock, then extracts the whole release. The seed-42 partition is
+12/6/42 tasks (69 rows because each two-step task contributes two rows).
+
+For a two-step task, Hermit's Harbor environment runs both steps in **one** environment in order, with each step's
+own instruction, agent/verifier timeout, user, network policy and native verifier. The rows are
+`<task>:<step>`; a step's reward is its own verifier's reward. Harbor's `min_reward` gate ends the remaining steps
+when a step falls below it, and those later rows are scored zero, not infra. A step called on its own through an
+Evolver's `run_agent` has no turn in such a stream and ends as `stream_order` (unscored).
+Hermit therefore reports 69 Security rows, not 60 task-level scores; group `<task>:<step>` rows when comparing
+with WorkBuddy's per-task aggregate.
+
+```sh
+python "$W/utils/prepare.py" security
+hermit eval --config "$W/security/baseline/codex.yaml" --adapter none \
+  environment.harbor.harbor="$H/bin/harbor" data.test=../utils/splits/smoke.txt trainer.run_name=security-smoke
+```
+
+The smoke task is `windows-dll-proxy-investigation`, a reviewed single-step incident-log task. For a full
+descriptive baseline omit the split override; all 60 tasks then run, including the 9 two-step tasks. The tasks keep
+their declared limits: most actor phases allow only PyPI hosts, verifiers have no network, some images build
+x86-64 binaries and several malware tasks request 8 GB of memory. Run a full baseline on a Linux x86-64 host with
+enough RAM and cache Harbor's Docker egress controller and kernel-probe images first.
+
+Task-declared agent users are kept; tasks that declare none run as the image's default user. The official
+WorkBuddy runner injects its own `dev` agent user and `root` verifier user at preparation time; Hermit does not
+rewrite task files for that, so this view is the release's task files as published. Keep the verifier's network
+and user as declared.
 
 ## Learning
 

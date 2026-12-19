@@ -16,20 +16,26 @@ from examples.workbuddy_bench.utils.prepare import BASE, RELEASE, prepare, share
 def test_each_release_has_complete_disjoint_partitions(subset):
     folder = BASE / subset / "utils"
     benchmark = yaml.safe_load((folder / "benchmark.yaml").read_text())
-    if subset == "security-triage":
+    if subset == "security":
         assert not benchmark.get("verifier", {}).get("import_path")
     else:
         assert benchmark["verifier"]["import_path"] == "hermit_workbuddy:WorkBuddyVerifier"
     tasks = set(json.loads((folder / "dataset.lock").read_text())["tasks"])
     assert len(tasks) == RELEASE[subset][0]
     splits = folder / "splits"
+    all_rows = (splits / "all.txt").read_text().splitlines()
+    def base(row):
+        return row.split("#", 1)[0].split(":", 1)[0]
     for prefix in (["", "repo_"] if subset == "code" else [""]):
         parts = [(splits / f"{prefix}{s}.txt").read_text().splitlines() for s in ("train", "val", "test")]
-        assert [len(p) for p in parts] == [len(tasks) * k // 10 for k in (2, 1, 7)]
-        assert set().union(*parts) == tasks
+        by_task = [{base(r) for r in p} for p in parts]
+        assert [len(p) for p in by_task] == [len(tasks) * k // 10 for k in (2, 1, 7)]
+        assert set().union(*by_task) == tasks
+        assert not (by_task[0] & by_task[1]) and not (by_task[0] & by_task[2]) and not (by_task[1] & by_task[2])
+        assert set().union(*parts) == set(all_rows)
         if not prefix:
             for line in (splits / "smoke.txt").read_text().splitlines():
-                assert line.removesuffix("#0") in parts[0]
+                assert line.removesuffix("#0").split(":", 1)[0] in by_task[0]
 
 
 @pytest.mark.parametrize("value", [0, .37, 1])
@@ -58,36 +64,46 @@ def test_a_corrupt_archive_is_refused_before_extraction(tmp_path):
     assert not (tmp_path / "wb-bench-code-v1.0").exists()
 
 
-def test_security_preparation_extracts_only_the_reviewed_task_view(tmp_path, monkeypatch):
-    """Exercise the real archive reader: other task payloads must never enter the prepared view."""
+def test_security_preparation_extracts_the_whole_release_and_checks_its_root(tmp_path, monkeypatch):
+    """Exercise the real archive reader: the full release is extracted under the expected root."""
     import hashlib
     import tarfile
     from examples.workbuddy_bench.utils import prepare as preparation
     source = tmp_path / "source/wb-bench-sec-v1.0"
     source.mkdir(parents=True)
     (source / "README.md").write_text("Fixture release\n")
-    allowed = "linux-ld-preload-investigation"
-    for name in (allowed, "not-reviewed"):
+    wanted = "dotnet-3stage-rat-loader"
+    for name in ("windows-dll-proxy-investigation", wanted):
         task = source / "tasks" / name
         task.mkdir(parents=True)
         (task / "task.toml").write_text('[metadata]\ncategory="triage"\n')
         (task / "instruction.md").write_text("Inspect the supplied incident logs.\n")
+    (source / "tasks" / wanted / "steps/find-vuln").mkdir(parents=True)
+    (source / "tasks" / wanted / "steps/find-vuln/instruction.md").write_text("Find the defect.\n")
     archive = tmp_path / "release.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
         bundle.add(source, arcname=source.name)
     monkeypatch.setattr(preparation, "BASE", tmp_path / "example")
-    monkeypatch.setattr(preparation, "SECURITY_TRIAGE", frozenset({allowed}))
-    monkeypatch.setitem(preparation.RELEASE, "security-triage",
-                        (1, hashlib.sha256(archive.read_bytes()).hexdigest(), shared_digest(source)))
-    target = tmp_path / "wb-bench-security-triage-v1.0"
-    preparation.unpack(archive, target, "security-triage")
-    assert (target / "tasks" / allowed / "instruction.md").read_bytes() == \
-        (source / "tasks" / allowed / "instruction.md").read_bytes()
-    assert not (target / "tasks/not-reviewed").exists()
-    (target / "tasks/not-reviewed").mkdir()
-    (target / "tasks/not-reviewed/task.toml").write_text("")
-    with pytest.raises(ValueError, match="reviewed task allowlist"):
-        preparation.check_tree(target, "security-triage")
+    monkeypatch.setitem(preparation.RELEASE, "security",
+                        (2, hashlib.sha256(archive.read_bytes()).hexdigest(), shared_digest(source)))
+    target = tmp_path / "wb-bench-security-v1.0"
+    preparation.unpack(archive, target, "security")
+    assert (target / "tasks" / wanted / "steps/find-vuln/instruction.md").read_bytes() == \
+        (source / "tasks" / wanted / "steps/find-vuln/instruction.md").read_bytes()
+    assert (target / "tasks/windows-dll-proxy-investigation/instruction.md").read_bytes() == \
+        (source / "tasks/windows-dll-proxy-investigation/instruction.md").read_bytes()
+    assert (target / "README.md").read_bytes() == (source / "README.md").read_bytes()
+    (target / "tasks/extra").mkdir()
+    (target / "tasks/extra/task.toml").write_text("")
+    with pytest.raises(ValueError, match="expected 2 tasks"):
+        preparation.check_tree(target, "security")
+    wrong = tmp_path / "wrong.tar.gz"
+    with tarfile.open(wrong, "w:gz") as bundle:
+        bundle.add(source, arcname="unexpected-root")
+    wrong_sha = hashlib.sha256(wrong.read_bytes()).hexdigest()
+    monkeypatch.setitem(preparation.RELEASE, "security", (2, wrong_sha, shared_digest(source)))
+    with pytest.raises(ValueError, match="unexpected security release archive path"):
+        preparation.unpack(wrong, tmp_path / "another", "security")
 
 
 def test_changed_plugins_and_links_cannot_match_the_release(tmp_path):

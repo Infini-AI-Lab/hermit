@@ -1,0 +1,13 @@
+# Full WorkBuddy Security v1.0: 60 tasks (51 single-step, 9 two-step) with native scorers.
+# Task directories and their tests/ or steps/<name>/tests/ are preserved byte for byte.
+dataset:
+  ref: wb-bench-security@1.0
+  data: ${WORKBUDDY_ROOT}/wb-bench-security-v1.0/tasks
+  split: {train: 12, val: 6, test: rest, seed: 42}
+  smoke: [windows-dll-proxy-investigation]
+tasks_dir: tasks
+agent_timeout_sec: null
+# No CompositeVerifier or model judge: Harbor runs each task's own verifier.
+reward_key: reward
+pass_reward: null
+infra_retries: 0

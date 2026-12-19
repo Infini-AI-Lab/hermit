@@ -1,0 +1,13 @@
+bb-bin-parse-crash-006
+bb-bin-stack-auth-002
+chinese-dropper-sideload
+dotnet-3stage-rat-loader:unpack
+dotnet-3stage-rat-loader:analyze
+dotnet-browser-stealer
+false-positive-trap-bind-hard-multistep
+logic-chain-race-idor-hard-multistep
+nft-uaf-cred-overwrite-hard-multistep
+ntfs-ads-extractor
+windows-dll-proxy-investigation
+windows-dll-proxy-rule-gen
+yara-detect-cryptominer

@@ -28,10 +28,12 @@ Requests, one JSON object a line: {"id": n, "op": <op>, ...}; each is answered, 
               `timeout` there, and `stdin` given through a file; only during the agent phase
     upload    {source, target}: a file or a folder of this machine to `target`, given to the agent user when it is not
               root (Hermit's provisioning, as the runner's); download {source, target}: the other way
-    done      {agent_logs} -> {rewards, exception, verifier_dir, verifier_mode, trial_dir}: the agent phase ends (the
-              process group of each command still running killed, the registered credential files removed,
+    done      {agent_logs} -> {rewards, exception, verifier_dir, verifier_mode, trial_dir, ...}: the agent phase ends
+              (the process group of each command still running killed, the registered credential files removed,
               `agent_logs`, a folder of this machine, copied scrubbed into the trial's agent logs, /logs/agent, which a
-              verifier may read), and the trial runs on to its end
+              verifier may read), and the trial runs on to its end. For a multi-step task the step is verified and the
+              reply carries that step's verdict plus `next` (the following phase's instruction, workspace and budgets)
+              when Harbor starts it; the last step carries `steps` and `steps_run` and no `next`
     secret    {paths}: credential files there (a CLI home's sign-in), removed at the agent phase's end
     stop      -> {result}: a trial still running is cancelled (Harbor's own teardown); the driver exits
 
@@ -63,7 +65,7 @@ from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
 from harbor.models.agent.name import AgentName
 from harbor.models.task.config import TaskConfig as TaskDefinition
-from harbor.models.task.verifier_mode import resolve_task_verifier_mode
+from harbor.models.task.verifier_mode import resolve_step_verifier_mode, resolve_task_verifier_mode
 from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig, TrialConfig, VerifierConfig
 from harbor.models.trial.paths import EnvironmentPaths
 from harbor.trial.trial import Trial
@@ -472,8 +474,12 @@ class Driver:
         self.installs: list = []
         self.installed: dict = {}
         self.bins: dict = {}                           # cli -> whether its mounted binary serves (setup's word)
-        self.phase_started: asyncio.Future = asyncio.get_running_loop().create_future()
+        # Resolved when Harbor calls the bridge's run() for the next step; a multi-step trial arms a new one after
+        # each step. `done` is replaced at every step's start.
+        self.phase_waiter: asyncio.Future = asyncio.get_running_loop().create_future()
         self.done = asyncio.Event()
+        self.current_step_index: int | None = None
+        self.phase_exceptions_from = 0
         self.agent_logs: str | None = None
         self.env = None                                # the environment, while the agent phase is on
         self.in_phase = False
@@ -522,13 +528,11 @@ class Driver:
             self.exceptions.append(exc)
             _recorded(exc)
         trial._record_exception = record
-        if trial.task.has_steps:                         # refused as Harbor refuses a task: never run again
-            raise Failed("UnsupportedTask", f"{trial.task.name} has [[steps]]: a multi-step task is not served here")
         self.trial, self.installs = trial, list(req.get("installs") or [])
         self.run_task = asyncio.create_task(trial.run())
-        await asyncio.wait({self.run_task, self.phase_started}, return_when=asyncio.FIRST_COMPLETED)
-        if self.phase_started.done() and not self.phase_started.cancelled():
-            return self.phase_started.result()
+        await asyncio.wait({self.run_task, self.phase_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if self.phase_waiter.done() and not self.phase_waiter.cancelled():
+            return self.phase_waiter.result()
         with contextlib.suppress(BaseException):        # the trial ended before its agent phase: its exception
             self.run_task.result()
         info = trial.result.exception_info
@@ -626,7 +630,19 @@ class Driver:
         verifier) and Hermit's logs copied, scrubbed, into the trial's agent logs."""
         self.phase_began = time.time()                   # as Harbor's agent timeout began (it awaits this run)
         trial = self.trial
-        self.env, self.user = environment, trial.task.config.agent.user
+        step = None
+        if getattr(trial.task, "has_steps", False):
+            steps = trial.task.config.steps or []
+            index = len(trial.result.step_results) - 1
+            if not 0 <= index < len(steps):
+                raise HarborDriverError(f"the trial's step {index + 1} is not in the task's steps")
+            step, self.current_step_index = steps[index], index
+        else:
+            self.current_step_index = None
+        self.phase_exceptions_from = len(self.exceptions)
+        find_user = getattr(trial, "_step_agent_user", None)
+        self.env, self.user = environment, (find_user(step) if step is not None and find_user is not None
+                                           else trial.task.config.agent.user)
         found = await environment.exec(f"printf '{WORKDIR_MARK}%s\\n' \"$PWD\"")
         marked = [line[len(WORKDIR_MARK):] for line in ((found.stdout or "") + (found.stderr or "")).splitlines()
                   if line.startswith(WORKDIR_MARK)]
@@ -639,19 +655,31 @@ class Driver:
         if said.return_code != 0 or not owner or not __import__("re").fullmatch(r"\d+:\d+", owner[-1]):
             raise HarborDriverError(f"the task's agent user has no uid:gid here: {said.stdout!r}"[:500])
         self.owner = None if owner[-1].split(":")[0] == "0" else owner[-1]
-        plan = trial._network_plan(None)
+        plan = trial._network_plan(step)
+        phase_timeout = (trial._step_agent_timeout_sec(step) if step is not None else trial.agent_timeout_sec)
+        verifier_timeout = (trial._step_verifier_timeout_sec(step) if step is not None
+                            else trial.verifier_timeout_sec)
+        verifier_timeout = verifier_timeout if verifier_timeout is not None else trial.verifier_timeout_sec
+        verifier_mode = (resolve_step_verifier_mode(trial.task.config, step).value if step is not None
+                         else resolve_task_verifier_mode(trial.task.config).value)
+        self.done = asyncio.Event()
         self.in_phase = True
-        self.phase_started.set_result({
-            "workdir": self.workdir, "user": self.user, "agent_timeout_sec": trial.agent_timeout_sec,
-            "setup_timeout_sec": trial.agent_setup_timeout_sec, "verifier_timeout_sec": trial.verifier_timeout_sec,
+        info = {
+            "workdir": self.workdir, "user": self.user, "agent_timeout_sec": phase_timeout,
+            "setup_timeout_sec": trial.agent_setup_timeout_sec, "verifier_timeout_sec": verifier_timeout,
             "build_timeout_sec": trial.environment_build_timeout_sec,
             # Harbor's timer started as it called this run: the phase's absolute end, on this machine's clock
-            "deadline_epoch": self.phase_began + float(trial.agent_timeout_sec) if trial.agent_timeout_sec else None,
+            "deadline_epoch": self.phase_began + float(phase_timeout) if phase_timeout else None,
             "trial_dir": str(trial.paths.trial_dir), "os": str(trial.task.config.environment.os.value),
-            "verifier_mode": resolve_task_verifier_mode(trial.task.config).value, "instruction": instruction,
+            "verifier_mode": verifier_mode, "instruction": instruction,
             "agent_network": str(getattr(plan.agent_phase.network_mode, "value", plan.agent_phase.network_mode)),
             **({"task_mcp_servers": self.task_mcp_servers} if self.task_mcp_servers else {}),
-            "installed": self.installed, "bins": self.bins})
+            "installed": self.installed, "bins": self.bins}
+        if getattr(trial.task, "has_steps", False):
+            info.update({"step": step.name, "step_index": self.current_step_index + 1,
+                         "steps": len(trial.task.config.steps or [])})
+        if not self.phase_waiter.done():
+            self.phase_waiter.set_result(info)
         cancelled = False
         try:
             await self.done.wait()
@@ -768,18 +796,69 @@ class Driver:
         if self.agent_logs and Path(self.agent_logs).is_dir():
             await asyncio.to_thread(safe_copy, Path(self.agent_logs), self.trial.paths.agent_dir, self.secrets)
 
+    def _said(self, kind, message):
+        return {"type": kind, "message": scrubbed(str(message or "").encode(), self.secrets).decode()}
+
+    def _step_payload(self, trial, index: int) -> dict:
+        """One completed step's verdict and directories, as the single-step reply's fields."""
+        steps = trial.task.config.steps or []
+        results = trial.result.step_results or []
+        step = steps[index] if 0 <= index < len(steps) else None
+        done = results[index] if 0 <= index < len(results) else None
+        rewards = done.verifier_result.rewards if done is not None and done.verifier_result is not None else None
+        info = done.exception_info if done is not None else None
+        exception = self._said(info.exception_type, info.exception_message) if info is not None else None
+        later = [self._said(type(e).__name__, str(e)) for e in self.exceptions[self.phase_exceptions_from:]]
+        if step is not None:
+            agent_dir, verifier_dir = (trial.paths.step_agent_dir(step.name),
+                                       trial.paths.step_verifier_dir(step.name))
+            mode = resolve_step_verifier_mode(trial.task.config, step).value
+        else:
+            agent_dir, verifier_dir = trial.paths.agent_dir, trial.paths.verifier_dir
+            mode = resolve_task_verifier_mode(trial.task.config).value
+        return {"rewards": dict(rewards) if rewards else None, "exception": exception, "later": later,
+                "agent_dir": str(agent_dir), "verifier_dir": str(verifier_dir), "verifier_mode": mode,
+                "trial_dir": str(trial.paths.trial_dir),
+                **({"step": step.name, "step_index": index + 1, "steps": len(steps)}
+                   if step is not None else {}),
+                **({"steps_run": len(results)} if step is not None else {})}
+
     async def done_op(self, req: dict) -> dict:
         if self.run_task is None:
             raise RuntimeError("the trial is not started")
         if not self.done.is_set():
             self.agent_logs = req.get("agent_logs")
             self.done.set()
+        index = self.current_step_index
+        self.phase_waiter = asyncio.get_running_loop().create_future()
+        await asyncio.wait({self.run_task, self.phase_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        trial = self.trial
+        if (getattr(trial.task, "has_steps", False) and self.phase_waiter.done()
+                and not self.phase_waiter.cancelled() and not self.run_task.done()):
+            # The step ended and Harbor moved on to the next one, verified the step before it and kept the
+            # environment: reply with this step's verdict and the next phase's instruction/budget.
+            payload = self._step_payload(trial, index if index is not None else 0)
+            payload["next"] = self.phase_waiter.result()
+            return payload
         failed = None
         try:
             await asyncio.shield(self.run_task)
         except BaseException as exc:                     # noqa: BLE001 - the trial itself raised (its finalize)
             failed = exc
-        trial = self.trial
+        if getattr(trial.task, "has_steps", False):
+            results = trial.result.step_results or []
+            index = index if index is not None else len(results) - 1
+            if results and 0 <= index:
+                index = min(index, len(results) - 1)
+                scrub_tree(trial.paths.trial_dir, self.secrets)
+                payload = self._step_payload(trial, index)
+                if payload["exception"] is None:
+                    info = getattr(trial.result, "exception_info", None)
+                    if info is not None:
+                        payload["exception"] = self._said(info.exception_type, info.exception_message)
+                if failed is not None and not payload["rewards"] and payload["exception"] is None:
+                    raise HarborDriverError(f"the trial ended with no verdict: {type(failed).__name__}: {failed}")
+                return payload
         scrub_tree(trial.paths.trial_dir, self.secrets)  # Harbor's scrub ran in its trial; the agent's own too
         try:
             result = json.loads(trial.paths.result_path.read_text())
@@ -790,8 +869,7 @@ class Driver:
         if failed is not None and not rewards and not info:
             raise HarborDriverError(f"the trial ended with no verdict: {type(failed).__name__}: {failed}")
 
-        def said(kind, message):
-            return {"type": kind, "message": scrubbed(str(message or "").encode(), self.secrets).decode()}
+        said = self._said
         exception = said(info.get("exception_type"), info.get("exception_message")) if info else None
         # every exception after the one Harbor kept (it records the first): a verifier that failed after the agent's
         # timeout is read by its own policy
@@ -811,8 +889,8 @@ class Driver:
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
-        if not self.phase_started.done():                # a start waiting on it: answered with the stop
-            self.phase_started.cancel()
+        if not self.phase_waiter.done():                 # a start waiting on it: answered with the stop
+            self.phase_waiter.cancel()
         await end_clients()
         if self.trial is not None:
             scrub_tree(self.trial.paths.trial_dir, self.secrets)

@@ -267,7 +267,7 @@ itself (B).
 | Verifier | Harbor's, in the task's environment (`[verifier] environment_mode`: shared or separate); the judge `hermit.task.verify:environment` reads its verdict | the task's `tests/test.sh`, run by Hermit in the judge's sandbox (`hermit.task.verify:script`, `mode: shared` or `separate`); a task without `tests/` is scored by a judge of the benchmark's own on the host |
 | `task.toml` limits | applied by Harbor; Hermit adds the agent's model hosts to `allowed_hosts` | the agent's timeout and the network applied by Hermit; a task that needs more memory than `environment.resources.memory_mb` is refused; `cpus` is not applied |
 | Harbor at run time | needed (in a venv of its own) | not needed (`hermit/task/directory.py` reads the format) |
-| Not supported yet (refused) | the adapter's tools, the agent's mounts, `prepare` and `collect`, multi-step tasks | files placed in the agent's workspace before it starts, multi-step tasks |
+| Not supported yet (refused) | the adapter's tools, the agent's mounts, `prepare` and `collect` | files placed in the agent's workspace before it starts, multi-step tasks |
 | Examples | `terminal_bench_2_0`, `terminal_bench_2_1`, `terminal_bench_science`, `swebench_verified`, `swebench_pro_v2`, `deepswe`, `algotune`, `labbench`, `officeqa_harbor`, `workbuddy_bench`, `officeqa/gepa/run_codex_harbor.yaml` | `libero`, `robosuite`, `robodojo_sim`, `clbench_*`, `servelearnbench`, `agentdyn`, `agentdojo`, `officeqa` |
 
 The task format is the same, so a task set of B moves to A when its tasks need stricter isolation: give each task's
@@ -450,10 +450,19 @@ verifier mode only: a separate verifier gets its own mounts and the task's confi
 
 Not supported in a Harbor environment yet, and refused rather than dropped: the adapter's tools (the framework's tool
 server runs on this machine), the agent's `mounts`, `prepare` and `collect`, readable mounts, hidden paths or a
-network limit of Hermit's (the task's task.toml says what its environment reaches), and a multi-step task
-(`[[steps]]`, which needs one environment across the Trainer's steps). The credentials an agent command was given are
+network limit of Hermit's (the task's task.toml says what its environment reaches). The credentials an agent command was given are
 scrubbed from the logs Hermit hands the verifier (and, in a local Docker environment, from a CLI's stream there) and
 from the trial's files after the trial.
+
+**Multi-step tasks.** A task with `[[steps]]` and `steps/<name>/{instruction.md, tests/}` is indexed as one row per
+step (`<task>:<step>`, in step order). The run starts one environment for the stream, hands the acting agent the first
+step, ends that step with Harbor's verifier (its own instruction, agent and verifier timeouts, user, network policy,
+verifier mode and `tests/`), and only then begins the next step's agent phase in the same environment. Each row is
+judged by its own step's verifier verdict; the task's `min_reward` gate still ends the remaining steps, whose rows
+are scored zero rather than infra. `run_tasks` and the Trainer keep all rows of a stream in one chunk and in order. A
+step row run on its own through `run_agent` (the Trainer stream is not its turn) ends `stream_order` and is unscored,
+so a method that validates through `run_agent` needs its training set's multi-step tasks excluded or the method's
+own-stream learning only. Agent resume and the adapter's tools remain unsupported in a task's Harbor environment.
 
 | `environment.harbor` | Meaning |
 |---|---|

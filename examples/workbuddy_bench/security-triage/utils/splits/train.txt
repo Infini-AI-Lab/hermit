@@ -1,2 +1,0 @@
-linux-ld-preload-investigation
-windows-dll-proxy-rule-gen

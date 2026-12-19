@@ -15,7 +15,7 @@ agent:
 environment:
   harbor:
     benchmark: ../utils/benchmark.yaml
-    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-security-triage-opencode
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-security-opencode
     environment:
       mounts:
       - type: bind

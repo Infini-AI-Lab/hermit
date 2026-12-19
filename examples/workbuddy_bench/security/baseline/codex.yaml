@@ -3,18 +3,18 @@ data:
   train: ../utils/splits/train.txt
   test: ../utils/splits/all.txt
 agent:
-  base: claude
+  base: codex
   concurrency: 1
   model:
-    name: claude-haiku-5-5
-    login: claude
+    name: gpt-6-luna
+    login: chatgpt
     effort: medium
-  claude:
+  codex:
     web_search: false
 environment:
   harbor:
     benchmark: ../utils/benchmark.yaml
-    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-security-triage-claude
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-security-codex
 judge:
   path: ../../code/utils/judge.py
 template: prompt-only@1.0
@@ -22,7 +22,7 @@ task_info: ../utils/task-info
 evolver:
   name: eval-only
 trainer:
-  run_name: claude-baseline
+  run_name: codex-baseline
   output_dir: runs
 eval:
   repeats: 1

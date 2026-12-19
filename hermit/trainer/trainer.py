@@ -423,7 +423,7 @@ class Trainer:
                 while remaining:
                     # The Evolver's accepted request (checked when it was made), else the order's next tasks.
                     chosen = bool(wanted) and not _without(wanted, remaining)
-                    chunk = list(wanted) if chosen else remaining[:step_size]
+                    chunk = self._training_chunk(remaining, step_size, list(wanted) if chosen else None)
                     remaining = _without(remaining, chunk)
                     step += 1
                     progress = Progress(epoch, step, is_epoch_end=not remaining,
@@ -449,6 +449,24 @@ class Trainer:
         if self.config.data["data"]["shuffle"]:
             random.Random(int(self.config.data["data"]["shuffle_seed"]) + epoch).shuffle(order)
         return order
+
+    def _stream_key(self, tid: str):
+        task = self.data.tasks.get(tid)
+        row = task.public if task is not None else {}
+        if row.get("step") is None:
+            return None
+        return str(row.get("harbor_task") or tid), int(row.get("rollout") or 1)
+
+    def _training_chunk(self, remaining: list[str], step_size: int, wanted: list[str] | None = None) -> list[str]:
+        """The next step's rows: the Evolver's request, else the order's first rows up to `step_size`, with every
+        multi-step task's rows kept whole (its steps need one environment, so a chunk never splits them)."""
+        seed = list(wanted) if wanted is not None else list(remaining[:max(1, int(step_size))])
+        keys = {key for tid in seed if (key := self._stream_key(tid)) is not None}
+        if not keys:
+            return seed
+        chosen = set(seed)
+        chosen.update(tid for tid in remaining if self._stream_key(tid) in keys)
+        return [tid for tid in remaining if tid in chosen]
 
     def _completed_steps(self) -> list[dict]:
         path = self.run_dir / "steps.jsonl"

@@ -62,6 +62,13 @@ def run_one(task: Task | dict, adapter: Path | None, pipeline, judge, environmen
         exc = ValueError(f"task {task.id!r} cannot run in this run's environment: {'; '.join(problems)}")
         return _failed_record(task, given, started, exc, "the pipeline failed")
     if environments is not None:
+        if task.public.get("step") is not None:
+            # A step belongs to its task's stream: the Trainer's run_tasks runs all steps in one environment in
+            # order. A single step called on its own (an Evolver's run_agent) has no turn in that stream.
+            out = _infra_output(task, "stream_order", f"step {task.public.get('step')!r} of "
+                                f"{task.public.get('harbor_task')!r} was called on its own: a multi-step task's steps "
+                                "run together in order", started, ran=False)
+            return _judged(task, given, out, verify, started)
         out = environment_rollout(task, given, adapter, pipeline, environments, started)
         return out if isinstance(out, dict) else _judged(task, given, out, verify, started)
     try:
@@ -82,7 +89,7 @@ def run_one(task: Task | dict, adapter: Path | None, pipeline, judge, environmen
     return _judged(task, given, out, verify, started)
 
 
-def _read(out: RunOutput, env, task: Task, begun: float) -> RunOutput:
+def _read(out: RunOutput, env, task: Task, begun: float, *, verdict: dict | None = None) -> RunOutput:
     """The agent's output with its environment's verdict: the verifier's (verify), or for an adapter that failed before
     any session the agent's result scored 0 with its message (the runner's adapter_failed, context_over_limit), or the
     agent's own word that the run is not its result (`extra.infra`, read by the caller)."""
@@ -98,8 +105,9 @@ def _read(out: RunOutput, env, task: Task, begun: float) -> RunOutput:
         out.extra = {**extra, "verified": verdict, "status": "agent_error", "failure_cause": extra["adapter_failed"],
                      "verifier_reward_raw": None}
         return out
-    logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
-    verdict = env.verify(agent_logs=logs)
+    if verdict is None:
+        logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
+        verdict = env.verify(agent_logs=logs)
     out.extra = {**extra, "verified": verdict, **_status(extra, verdict)}
     if verdict["status"] == "infra":
         out.extra["unscored"] = verdict["failure_cause"] or "infra"
@@ -348,39 +356,224 @@ def _judged(task: Task, given: dict, out: RunOutput, verify, started: float) -> 
             "messages": out.messages, "pipeline_extra": out.extra}
 
 
+def _stream_key(task: Task):
+    """A multi-step row's stream: its task directory and rollout. A single-step row has none."""
+    row = task.public
+    if row.get("step") is None:
+        return None
+    return str(row.get("harbor_task") or task.id), int(row.get("rollout") or 1)
+
+
+def _stream_groups(tasks: list[Task]) -> list[list[Task]]:
+    """Rows in the order given, with each multi-step task's steps kept together and in step order."""
+    groups: list[list[Task]] = []
+    at: dict = {}
+    for task in tasks:
+        key = _stream_key(task)
+        if key is None:
+            groups.append([task])
+        elif key in at:
+            groups[at[key]].append(task)
+        else:
+            at[key] = len(groups)
+            groups.append([task])
+    for group in groups:
+        if _stream_key(group[0]) is not None:
+            group.sort(key=lambda t: int(t.public.get("step_index") or 0))
+    return groups
+
+
+def _zero_output(task: Task, message: str, started: float) -> RunOutput:
+    """A later step the task's earlier step's min_reward gate did not reach: a scored zero, not infra."""
+    verdict = {"reward": 0.0, "rewards": {"reward": 0.0}, "status": "ok", "failure_cause": None,
+               "passed": None, "exception": None, "exception_message": message, "feedback": message}
+    return RunOutput(output={"harbor_task": task.public.get("harbor_task"), "reward": 0.0, "status": "ok"},
+                     log=None, cost_usd=0.0, tokens=0, wall_s=round(time.time() - started, 2),
+                     api_speed={"model_calls": 0},
+                     extra={"status": "ok", "verified": verdict, "verifier_reward_raw": 0.0})
+
+
+def _fill_stream_outputs(rows: list[Task], outs: dict, started: float, mode: str, message: str) -> None:
+    for row in rows:
+        if row.id in outs:
+            continue
+        outs[row.id] = _zero_output(row, message, started) if mode == "zero" else \
+            _infra_output(row, "stream_order", message, started, ran=False)
+
+
+def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environments, started: float):
+    """One run of a multi-step task's rows in one environment, in order: (per-row outputs, the failing output or None)."""
+    import contextlib
+    from hermit.environment.harbor import EnvironmentUnavailable
+    from hermit.environment.harbor_errors import AGENT_PHASE_OVER, pipeline_cause
+    outs: dict[str, RunOutput] = {}
+    admission = getattr(environments, "admission", None)
+    installs = getattr(environments, "installs_for", None)
+    try:
+        with (admission() if admission is not None else contextlib.nullcontext()):
+            try:
+                with environments.session(environments.task_dir(rows[0]), rows[0].id,
+                                          installs(adapter) if installs is not None else None) as env:
+                    for index, task in enumerate(rows):
+                        given, begun, rest = task.given(), time.time(), rows[index + 1:]
+                        label = f"step {task.public.get('step')!r}"
+                        try:
+                            out = _given(pipeline, given, adapter, env, task.private.get("needs") or {})
+                        except LoginFailed:
+                            raise
+                        except Exception as exc:
+                            why = login_failure(exc)
+                            if why is not None:
+                                raise LoginFailed(why) from None
+                            if AGENT_PHASE_OVER in str(exc):
+                                out = RunOutput(output=None, extra={"timed_out": True,
+                                    "session_failed": f"{type(exc).__name__}: {exc}"[-600:]})
+                                try:
+                                    advance = env.advance(agent_logs=None)
+                                    out = _read(out, env, task, begun, verdict=advance["verdict"])
+                                except Exception:
+                                    out = _infra_output(task, "harbor_failed", f"{type(exc).__name__}: {exc}", begun,
+                                                        ran=True, spent=out)
+                                outs[task.id] = out
+                                _fill_stream_outputs(rest, outs, started, "order",
+                                                     f"not reached: {label} ended the stream before its turn")
+                                return outs, (out if out.extra.get("unscored") else None)
+                            if isinstance(exc, OSError):
+                                out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun,
+                                                    ran=True)
+                            else:
+                                read = pipeline_cause(f"{type(exc).__name__}: {exc}")
+                                if read is None:
+                                    out = _infra_output(task, "host_failed",
+                                                        f"the pipeline failed: {type(exc).__name__}: {exc}",
+                                                        begun, ran=True)
+                                else:
+                                    cause, _again = read
+                                    out = _infra_output(task, cause, f"{type(exc).__name__}: {exc}", begun, ran=True)
+                            outs[task.id] = out
+                            _fill_stream_outputs(rest, outs, started, "order",
+                                                 f"not reached: {label} ended the stream before its turn")
+                            return outs, out
+                        extra = out.extra or {}
+                        if extra.get("infra"):
+                            cause = extra["infra"]
+                            out = _infra_output(task, cause, str(extra.get("exception_message") or cause), begun,
+                                                ran=True, spent=out)
+                            outs[task.id] = out
+                            _fill_stream_outputs(rest, outs, started, "order",
+                                                 f"not reached: {label} ended the stream before its turn")
+                            return outs, out
+                        if extra.get("adapter_failed"):
+                            out = _read(out, env, task, begun)
+                            outs[task.id] = out
+                            _fill_stream_outputs(rest, outs, started, "order",
+                                                 f"not reached: {label} ended the stream before its turn")
+                            return outs, None
+                        logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
+                        advance = env.advance(agent_logs=logs)
+                        out = _read(out, env, task, begun, verdict=advance["verdict"])
+                        outs[task.id] = out
+                        if out.extra.get("unscored"):
+                            _fill_stream_outputs(rest, outs, started, "order",
+                                                 f"not reached: {label} ended the stream before its turn")
+                            return outs, out
+                        if advance["final"]:
+                            if rest:
+                                status = (advance["verdict"] or {}).get("status")
+                                _fill_stream_outputs(
+                                    rest, outs, started, "zero" if status == "ok" else "order",
+                                    "not reached: the task's earlier step ended the stream")
+                            return outs, None
+                    return outs, None
+            except EnvironmentUnavailable as exc:
+                if exc.cause == "stopped":
+                    raise LoginFailed(str(exc)) from None
+                outs = {row.id: _infra_output(row, exc.cause, str(exc), started, ran=False) for row in rows}
+                return outs, outs[rows[0].id]
+    except EnvironmentUnavailable as exc:                   # the admission or the session's start
+        if exc.cause == "stopped":
+            raise LoginFailed(str(exc)) from None
+        outs = {row.id: _infra_output(row, exc.cause, str(exc), started, ran=False) for row in rows}
+        return outs, outs[rows[0].id]
+
+
+def _run_stream(rows: list[Task], adapter: Path | None, pipeline, judge, environments, started: float) -> list[dict]:
+    """A multi-step task's rows in one environment, in order, each judged on its own native verifier result; infra
+    retries run the whole stream again in a fresh environment."""
+    from hermit.agent.model.usage import Attempts
+    verify = judge if getattr(judge, "takes_task", False) else judge_verifier(judge)
+    retries = Retries(environments)
+    attempts = {row.id: Attempts() for row in rows}
+    total = int(rows[0].public.get("steps") or len(rows))
+    indices = [int(row.public.get("step_index") or 0) for row in rows]
+    if len(rows) != total or indices != list(range(1, total + 1)):
+        message = (f"a multi-step task's {total} steps must run together in order; got step indices {indices}")
+        outs = {row.id: _infra_output(row, "stream_order", message, started, ran=False) for row in rows}
+        return [_judged(row, row.given(), outs[row.id], verify, started) for row in rows]
+    while True:
+        if retries.stopping is not None and retries.stopping.is_set():
+            raise LoginFailed("the run ended (a lost sign-in or the account's limit) before the stream started")
+        outs, retry_out = _stream_attempt(rows, adapter, pipeline, environments, started)
+        for row in rows:
+            _scrub_log(outs[row.id])
+            attempts[row.id].add(outs[row.id])
+        if retry_out is None:
+            break
+        state, wait = retries.next(retry_out, False, False)
+        if state in (DONE, STOP):
+            break
+        message = str(retry_out.extra.get("exception_message") or "")
+        print(f"hermit {rows[0].public.get('harbor_task')}: not the agent's result ({retry_out.extra.get('unscored')}: "
+              f"{message[:300]}); again in {wait:.0f} s ({retries.counted}/{retries.retries})", file=sys.stderr,
+              flush=True)
+        if not wait:
+            continue
+        if retries.stopping is not None:
+            if retries.stopping.wait(wait):
+                break
+        else:
+            _sleep(wait)
+    return [_judged(row, row.given(), attempts[row.id].output(), verify, started) for row in rows]
+
+
 def run_tasks(tasks: list[Task | dict], adapter: Path | None, pipeline, judge, *, concurrency: int,
               budget: Budget | None = None, part: str = "rollout", environments=None) -> list[dict]:
     """All tasks, in the given order. Raises BudgetExceeded (after in-flight tasks end) when a hard budget is hit.
-    `environments`: the task set's own environments (run_one)."""
+    `environments`: the task set's own environments (run_one); a multi-step task's rows run together in one
+    environment, in step order, each judged by its own verifier result."""
     results: dict[str, dict] = {}
     stop = threading.Event()
 
-    def work(task):
+    def work(group):
         if stop.is_set():
-            return None
+            return []
         try:
-            record = run_one(task, adapter, pipeline, judge, environments)
+            if len(group) == 1 and _stream_key(group[0]) is None:
+                records = [run_one(group[0], adapter, pipeline, judge, environments)]
+            else:
+                records = _run_stream(group, adapter, pipeline, judge, environments, time.time())
         except LoginFailed:
             stop.set()                                   # the tasks waiting would fail the same way
             if environments is not None and getattr(environments, "stopping", None) is not None:
                 environments.stopping.set()              # and no disk gate or pause before a run again waits on
             raise
-        if budget is not None:
-            budget.add(part, usd=record["cost_usd"] or 0.0, tokens=record["tokens"] or 0)
-            if record["cost_usd"] is None:
-                with budget._lock:
-                    budget.unknown_cost_calls += 1
-            if budget.exceeded():
-                stop.set()
-        return record
+        for record in records:
+            if budget is not None:
+                budget.add(part, usd=record["cost_usd"] or 0.0, tokens=record["tokens"] or 0)
+                if record["cost_usd"] is None:
+                    with budget._lock:
+                        budget.unknown_cost_calls += 1
+                if budget.exceeded():
+                    stop.set()
+        return list(zip([task.id for task in group], records))
 
     tasks = [as_task(t) for t in tasks]
+    groups = _stream_groups(tasks) if environments is not None else [[t] for t in tasks]
     with ThreadPoolExecutor(max_workers=max(1, int(concurrency))) as pool:
-        futures = {pool.submit(work, t): t.id for t in tasks}
+        futures = {pool.submit(work, group): group for group in groups}
         for future in as_completed(futures):
-            record = future.result()
-            if record is not None:
-                results[futures[future]] = record        # by the task's id: a record keeps the row's own
+            for task_id, record in future.result() or []:
+                results[task_id] = record                # by the task's id: a record keeps the row's own
     if stop.is_set() and budget is not None:
         raise BudgetExceeded(budget.exceeded() or "budget reached")
     return [results[t.id] for t in tasks if t.id in results]
