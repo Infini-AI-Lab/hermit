@@ -9,7 +9,8 @@ judge routes; see [validation](VALIDATION.md) for the measured coverage and rema
 The Web and Office verifier requires a job-scoped proxy in verifier.env via WORKBUDDY_VERIFIER_LLM_BASE_URL,
 WORKBUDDY_VERIFIER_LLM_MODEL and WORKBUDDY_VERIFIER_LLM_API_KEY. Only use a non-secret model alias as the proxy
 key. Keep real credentials on the proxy, outside the run and its logs. These example configs do not supply a proxy.
-Security is outside this example. Review [Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
+The separate [Security triage view](security-triage/README.md) retains ten reviewed tasks and their native
+deterministic scorers; it does not cover the full Security 60. Review [Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
 including its EU restriction and third-party terms. The release stays outside this checkout.
 
 ## Setup
@@ -33,13 +34,26 @@ python "$W/utils/grouped.py"
 The preparer fetches one pinned archive, verifies SHA-256 and extracts only the outer archive.
 Use `--archive /path/to/wb-bench-code-v1.0.tar.gz` for a local copy or
 `--cache /parent/of/wb-bench-code-v1.0` to reuse a pristine extracted release. Re-run before evaluation
-to check the task lock and the contents of dataset.toml and shared/ again. Keep the full tree intact.
+to check the task lock and the contents of dataset.toml and shared/ again. Keep the Code/Office/Web tree intact.
 The same commands with `office` or `web` prepare their data. Run grouped.py only for Code.
+`security-triage` prepares its explicit ten-task view, extracting only the reviewed tasks from the Security archive.
 
 For an API service, use an existing [model backend](../../../docs/guides/model-backends.md) and replace
 agent.model with its backend/model reference, without a subscription login. The Linux validation used
 an API backend for gpt-6-luna and a read-only mount of Codex 0.178.0. A shared Docker server whose default
 address pools are exhausted needs an explicit, distinct subnet for each task, supplied by a Compose overlay.
+
+Each subset also has `baseline/opencode.yaml`, pinned to OpenCode 2.2.6 with an API model reference and no login.
+Download `opencode-linux-x64.tar.gz` from the [official release](https://github.com/anomalyco/opencode/releases/tag/v2.2.6),
+verify SHA-256 `08bb21d6326ce740d91cce7ebe88a6536933f6e1e30353b91a06b01f25da306c`, and extract the binary
+to a directory outside the checkout. Set `WORKBUDDY_OPENCODE_DIR` to that directory; the config mounts it read-only
+at `/opt/hermit-opencode`. Harbor 0.25's native npm installer targets 1.x and cannot install this 2.2 release.
+An already provisioned image can instead supply the binary path through `agent.opencode.bin`.
+The shared Base Agent checks the remote version, stages its isolated HOME/XDG configuration,
+passes the prompt on stdin and collects the event stream and session database for usage accounting. OpenCode's
+adapter context and skills are deployed in the task workspace, retaining any AGENTS.md already in the image.
+Remote adapter tools remain unsupported. If a timeout prevents retrieval of the database, usage includes only
+the calls reported by the stream and can omit compactions. Set the model backend to your service before running.
 
 For Web, prepare also generates a browser build overlay under web/utils/runtime, which its benchmark.yaml uses.
 Its unpinned Playwright driver now needs libatomic1 before the browser installer can run. All 70 task files stay

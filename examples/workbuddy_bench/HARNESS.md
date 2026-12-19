@@ -2,13 +2,15 @@
 
 Hermit's existing loop remains: an adapter is rendered for an acting agent, Harbor runs the task and verifier,
 the judge produces learning feedback, and SkillOpt proposes an adapter whose validation score gates promotion.
-This example adds a task integration and diagnostics, without modifying the Trainer, sandbox or learning method.
+This example adds a task integration and diagnostics. Shared CLI execution now supports OpenCode in a remote task
+environment, and SkillOpt checks validation results before aggregating or caching them.
 
 ## Implemented safeguards
 
 | Observation from execution | Example behavior | Why it matters for iteration |
 | --- | --- | --- |
 | A verifier can fail yet emit a numeric zero | The bridge rejects `judge_error` and failed Web model-judge stages | The learner must not optimize against a broken grading route |
+| A rollout tool retains placeholder zeros after infrastructure failure | SkillOpt refuses incomplete or unscored validation batches before caching | An unavailable candidate score must not become a performance rejection |
 | `build_error` covers both dependency failures and malformed submissions | Preserve the native score and flag `review_build` for inspection | Blanket retries or blanket exclusions would change the sample and its score |
 | The Trainer records more than the judge's returned feedback | The example judge strips private verifier data from `pipeline_extra`, too | Hiding only the feedback string would still expose tests and diagnostic evidence |
 | A higher mean can hide regressions and extra cost | `utils/compare.py` pairs complete validation runs and reports regressed tasks, lost full credit, tokens and task time | These diagnostics complement SkillOpt's existing gate; they do not replace it |
@@ -24,9 +26,14 @@ the observed failures. The grouped partition does not undo that exposure.
 The actual Linux SkillOpt smoke completed analysis and candidate generation under required bubblewrap isolation.
 A later audit found that candidate validation failed before producing a scored actor result: `judge_error`,
 `outcome.status=infra`, `failure_cause=sandbox_failed`. SkillOpt cached the placeholder zero and rejected the
-candidate against an initial valid reward of 0.9091. The decision path ran, but candidate quality is unknown.
+candidate against an initial valid reward of 0.9091. That attempt supplies no candidate performance estimate.
 This corrects the earlier claim that this smoke verified a valid negative performance comparison. A validity
-check must also apply where validation results enter the optimizer and its cache.
+check now also applies where validation results enter the optimizer and its cache. Regression tests cover the
+failed-record path, missing/duplicate tasks, non-finite scores, retry after failure, and legitimate zero scores.
+This fixes the failure handling. A subsequent frozen-candidate recheck produced valid initial/candidate rewards
+of 0.8182/0.9091 on the same single validation task, and the repaired soft-score gate accepted the candidate.
+Both instructions were kept unchanged from the original run. This supplies a valid comparison at the failed
+boundary, not evidence of general improvement; the original initial score was 0.9091, illustrating run variation.
 
 An earlier two-task self-check pilot varied substantially across repeated runs and used more tokens. It is not
 evidence for making the self-check prompt the default. In particular, a score change on a task with an unresolved
@@ -54,4 +61,5 @@ validation regressions and cost alongside the mean, then repeat promising compar
 An unseen task set selected independently of this full-release run is needed for a generalization claim.
 
 Framework-level typed grading failures and artifact-replay receipts would make these safeguards reusable across
-benchmarks. They remain proposals: this contribution keeps the fixes inside the example and makes no core API change.
+benchmarks. Those richer interfaces remain proposals; this contribution adds a validation guard to SkillOpt's
+existing scoring boundary without changing the Trainer's result format.

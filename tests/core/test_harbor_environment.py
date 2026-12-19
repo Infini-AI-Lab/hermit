@@ -261,6 +261,118 @@ def test_codex_runs_where_a_remote_environment_runs_its_commands(tmp_path, monke
     assert "the-key" not in json.dumps(env.uploads)
 
 
+@pytest.mark.parametrize("totals", ["available", "unavailable", "linked-parent"])
+def test_opencode_runs_in_a_remote_environment_and_counts_compaction_usage(tmp_path, monkeypatch, totals):
+    """Replay OpenCode 2.2.6 at the CLI boundary, including the database totals absent from its stream."""
+    import sqlite3
+    from hermit.agent.base.interface import make
+    from hermit.agent.model.backends import bind_agent_params, registry
+    monkeypatch.setenv("FAKE_KEY", "the-key")
+    monkeypatch.setenv("HERMIT_HOMES", str(tmp_path / "homes"))
+    stream = (Path(__file__).resolve().parents[1] / "fixtures/opencode/success.jsonl").read_text()
+    session_id = json.loads(stream.splitlines()[0])["sessionID"]
+    database = tmp_path / "totals.db"
+    with sqlite3.connect(database) as c:
+        c.execute("CREATE TABLE session_v2 (id text, tokens_input integer, tokens_output integer, "
+                  "tokens_reasoning integer, tokens_cache_read integer, tokens_cache_write integer)")
+        c.execute("INSERT INTO session_v2 VALUES (?, 4400, 90, 30, 2600, 0)", (session_id,))
+        c.execute("CREATE TABLE session_message (session_id text, type text)")
+        c.execute("INSERT INTO session_message VALUES (?, 'compaction')", (session_id,))
+
+    class WithTotals(Recorded):
+        def download(self, source, target):
+            if totals != "unavailable" and source.endswith("/data/opencode/opencode.db"):
+                shutil.copyfile(database, target)
+                return Path(target)
+            return super().download(source, target)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    old = tmp_path / "old-totals"
+    (old / "opencode").mkdir(parents=True)
+    shutil.copyfile(database, old / "opencode/opencode.db")
+    with sqlite3.connect(old / "opencode/opencode.db") as c:
+        c.execute("UPDATE session_v2 SET tokens_input = 99000")
+    if totals == "linked-parent":
+        (home / "data").symlink_to(old, target_is_directory=True)
+    else:
+        shutil.copytree(old, home / "data")
+    old_bytes = (old / "opencode/opencode.db").read_bytes()
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "api_key_env": "FAKE_KEY", "apis": ["chat"]}}))
+    env = WithTotals(tmp_path, lambda c: ExecResult(0, stream) if session_of(c) else
+                     ExecResult(0, "/root/.nvm/versions/node/v22/bin/opencode\n")
+                     if probe_of(c) else ExecResult(0, "opencode v2.2.6\n")
+                     if c[-1:] == ["--version"] else ExecResult(0, ""))
+    out = make("opencode", {**params, "version": "2.2.6", "web_search": False,
+                            "home": str(home)}).run("fix it", environment=env)
+    assert out.reply == "the answer" and out.extra["served"] and out.extra["isolation"] == "remote"
+    [usage] = out.usage
+    expected = (4000, 1600, 80, 4) if totals == "unavailable" else (7000, 2600, 120, 5)
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.calls) == expected
+    assert not (home / "data").is_symlink() and (old / "opencode/opencode.db").read_bytes() == old_bytes
+    assert not any("install" in c for c in env.calls)
+    session = next(c for c in env.calls if session_of(c.get("command", [])))
+    assert session["stdin"] == "fix it" and session["cwd"] == "/app"
+    assert session["command"][4] == "/root/.nvm/versions/node/v22/bin/opencode"
+    assert session["env"]["XDG_DATA_HOME"] == "/installed-agent/hermit-home/data"
+    assert session["env"]["FAKE_KEY"] == "the-key"
+    assert "the-key" not in json.dumps(env.uploads)
+
+
+@pytest.mark.parametrize("version", ["1.2.27", "2.2.5", "no version"])
+def test_a_remote_opencode_session_refuses_an_incompatible_release_before_starting(tmp_path, version):
+    from hermit.agent.base.interface import make
+    from hermit.agent.model.backends import bind_agent_params, registry
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "key_required": False, "apis": ["chat"]}}))
+    env = Recorded(tmp_path, lambda _: ExecResult(0, version))
+    agent = make("opencode", {**params, "bin": "/opt/opencode", "version": "2.2.6", "web_search": False,
+                              "home": str(tmp_path / "home")})
+    with pytest.raises(Unsupported, match="remote OpenCode requires"):
+        agent.run("go", environment=env)
+    assert not any(session_of(c.get("command", [])) for c in env.calls)
+
+
+def test_a_remote_opencode_adapter_keeps_the_images_context_and_its_skills(tmp_path, monkeypatch):
+    """The acting-agent entry point must stage an adapter without claiming native OpenCode hook support."""
+    from hermit.agent.acting.workspace import CliAgent, IMAGE_MARK
+    from hermit.agent.model.backends import bind_agent_params, registry
+    monkeypatch.setenv("HERMIT_HOMES", str(tmp_path / "homes"))
+    root = Path(__file__).resolve().parents[2]
+    adapter = tmp_path / "adapter"
+    shutil.copytree(root / "hermit/adapter/templates/prompt_only", adapter)
+    (adapter / "ADAPTER.md").write_text("Check the produced files.")
+    (adapter / "exports.yaml").write_text("context: ADAPTER.md\nskills: skills\n")
+    skill = adapter / "skills/verify-output"
+    skill.mkdir(parents=True)
+    shutil.copyfile(root / "docs/_examples/file_adapter/skills/verify-output/SKILL.md", skill / "SKILL.md")
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "key_required": False, "apis": ["chat"]}}))
+    stream = (root / "tests/fixtures/opencode/success.jsonl").read_text()
+
+    def answer(command):
+        if session_of(command):
+            return ExecResult(0, stream)
+        if command[-1:] == ["--version"]:
+            return ExecResult(0, "opencode v2.2.6\n")
+        if command[:2] == ["sh", "-c"] and "cat -- AGENTS.md" in command[2]:
+            return ExecResult(0, IMAGE_MARK + "Image-specific guidance.")
+        return ExecResult(0, "")
+
+    env = Recorded(tmp_path, answer)
+    agent = CliAgent({**params, "backend": "opencode", "web_search": False, "bin": "/opt/opencode",
+                      "workspaces": str(tmp_path / "ws")}, tmp_path)
+    out = agent.run({"id": "t", "instruction": "go"}, adapter, environment=env)
+    assert out.output == "the answer" and out.extra["deployed"]["hooks"] is False
+    context = env.uploads["/app/AGENTS.md"]
+    assert "Check the produced files." in context and "Image-specific guidance." in context
+    session = next(c for c in env.calls if session_of(c.get("command", [])))
+    held = json.loads(session["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert held["permission"]["skill"] == {"*": "deny", "verify-output": "allow"}
+    assert agent.installs(adapter) == []             # 2.2 uses the release binary; Harbor 0.25 installs npm 1.x
+
+
 def test_a_remote_session_refuses_what_the_environment_cannot_keep(tmp_path):
     from hermit.agent.base.interface import make
     from hermit.agent.base.tool import Tool

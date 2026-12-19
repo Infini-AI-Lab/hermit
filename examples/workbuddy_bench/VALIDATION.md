@@ -125,5 +125,62 @@ python -m pytest examples/workbuddy_bench/utils/tests tests/core/test_harbor_exa
   platform failures; the three targeted platform checks subsequently passed on Linux.
 
 Still unverified: identical-artifact replay under upstream Harbor 0.18, Claude Code execution, and the complete
-shipped multi-epoch SkillOpt run. OpenCode, Security 60 and Slides are outside this integration. No benchmark
+shipped multi-epoch SkillOpt run. Full Security 60 and Slides are outside this integration. No benchmark
 improvement, cross-model ranking or paper-baseline equivalence is claimed.
+
+## Follow-up: remote OpenCode and validation failure handling
+
+OpenCode now runs through the same Base Agent/acting-agent path in a Harbor environment. The configs mount the
+official OpenCode 2.2.6 release binary read-only. Its Linux x64 archive was checked against the release SHA-256
+`08bb21d6326ce740d91cce7ebe88a6536933f6e1e30353b91a06b01f25da306c`.
+Harbor 0.25's native npm installer does not provide that release, so the integration requires a provisioned binary
+and checks its version before starting. The remote path also preserves image context and accounts for compactions
+when the session database can be retrieved. A missing database leaves stream-only usage, not a zero-filled total.
+
+- Real Linux OpenCode / `gpt-6-luna`, medium effort, no adapter: one Code smoke task, native reward **0.5**, zero
+  infrastructure errors. This is a runtime smoke, not an OpenCode benchmark baseline. Pricing was not configured,
+  so cost remains unknown.
+- Real OpenCode CLI against the scripted loopback model: **4 passed**, covering model/tools, acting-adapter tools,
+  sandbox execution and compaction accounting. These tests use no paid provider.
+- The earlier native-installer download failure and the version-format rejection were retained as failed attempts.
+  Neither is treated as a scored zero. The completed smoke uses a fresh run identity.
+- The repaired SkillOpt gate re-evaluated the **frozen historical initial and candidate instructions** on the same
+  single validation task with matching resource caps and separate, explicit Docker subnets. Both scored validly:
+  initial **0.8182**, candidate **0.9091**; the soft-score gate returned `accept_new_best` and cached two valid
+  scores. No new candidate generation or test-split evaluation was performed. The historical initial run scored
+  0.9091; this variation and the one-task sample rule out a general efficacy conclusion.
+- Regression tests reproduce invalid-batch caching before the fix, preserve genuine zero scores, permit a fresh
+  attempt after a failed batch and exercise the actual Trainer failure path. A broken verifier now fails that
+  step without recording a performance rejection or promoting the candidate.
+
+The reviewed Security triage view is **10/60 tasks**, with native deterministic scoring and no CompositeVerifier.
+Its task bytes are unchanged and its separate split is 2/1/7. Full Security coverage is not claimed.
+
+- One real Linux Codex / `gpt-6-luna` native-scorer smoke completed with reward **0.8144** and **zero infrastructure
+  errors**. The two earlier pre-agent setup failures are retained and are not scored attempts.
+- The backend's fixed kernel-probe image and unmodified, content-hashed Harbor egress-controller image were
+  cached before the completed run. The controller was built from Harbor 0.25's original context and pinned base
+  digest, then transferred to Linux; no task or network-policy file was modified. This avoids the worker's failing
+  public image mirror without replacing the isolation mechanism.
+- A separate diagnostic made **no model calls**: an endpoint reachable from the host was blocked in the task's
+  allowlist phase while PyPI returned 200; after invoking the native controller's `deny-all` command, both were
+  blocked. Its empty submission and reward are excluded from the solver baseline.
+
+Follow-up regression checks:
+
+- Linux `python -m pytest tests examples -q --tb=short --maxfail=8`: **2353 passed, 257 skipped, 7 failed**.
+  All seven failing test IDs fail again on an unmodified `77b8102` archive in the same environment: the fixed-path
+  permission test, missing optional RRSI/Harness2 dependencies, and three host-proxy tests. This is not a passing
+  full-suite result.
+- `python -m pytest --changed --collect-only -q` selected **2613 tests** locally. Shared Base Agent/acting changes
+  select every method group. Platform/dependency differences affect collection counts across machines.
+- Updated example/optimizer checks: **57 passed, 3 skipped** on macOS; the new remote OpenCode checks also passed.
+- Final focused regressions: **59 passed, 4 skipped**; the skips require a local OpenCode binary and are covered
+  separately by the four real-CLI tests on Linux.
+- The offline first-training check/train/eval completed two training steps and scored **1.0 on two test tasks**,
+  zero model cost. On macOS this used `best_effort` confinement and is only a functional development check.
+- Documentation build and `git diff --check` passed. The post-publication independent review is pending.
+
+Claude Code's real-provider path remains unverified: the available model service returned HTTP 403 to standard
+Messages-API probes with both API-key and Bearer authentication. No protocol conversion or substitute baseline was
+used. An authorized Messages endpoint or Claude login is required for that check.

@@ -143,6 +143,11 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- WorkBuddy v1.0 Code, Office and Web integrations, with pinned releases, baseline configs, scalar learning
+  feedback and a separate reviewed ten-task Security triage view using native scorers.
+- OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
+  deployment and session-database usage accounting.
+
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
   `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and
@@ -516,6 +521,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   readers set it): a usage that has any keeps an unknown cost, not the price of the tokens reported.
 
 ### Fixed
+
+- SkillOpt no longer aggregates or caches failed-judge, infrastructure, incomplete or non-finite validation
+  results as candidate scores. A failed validation fails the step and remains retryable; scored zeros still count.
 
 - The CL-Bench examples needed two private repositories (#146, #151). They now run from the public
   continual-learning-bench at `5f8c50e` with `examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch` applied:

@@ -16,7 +16,10 @@ from examples.workbuddy_bench.utils.prepare import BASE, RELEASE, prepare, share
 def test_each_release_has_complete_disjoint_partitions(subset):
     folder = BASE / subset / "utils"
     benchmark = yaml.safe_load((folder / "benchmark.yaml").read_text())
-    assert benchmark["verifier"]["import_path"] == "hermit_workbuddy:WorkBuddyVerifier"
+    if subset == "security-triage":
+        assert not benchmark.get("verifier", {}).get("import_path")
+    else:
+        assert benchmark["verifier"]["import_path"] == "hermit_workbuddy:WorkBuddyVerifier"
     tasks = set(json.loads((folder / "dataset.lock").read_text())["tasks"])
     assert len(tasks) == RELEASE[subset][0]
     splits = folder / "splits"
@@ -53,6 +56,38 @@ def test_a_corrupt_archive_is_refused_before_extraction(tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         prepare("code", tmp_path, archive)
     assert not (tmp_path / "wb-bench-code-v1.0").exists()
+
+
+def test_security_preparation_extracts_only_the_reviewed_task_view(tmp_path, monkeypatch):
+    """Exercise the real archive reader: other task payloads must never enter the prepared view."""
+    import hashlib
+    import tarfile
+    from examples.workbuddy_bench.utils import prepare as preparation
+    source = tmp_path / "source/wb-bench-sec-v1.0"
+    source.mkdir(parents=True)
+    (source / "README.md").write_text("Fixture release\n")
+    allowed = "linux-ld-preload-investigation"
+    for name in (allowed, "not-reviewed"):
+        task = source / "tasks" / name
+        task.mkdir(parents=True)
+        (task / "task.toml").write_text('[metadata]\ncategory="triage"\n')
+        (task / "instruction.md").write_text("Inspect the supplied incident logs.\n")
+    archive = tmp_path / "release.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(source, arcname=source.name)
+    monkeypatch.setattr(preparation, "BASE", tmp_path / "example")
+    monkeypatch.setattr(preparation, "SECURITY_TRIAGE", frozenset({allowed}))
+    monkeypatch.setitem(preparation.RELEASE, "security-triage",
+                        (1, hashlib.sha256(archive.read_bytes()).hexdigest(), shared_digest(source)))
+    target = tmp_path / "wb-bench-security-triage-v1.0"
+    preparation.unpack(archive, target, "security-triage")
+    assert (target / "tasks" / allowed / "instruction.md").read_bytes() == \
+        (source / "tasks" / allowed / "instruction.md").read_bytes()
+    assert not (target / "tasks/not-reviewed").exists()
+    (target / "tasks/not-reviewed").mkdir()
+    (target / "tasks/not-reviewed/task.toml").write_text("")
+    with pytest.raises(ValueError, match="reviewed task allowlist"):
+        preparation.check_tree(target, "security-triage")
 
 
 def test_changed_plugins_and_links_cannot_match_the_release(tmp_path):

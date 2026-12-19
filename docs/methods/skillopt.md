@@ -62,6 +62,11 @@ Ordinary gating requires strict improvement, so ties reject. The
 [pinned upstream gate implementation](https://github.com/microsoft/SkillOpt/blob/79124b37e9a6371e13b753f8bcd7adb1e493ade1/skillopt/evaluation/gate.py)
 defines that comparison. Disabling `use_gate` does not save the validation calls in this integration.
 Validation is cached by skill content, while final promotion deliberately refreshes the final candidate's score.
+Before a newly evaluated score enters that cache, every requested validation task must return exactly one scored
+result with finite hard/soft inputs. A missing, duplicate, unexpected, failed-judge or infrastructure result fails
+the step without caching a candidate score; another call can try again. Valid zero scores and benchmark-scored
+actor failures remain in the denominator. A failed validation is not a performance rejection. Earlier run states
+are not repaired retroactively: use a fresh run after correcting an invalid validation record.
 
 ### Budget the epoch boundary
 
