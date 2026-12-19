@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -95,3 +96,61 @@ def test_web_failed_judge_stage_cannot_be_a_zero_score(bridge, tmp_path):
         'stages': [{'name': 'llm_judge', 'exit_code': 1, 'ignored_nonzero': True}]}}))
     with pytest.raises(RuntimeError, match='model judge failed'):
         asyncio.run(verifier.verify())
+
+
+@pytest.mark.parametrize('exit_code', [0, 1])
+@pytest.mark.parametrize('task,packages', [
+    ('bug_fix-medium-incorrect_linenos_on_fstring', 'pytest==8.3.4 pytest-xdist==3.6.1'),
+    ('feature-medium-add_support_for_dependencies', 'pytest==7.4.4 anyio==3.7.1 trio==0.22.2'),
+])
+def test_affected_tasks_restore_compatible_dependencies_before_grading(bridge, tmp_path, exit_code, task, packages):
+    calls=[]
+
+    async def execute(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(return_code=exit_code)
+
+    verifier=bridge.WorkBuddyVerifier()
+    verifier.task=SimpleNamespace(paths=SimpleNamespace(task_dir=tmp_path/'tasks/black'),
+                                  config=SimpleNamespace(metadata={'source_case':task}))
+    verifier.environment=SimpleNamespace(exec=execute)
+    verifier.trial_paths=SimpleNamespace(verifier_dir=tmp_path)
+    verifier.result=SimpleNamespace(rewards={'reward':1.0})
+    (tmp_path/'score.json').write_text('{"test_status":"full_pass"}')
+    if exit_code:
+        with pytest.raises(RuntimeError, match='dependency setup failed'):
+            asyncio.run(verifier.verify())
+    else:
+        assert asyncio.run(verifier.verify()).rewards['reward']==1.0
+    assert len(calls)==1 and calls[0][0].endswith(packages)
+    assert calls[0][1]['cwd']=='/'
+
+
+def test_pre_injection_snapshot_preserves_the_submitted_test_changes(bridge, tmp_path):
+    """The pinned rule.py prepare command omitted a file its own tests read."""
+    workspace = tmp_path / 'workspace'
+    logs = tmp_path / 'logs'
+    workspace.mkdir()
+    logs.mkdir()
+    subprocess.run(['git', 'init', '-q', str(workspace)], check=True)
+    test_file = workspace / 'tests/test_feature.py'
+    test_file.parent.mkdir()
+    test_file.write_text('original\n')
+    subprocess.run(['git', 'add', '-A'], cwd=workspace, check=True)
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                    'commit', '-qm', 'initial'], cwd=workspace, check=True)
+    test_file.write_text('submitted test\n')
+
+    async def execute(command, **kwargs):
+        command = command.replace('/logs/verifier', str(logs))
+        subprocess.run(['bash', '-ec', command], cwd=workspace, check=True, capture_output=True)
+
+    sync = bridge._Sync(SimpleNamespace(exec=execute), snapshot_patch=True)
+    asyncio.run(sync.exec('git add -A\n'
+                          'git diff --staged > /logs/verifier/agent.patch 2>/dev/null || true\n'
+                          'git reset >/dev/null 2>&1 || true'))
+    test_file.write_text('injected private test\n')
+    snapshot = (logs / 'pre_injected_agent.patch').read_text()
+    assert '+submitted test' in snapshot
+    assert 'injected private test' not in snapshot
+    assert snapshot == (logs / 'agent.patch').read_text()

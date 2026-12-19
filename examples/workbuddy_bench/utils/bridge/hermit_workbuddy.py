@@ -8,15 +8,38 @@ from types import SimpleNamespace
 from workbuddy_bench.judge import CompositeVerifier
 
 
+# Compatibility repairs for the pinned release's unbounded test dependencies.
+# Install only after acting, and only for the affected task; keep patches and
+# assertions unchanged. See VALIDATION.md for reference/frozen-patch replays.
+_VERIFIER_DEPENDENCIES = {
+    "bug_fix-medium-incorrect_linenos_on_fstring": "pytest==8.3.4 pytest-xdist==3.6.1",
+    "feature-medium-add_support_for_dependencies": "pytest==7.4.4 anyio==3.7.1 trio==0.22.2",
+}
+_PATCH_SNAPSHOT_TASKS = {
+    "bug_fix-medium-incorrect_linenos_on_fstring",
+    "feature-hard-fallback_signers_and_switch",
+    "feature-medium-add_support_for_dependencies",
+}
+
+
 class _Sync:
     """Request an explicit result transfer even on Docker Desktop mounts."""
     capabilities = SimpleNamespace(mounted=False)
 
-    def __init__(self, environment):
+    def __init__(self, environment, *, snapshot_patch=False):
         self.environment = environment
+        self.snapshot_patch = snapshot_patch
 
     def __getattr__(self, name):
         return getattr(self.environment, name)
+
+    async def exec(self, command, **kwargs):
+        # Tencent issue #31: the release's prepare command captures agent.patch
+        # but omits the pre-injection copy required by three tasks' tests.
+        capture = "git diff --staged > /logs/verifier/agent.patch 2>/dev/null || true"
+        if self.snapshot_patch and capture in command:
+            command = command.replace(capture, capture + "\ncp /logs/verifier/agent.patch /logs/verifier/pre_injected_agent.patch")
+        return await self.environment.exec(command=command, **kwargs)
 
     async def download_dir(self, source_dir, target_dir):
         if str(source_dir).rstrip("/") != "/logs/verifier":
@@ -58,8 +81,16 @@ class WorkBuddyVerifier(CompositeVerifier):
             route = {**(self.verifier_env or {}), **(self.override_env or {})}
             if not all(route.get("WORKBUDDY_VERIFIER_LLM_" + key) for key in ("MODEL", "API_KEY", "BASE_URL")):
                 raise RuntimeError("A verifier-only WorkBuddy judge proxy is required")
+        metadata = getattr(getattr(self.task, 'config', None), 'metadata', {}) or {}
+        packages = _VERIFIER_DEPENDENCIES.get(metadata.get('source_case'))
+        if packages:
+            setup = await self.environment.exec(
+                "python -m pip install --disable-pip-version-check -q " + packages,
+                cwd='/', user='root', timeout_sec=180)
+            if setup.return_code != 0:
+                raise RuntimeError('WorkBuddy verifier dependency setup failed')
         environment = self.environment
-        self.environment = _Sync(environment)
+        self.environment = _Sync(environment, snapshot_patch=metadata.get('source_case') in _PATCH_SNAPSHOT_TASKS)
         try:
             result = await super().verify()
         finally:
