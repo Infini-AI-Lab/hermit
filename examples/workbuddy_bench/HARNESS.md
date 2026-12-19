@@ -21,9 +21,12 @@ the observed failures. The grouped partition does not undo that exposure.
 
 ## What was learned about optimization
 
-The actual Linux SkillOpt smoke completed its analysis, candidate generation and validation gate under required
-bubblewrap isolation. Its candidate was rejected and the initial adapter retained. This verifies the iteration
-path, including a negative promotion decision, rather than establishing an improvement.
+The actual Linux SkillOpt smoke completed analysis and candidate generation under required bubblewrap isolation.
+A later audit found that candidate validation failed before producing a scored actor result: `judge_error`,
+`outcome.status=infra`, `failure_cause=sandbox_failed`. SkillOpt cached the placeholder zero and rejected the
+candidate against an initial valid reward of 0.9091. The decision path ran, but candidate quality is unknown.
+This corrects the earlier claim that this smoke verified a valid negative performance comparison. A validity
+check must also apply where validation results enter the optimizer and its cache.
 
 An earlier two-task self-check pilot varied substantially across repeated runs and used more tokens. It is not
 evidence for making the self-check prompt the default. In particular, a score change on a task with an unresolved
@@ -37,8 +40,10 @@ causal effect of the verifier or a harness change. They motivate reporting strat
 so improvement on one kind of work cannot conceal a regression on another. The strata are audit diagnostics;
 they do not add private verifier material to the learner's view.
 
-A concrete submission failure was a CSV with a missing required identifier. A candidate harness could derive an
-artifact contract from the public request, check headers/types and reopen the saved deliverable before finishing.
+A concrete submission failure was a CSV whose UTF-8 BOM changed the first parsed header under the consumer’s
+plain UTF-8 reader. The identifier was present in the emitted file; the earlier missing-field explanation was
+imprecise. A candidate harness could derive an artifact contract from the public request and workspace, then
+reopen the saved deliverable with the consuming interface and check exact parsed headers and types.
 For repository edits, it could identify an applicable local test and record its outcome. These are hypotheses for
 paired validation, not changes adopted from the small self-check pilot or instructions derived from hidden tests.
 

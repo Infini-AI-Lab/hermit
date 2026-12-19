@@ -116,7 +116,7 @@ them to a prompt change. Keep the test split closed during selection.
 The all-task baseline exposes the entire release. Its tasks therefore cannot serve as an unseen confirmation set
 for harness changes chosen after reviewing this run. The grouped split is a diagnostic partition, not a newly unseen
 dataset. Use a separate, prospectively frozen task set for a future generalization claim.
-See [learning-loop findings](HARNESS.md) for implemented safeguards, the rejected SkillOpt candidate and follow-up
+See [learning-loop findings](HARNESS.md) for implemented safeguards, the candidate’s unscored validation and follow-up
 experiments that would be needed to establish an improvement.
 
 ## Tests

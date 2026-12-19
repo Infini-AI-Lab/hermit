@@ -28,6 +28,10 @@ a finite reward in [0,1] and its original Tencent report. Session IDs match the 
 reward, Harbor payload and Hermit score agree. Office weighted merges are independently recomputed. For Web,
 every required LLM and agent-judge stage must complete successfully.
 
+These checks establish numerical agreement and execution provenance. They do not independently validate every
+grader rule or diagnose every evaluator exception. A later audit flagged an Office notification task with
+`evaluator_runtime_error`; its published zero remains unchanged pending artifact/schema review.
+
 Every attempt remains in private records. Select the earliest-started valid attempt, never the highest score.
 Office needed 21 failed pre-agent attempts (all zero acting tokens); an early retry overlap also produced two
 additional valid attempts. Their original chronologically first valid results were retained. Code has three
@@ -45,7 +49,8 @@ beside `tasks/`, not just individual task directories. The preparer checks archi
 An explicit full verifier-directory transfer fixes missing intermediate evidence, including Web's raw score and
 browser report. Without it Tencent could produce `judge_error` alongside numeric zero. The bridge refuses that
 status and nonzero required Web model-judge stages. The example judge forwards a scalar reward and removes private
-feedback, counters, exceptions and host paths from `pipeline_extra` before the Trainer writes learning records.
+feedback, counters, exceptions and host paths from `pipeline_extra` before the Trainer writes learning records. These safeguards do not prevent SkillOpt from consuming a failed
+validation result as zero at its separate gate boundary, as the later learning-step audit found.
 
 The original task files remain unchanged. The Web build overlay adds `libatomic1`, Debian HTTPS and download
 retries; its manifest records source/runtime hashes. Three Code compatibility regrades preserve the exact frozen
@@ -65,9 +70,12 @@ This bridge implements the snapshot behavior at execution time and pins verifier
 Code tasks. These are explicit repairs to the pinned protocol, not a claim of bit-identical execution of the
 unmodified release. Original and replay-captured patch SHA-256 values were checked for every derived regrade.
 
-One remaining Code `build_error` is a submitted CSV missing a required account identifier, rather than an
-unavailable dependency. The published zero is retained and flagged `review_build`. Do not exclude or rerun all
-`build_error` records indiscriminately.
+One remaining Code `build_error` comes from an encoding/header compatibility mismatch. The saved actor output
+contains `account_id` prefixed with a UTF-8 BOM. The published verifier reads plain UTF-8, so its parsed header
+is `\ufeffaccount_id` and exact-key lookup fails. A standard-library round-trip reproduces this from the saved
+output. The previous description as an omitted identifier was imprecise. The original zero remains unchanged
+and flagged `review_build`; no replacement task score is claimed. Do not exclude or rerun all `build_error`
+records indiscriminately.
 
 ## Model route and isolation
 
@@ -83,10 +91,15 @@ verdict. This contribution changes no core sandbox or agent execution layer.
 
 ## Learning-loop checks
 
-A real Linux SkillOpt step used two Code training tasks and one independent validation task. Train rewards were
-0.9 and 0.7692. The validation gate rejected the candidate and retained the initial adapter at 0.909. This verifies
-analysis, candidate generation, validation and retention under required isolation, without an efficacy claim.
-It is smaller than the shipped two-epoch learning configuration.
+A real Linux SkillOpt step used two Code training tasks and one validation task. Train rewards were
+0.9 and 0.7692. The initial adapter had a valid validation reward of 0.9091. A subsequent audit of the saved
+`run_agent` records found that candidate validation returned `judge_error` with `outcome.status=infra` and
+`failure_cause=sandbox_failed`. SkillOpt consumed its placeholder zero, cached it and rejected the candidate.
+Analysis, candidate generation and the decision path executed under required isolation, but the candidate has
+no valid validation measurement. This run does not verify a reliable performance comparison or an inferior
+candidate. The earlier description of a completed validation gate was too strong. A deterministic replay of
+`SkillOptEvolver._validate` with the saved failed result reproduces the zero and cache behavior without model calls.
+The shipped two-epoch learning configuration remains unexecuted.
 
 An earlier macOS three-task Code smoke averaged 0.3923 with no infrastructure error. A separate two-validation-task
 self-check pilot was noisy across two reversed-order rounds and used about 60% more acting tokens. It does not
