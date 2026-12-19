@@ -1,0 +1,78 @@
+# Live search and WebShop
+
+Three eval-only Codex baselines use Hermit's Linux bubblewrap worker. There is
+no per-task image. Install Hermit from the checkout (Python 3.12+), bubblewrap
+and the Codex CLI, then run `codex login`. Run the commands from the Hermit root.
+Use a short checkout path such as /opt/hermit for Unix sockets.
+
+## BrowseComp and DeepSearchQA
+
+Download the original [BrowseComp CSV](https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv)
+and [DeepSearchQA CSV](https://huggingface.co/datasets/google/deepsearchqa/resolve/main/DSQA-full.csv)
+outside the checkout as browse.csv and deep.csv. Keep both private.
+
+```sh
+python -m examples.web.prepare browsecomp /path/to/browse.csv
+python -m examples.web.prepare deepsearchqa /path/to/deep.csv
+export WEB_JUDGE_MODEL=openai/gpt-4o-mini
+# Supply OPENAI_API_KEY to the host through your secret manager.
+hermit eval --config examples/web/browsecomp.yaml --adapter none data.test=data/browsecomp/smoke.txt
+hermit eval --config examples/web/deepsearchqa.yaml --adapter none data.test=data/deepsearchqa/smoke.txt
+```
+
+These use Codex hosted web search and public network access. Answers stay in
+the task's private tests directory. The host judge sends the question, reference
+and final response to the chosen Hermit chat backend. Only use an endpoint
+authorized for those data. Judge usage is separate from the actor's usage.
+The shared binary judge requires a complete match including every item in a set.
+Malformed verdicts raise judge errors. This is a Hermit baseline, without the
+official BrowseComp confidence metric or DeepSearchQA partial-credit metrics.
+
+## WebShop
+
+Use [Princeton WebShop](https://github.com/princeton-nlp/WebShop/tree/64fa2a5c15c7daa698b9ac93f5bb5437b634c9bd)
+with Python 3.8, Java 11 and the spaCy model `en_core_web_sm`. For the full
+catalogue, set DEFAULT_FILE_PATH and DEFAULT_ATTR_PATH in web_agent_site/utils.py
+to items_shuffle.json and items_ins_v2.json before building search_engine/indexes.
+For a smoke test, use the upstream 1,000-product defaults with the corresponding
+index and pass `--limit 1` during preparation. Run the service as a
+dedicated unprivileged user with no secrets, under the same UID as Hermit.
+The service is trusted simulator code outside the worker. It loads one
+catalogue and Lucene index for the run. In a separate terminal with that
+environment activated, run from the WebShop repository.
+
+```sh
+PYTHONPATH=. python /opt/hermit/examples/web/shop_server.py
+```
+
+Wait for runtime/public/shop.sock. Back in the Hermit environment, run
+
+```sh
+python -m examples.web.prepare webshop examples/web/runtime/goals.csv
+hermit eval --config examples/web/webshop.yaml --adapter none data.test=data/webshop/smoke.txt
+```
+
+Goals are the first 500 shuffled human goals, indexed from zero. Use the
+same catalogue and index at preparation and evaluation. The hook checks each
+instruction before the session starts. Workers can reach the public Unix socket
+and the model provider. They have no general internet access. The service
+serializes requests and uses one browser per random session. Each session ends
+at the first purchase or 100 actions. The judge consumes the matching simulator
+reward once. An unfinished episode earns zero. Abandoned sessions expire after
+20 minutes on the next request. Stop the server with Ctrl-C after evaluation.
+The host's `data.view` issues a random single-use session ID for each rollout.
+The worker receives only its own ID and cannot issue tickets. CLI retries resume
+the same action budget. Keep eval.repeats at 1 and use a fresh eval invocation
+to repeat. Remove runtime/ after stopping the server to discard unused tickets.
+
+## Evaluation scope
+
+Omit the data.test override for the full split (1,266, 900 or 500 tasks).
+The train field only satisfies the eval config schema. No training split is
+defined. Pass `--limit 1` at preparation for a small local fixture. Preparation
+refuses to overwrite data. Move an old data/<name> out of the way before rebuilding.
+The actor gets 900 seconds and an 8192 MB per-process limit. The search judge
+uses a 120-second HTTP timeout with no retries. The host judges run outside
+the task verifier sandbox, so task.toml's verifier timeout does not enforce a
+wall-clock limit on them. WebShop socket requests time out after 60 seconds.
+Never commit data, runtime state, credentials or runs.

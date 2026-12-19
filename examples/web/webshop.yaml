@@ -1,0 +1,29 @@
+data:
+  view: shop_judge.py:episode
+  tasks: data/webshop/tasks
+  train: data/webshop/train.txt  # empty, evaluation only
+  test: data/webshop/test.txt
+agent:
+  base: codex
+  concurrency: 1
+  timeout_min: 15
+  model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
+  codex: {web_search: false, timeout_s: 900}
+  params:
+    prompt: shop.md
+    prepare: client/hooks.py:prepare
+environment:
+  read: [shop.md, client, runtime/public]
+  network: no-network
+  resources: {memory_mb: 8192}
+judge:
+  path: shop_judge.py
+  mode: host
+template: prompt-only@1.0
+task_info: task-info
+evolver: {name: eval-only}
+trainer:
+  run_name: webshop
+  output_dir: runs
+eval:
+  repeats: 1

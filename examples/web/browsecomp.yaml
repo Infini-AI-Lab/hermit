@@ -1,0 +1,27 @@
+data:
+  tasks: data/browsecomp/tasks
+  train: data/browsecomp/train.txt  # empty, evaluation only
+  test: data/browsecomp/test.txt
+agent:
+  base: codex
+  concurrency: 1
+  timeout_min: 15
+  model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
+  codex: {web_search: true, timeout_s: 900}
+  params:
+    prompt: search.md
+environment:
+  read: [search.md]
+  network: public
+  resources: {memory_mb: 8192}
+judge:
+  path: search_judge.py
+  mode: host
+template: prompt-only@1.0
+task_info: task-info
+evolver: {name: eval-only}
+trainer:
+  run_name: browsecomp
+  output_dir: runs
+eval:
+  repeats: 1
