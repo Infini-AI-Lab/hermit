@@ -1,0 +1,90 @@
+# Tencent WorkBuddy Bench in Hermit
+
+[Issue 153](https://github.com/Infini-AI-Lab/hermit/issues/153) ·
+[Evaluation framework](https://github.com/Tencent/workbuddy-bench/tree/a4ef69ca0615a40b442c8f162361ab504b51bc4f) ·
+[Data](https://huggingface.co/datasets/tencent/workbuddy-bench/tree/f68c599c075349ba947b4f3fc3fec5232b0e5bd1)
+
+Code uses Harbor environments and Tencent's CompositeVerifier. Web and Office have data preparation and experimental
+configs only. Do not report Web or Office numbers without validating the judge route and the published grading policy.
+The Web and Office verifier requires a job-scoped proxy in verifier.env via WORKBUDDY_VERIFIER_LLM_BASE_URL,
+WORKBUDDY_VERIFIER_LLM_MODEL and WORKBUDDY_VERIFIER_LLM_API_KEY. Only use a non-secret model alias as the proxy
+key. Keep real credentials on the proxy, outside the run and its logs. These example configs do not supply a proxy.
+Security is outside this example. Review [Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
+including its EU restriction and third-party terms. The release stays outside this checkout.
+
+## Setup
+
+Use Python 3.13, Docker and an installed Hermit checkout. Run from the repository root.
+Create a dedicated Harbor environment. Tencent's uv project pins Harbor 0.18.0. Here pip installs the judge package
+with Hermit's Harbor 0.25.0. The plugin executes Python on the driver host. Use a trusted, isolated evaluation machine,
+review the pinned source and dataset first, and never substitute an untrusted plugin.
+
+```sh
+H="$HOME/.cache/hermit/wb-harbor"
+python3.13 -m venv "$H"
+"$H/bin/python" -m pip install harbor==0.25.0 'git+https://github.com/Tencent/workbuddy-bench.git@a4ef69ca0615a40b442c8f162361ab504b51bc4f'
+W=examples/workbuddy_bench
+"$H/bin/python" -m pip install "$W/utils/bridge"
+python "$W/utils/prepare.py" code
+python "$W/utils/grouped.py"
+```
+
+The preparer fetches one pinned archive, verifies SHA-256 and extracts only the outer archive.
+Use `--archive /path/to/wb-bench-code-v1.0.tar.gz` for a local copy or
+`--cache /parent/of/wb-bench-code-v1.0` to reuse a pristine extracted release. Re-run before evaluation
+to check the task lock and the contents of dataset.toml and shared/ again. Keep the full tree intact.
+The same commands with `office` or `web` prepare their data. Run grouped.py only for Code.
+
+## Code
+
+The release's test.sh exits 64. Harbor 0.25 selects the verifier from the **trial** configuration.
+Setting verifier.import_path in utils/benchmark.yaml keeps the task files unchanged. The bridge explicitly
+retrieves score files after the script and rejects judge_error even if the numeric payload is zero. Hermit deploys the CLI,
+Harbor runs Tencent's plugin after the session, and the judge forwards only a scalar reward in learning feedback.
+Treat missing or out-of-range rewards as unscored. A numeric zero returned by Tencent may still represent a
+grading error. Inspect the private diagnostics before accepting an experiment. Never send these logs to the learner.
+
+All 80 tasks request 2 CPUs, 4096 MB RAM, 10240 MB disk, public networking, 600 seconds to build, 1800 for
+the agent and 600 for verification. Hermit's own delivery margin and shorter run caps can reduce usable time.
+Start with concurrency one. The image installs x64 Node.js. Prefer a Linux x86-64 host with bubblewrap.
+Use Codex with a ChatGPT login or Claude with its own subscription. Model availability depends on the account.
+
+```sh
+hermit eval --config "$W/code/baseline/codex.yaml" --adapter none environment.harbor.harbor="$H/bin/harbor" data.test=../utils/splits/smoke.txt trainer.run_name=smoke
+```
+
+Smoke covers script_verifier, pytest_injected and repo_understanding on three training tasks. For a full
+descriptive baseline omit the split override and use a new run name. All 80 include training and validation.
+Never use that aggregate as the held-out score of a learned adapter. Keep per-run data private.
+Use a fresh run name for each new experiment to avoid replacing results.
+
+## Learning
+
+The proposed seed 42 split is 16/8/56 for Code, 10/5/35 for Office, 14/7/49 for Web.
+These are Hermit experiments, not official release splits. The two-epoch Code example starts from an empty prompt,
+uses training trajectories for SkillOpt updates and gates candidates on validation mean reward. A Linux sandbox
+is required for this configuration. Review model quota before starting.
+
+```sh
+hermit train --config "$W/code/skillopt/run.yaml" environment.harbor.harbor="$H/bin/harbor"
+hermit eval --config "$W/code/skillopt/run.yaml" --adapter root environment.harbor.harbor="$H/bin/harbor"
+hermit eval --config "$W/code/skillopt/run.yaml" --adapter final environment.harbor.harbor="$H/bin/harbor"
+```
+
+For a separate repository-grouped experiment use repo_train.txt, repo_val.txt and repo_test.txt together and
+a fresh trainer.run_name and trainer.tree_dir. The grouping uses the lower-case last component of metadata.repo,
+conservatively merging bare and qualified names. It does not prove independence between unrelated names.
+
+For an additional validation audit evaluate root and a candidate on the same validation IDs under identical budgets,
+then run `python examples/workbuddy_bench/utils/compare.py BEFORE/results.jsonl AFTER/results.jsonl VALIDATION.txt`.
+The audit rejects failed, duplicated or unpaired records and reports per-task regressions, lost full-credit trials,
+total tokens and task time. Review build_error cases flagged in review_build before selecting a candidate.
+Earlier logs without the flag require manual inspection of the private reports.
+It is diagnostic and does not change SkillOpt's gate. Re-check regressions across repeated runs before attributing
+them to a prompt change. Keep the test split closed during selection.
+
+## Tests
+
+```sh
+python -m pytest examples/workbuddy_bench/utils/tests tests/core/test_harbor_examples.py -q
+```

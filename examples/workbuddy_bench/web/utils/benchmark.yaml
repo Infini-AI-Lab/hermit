@@ -1,0 +1,11 @@
+dataset:
+  ref: wb-bench-web@1.0
+  data: ${WORKBUDDY_ROOT}/wb-bench-web-v1.0/tasks
+  split: {train: 14, val: 7, test: rest, seed: 42}
+  smoke: [data-storytelling-L4-034]
+tasks_dir: tasks
+agent_timeout_sec: null
+verifier: {import_path: "hermit_workbuddy:WorkBuddyVerifier"}
+verifier_timeout: infra
+pass_reward: null
+infra_retries: 0
