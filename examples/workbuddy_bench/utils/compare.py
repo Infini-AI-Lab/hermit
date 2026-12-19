@@ -11,7 +11,10 @@ def scores(path):
     for line in path.read_text().splitlines():
         row = json.loads(line)
         key = row["id"], row["repeat"]
-        if key in values or row["status"] != "ok" or row.get("outcome", {}).get("unscored"):
+        outcome = row.get("outcome") or {}
+        if (key in values or row["status"] != "ok" or outcome.get("unscored")
+                or outcome.get("status", "ok") != "ok"
+                or outcome.get("exit_code") not in (None, 0)):
             raise ValueError(f"duplicate or failed trial {key}")
         value = row["judge"]["score"]
         if not 0 <= value <= 1:

@@ -74,7 +74,14 @@ def prepare(subset, cache, archive=None):
                 unpack(path, root, subset)
     check_tree(root, subset)
     utils = BASE / subset / "utils"
-    return dataset.prepare(utils / "benchmark.yaml", data=str(root / "tasks"))
+    result = dataset.prepare(utils / "benchmark.yaml", data=str(root / "tasks"))
+    if subset == 'web':
+        if __package__:
+            from .web_runtime import generate
+        else:
+            from web_runtime import generate
+        result['browser_overlay'] = str(generate(root, utils / 'runtime'))
+    return result
 
 
 if __name__ == "__main__":

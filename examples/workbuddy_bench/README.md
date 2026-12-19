@@ -35,6 +35,15 @@ Use `--archive /path/to/wb-bench-code-v1.0.tar.gz` for a local copy or
 to check the task lock and the contents of dataset.toml and shared/ again. Keep the full tree intact.
 The same commands with `office` or `web` prepare their data. Run grouped.py only for Code.
 
+For Web, prepare also generates a browser build overlay under web/utils/runtime, which its benchmark.yaml uses.
+Its unpinned Playwright driver now needs libatomic1 before the browser installer can run. All 70 task files stay
+unchanged. The generated manifest records the source and adjusted Dockerfile hashes. Keep it with the protocol.
+The same overlay can be generated separately for a custom run.
+
+```sh
+python "$W/utils/web_runtime.py" "$HOME/.cache/hermit/workbuddy/wb-bench-web-v1.0" /path/to/web-runtime
+```
+
 ## Code
 
 The release's test.sh exits 64. Harbor 0.25 selects the verifier from the **trial** configuration.
@@ -43,6 +52,8 @@ retrieves score files after the script and rejects judge_error even if the numer
 Harbor runs Tencent's plugin after the session, and the judge forwards only a scalar reward in learning feedback.
 Treat missing or out-of-range rewards as unscored. A numeric zero returned by Tencent may still represent a
 grading error. Inspect the private diagnostics before accepting an experiment. Never send these logs to the learner.
+Also check outcome.status and the agent's completed model turn. A CLI that fails before acting can still leave
+a workspace which Tencent grades. Such a trial does not validate the integration, even if its summary says no errors.
 
 All 80 tasks request 2 CPUs, 4096 MB RAM, 10240 MB disk, public networking, 600 seconds to build, 1800 for
 the agent and 600 for verification. Hermit's own delivery margin and shorter run caps can reduce usable time.
