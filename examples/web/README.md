@@ -21,8 +21,9 @@ hermit eval --config examples/web/deepsearchqa.yaml --adapter none data.test=dat
 ```
 
 These use Codex hosted web search and public network access. Answers stay in
-the task's private tests directory. The host judge sends the question, reference
-and final response to the chosen Hermit chat backend. Only use an endpoint
+the task's private tests directory. The host judge accepts exact matches after
+trimming outer whitespace. For other nonempty responses it sends the question,
+reference and final response to the chosen Hermit chat backend. Only use an endpoint
 authorized for those data. Judge usage is separate from the actor's usage.
 The shared binary judge requires a complete match including every item in a set.
 Malformed verdicts raise judge errors. This is a Hermit baseline, without the
@@ -76,3 +77,29 @@ uses a 120-second HTTP timeout with no retries. The host judges run outside
 the task verifier sandbox, so task.toml's verifier timeout does not enforce a
 wall-clock limit on them. WebShop socket requests time out after 60 seconds.
 Never commit data, runtime state, credentials or runs.
+
+## Check scoring independently of the agent
+
+After preparation, run the controls from the Hermit root. The search check sends
+each first task's reference, a deliberately wrong answer, the reference
+wrapped in a sentence and a blank to the host judge. The expected scores are
+1, 0, 1 and 0. The middle two call the configured model. A rejection and
+an empty answer produce different feedback.
+
+```sh
+HERMIT_CHECK_SEARCH=1 python -m pytest --integration -qs tests/core/test_web_benchmarks.py -k live_search
+```
+
+With WebShop running, provide a private JSON file outside the checkout containing
+a known full-credit purchase for the same catalogue. Use a zero-based `goal`
+and an `actions` array, for example
+`{"goal": 0, "actions": ["search[keywords]", "click[asin]", "click[option]", "click[buy now]"]}`.
+Replace placeholders with the target product and its required options.
+The test replays the actions through the client and requires the simulator to
+finish on checkout and the judge to return 1.
+
+```sh
+WEBSHOP_CONTROL=/path/to/control.json python -m pytest --integration -qs tests/core/test_web_benchmarks.py -k live_webshop
+```
+
+Keep these checks separate from agent scores. Never publish the control file or reference answers.

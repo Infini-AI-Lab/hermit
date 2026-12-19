@@ -18,6 +18,9 @@ def score(task, output):
     if not candidate or not candidate.strip():
         return {"score": 0.0, "feedback": "no answer"}
     reference = json.loads((Path(task["_private"]["tests"]) / "answer.json").read_text())
+    # Never let a model reject an exact copy of the reference.
+    if candidate.strip() == reference.strip():
+        return {"score": 1.0, "feedback": "correct"}
     content = json.dumps({"question": task["instruction"], "type": task["metadata"].get("answer_type"),
                           "reference": reference, "candidate": candidate}, ensure_ascii=False)
     binding = resolve(os.environ["WEB_JUDGE_MODEL"], registry())
