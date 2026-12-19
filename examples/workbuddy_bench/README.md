@@ -15,6 +15,7 @@ including its EU restriction and third-party terms. The release stays outside th
 ## Setup
 
 Use Python 3.13, Docker and an installed Hermit checkout. Run from the repository root.
+Run the Docker client as the same account as Hermit, so transferred verifier files have the correct owner.
 Create a dedicated Harbor environment. Tencent's uv project pins Harbor 0.18.0. Here pip installs the judge package
 with Hermit's Harbor 0.25.0. The plugin executes Python on the driver host. Use a trusted, isolated evaluation machine,
 review the pinned source and dataset first, and never substitute an untrusted plugin.
@@ -35,6 +36,11 @@ Use `--archive /path/to/wb-bench-code-v1.0.tar.gz` for a local copy or
 to check the task lock and the contents of dataset.toml and shared/ again. Keep the full tree intact.
 The same commands with `office` or `web` prepare their data. Run grouped.py only for Code.
 
+For an API service, use an existing [model backend](../../../docs/guides/model-backends.md) and replace
+agent.model with its backend/model reference, without a subscription login. The Linux validation used
+an API backend for gpt-6-luna and a read-only mount of Codex 0.178.0. A shared Docker server whose default
+address pools are exhausted needs an explicit, distinct subnet for each task, supplied by a Compose overlay.
+
 For Web, prepare also generates a browser build overlay under web/utils/runtime, which its benchmark.yaml uses.
 Its unpinned Playwright driver now needs libatomic1 before the browser installer can run. All 70 task files stay
 unchanged. The generated manifest records the source and adjusted Dockerfile hashes. Keep it with the protocol.
@@ -50,6 +56,7 @@ The release's test.sh exits 64. Harbor 0.25 selects the verifier from the **tria
 Setting verifier.import_path in utils/benchmark.yaml keeps the task files unchanged. The bridge explicitly
 retrieves score files after the script and rejects judge_error even if the numeric payload is zero. Hermit deploys the CLI,
 Harbor runs Tencent's plugin after the session, and the judge forwards only a scalar reward in learning feedback.
+Raw verifier feedback, counters and host paths are removed from pipeline_extra before the Trainer records it.
 Treat missing or out-of-range rewards as unscored. A numeric zero returned by Tencent may still represent a
 grading error. Inspect the private diagnostics before accepting an experiment. Never send these logs to the learner.
 Also check outcome.status and the agent's completed model turn. A CLI that fails before acting can still leave

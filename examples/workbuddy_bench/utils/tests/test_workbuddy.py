@@ -31,10 +31,13 @@ def test_each_release_has_complete_disjoint_partitions(subset):
 
 @pytest.mark.parametrize("value", [0, .37, 1])
 def test_score_preserves_partial_credit_and_hides_private_feedback(value):
-    result = SimpleNamespace(extra={"verified": {"status": "ok", "reward": value, "feedback": "private"}})
+    result = SimpleNamespace(extra={"verified": {"status": "ok", "reward": value, "feedback": "private",
+        "verifier_dir": "/private/tests", "exception": {"message": "private"},
+        "rewards": {"reward": value, "private_counter": 4}}})
     actual = score({}, result)
     assert actual["score"] == value
     assert "private" not in str(actual)
+    assert 'private' not in str(result.extra)
 
 
 @pytest.mark.parametrize("status,value", [("infra", 0), ("agent_error", 0), ("ok", -1),
