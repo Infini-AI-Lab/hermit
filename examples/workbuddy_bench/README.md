@@ -4,8 +4,8 @@
 [Evaluation framework](https://github.com/Tencent/workbuddy-bench/tree/a4ef69ca0615a40b442c8f162361ab504b51bc4f) ·
 [Data](https://huggingface.co/datasets/tencent/workbuddy-bench/tree/f68c599c075349ba947b4f3fc3fec5232b0e5bd1)
 
-Code uses Harbor environments and Tencent's CompositeVerifier. Web and Office have data preparation and experimental
-configs only. Do not report Web or Office numbers without validating the judge route and the published grading policy.
+Code, Office and Web use Harbor environments and Tencent's CompositeVerifier. Linux runs exercise all three
+judge routes; see [validation](VALIDATION.md) for the measured coverage and remaining limitations.
 The Web and Office verifier requires a job-scoped proxy in verifier.env via WORKBUDDY_VERIFIER_LLM_BASE_URL,
 WORKBUDDY_VERIFIER_LLM_MODEL and WORKBUDDY_VERIFIER_LLM_API_KEY. Only use a non-secret model alias as the proxy
 key. Keep real credentials on the proxy, outside the run and its logs. These example configs do not supply a proxy.
@@ -57,6 +57,9 @@ Setting verifier.import_path in utils/benchmark.yaml keeps the task files unchan
 retrieves score files after the script and rejects judge_error even if the numeric payload is zero. Hermit deploys the CLI,
 Harbor runs Tencent's plugin after the session, and the judge forwards only a scalar reward in learning feedback.
 Raw verifier feedback, counters and host paths are removed from pipeline_extra before the Trainer records it.
+The bridge also restores compatible verifier dependencies for two Code tasks and the missing pre-injection patch
+snapshot for affected tests ([Tencent issue 31](https://github.com/Tencent/workbuddy-bench/issues/31)).
+These explicit compatibility repairs run after acting; they do not edit submitted patches or test assertions.
 Treat missing or out-of-range rewards as unscored. A numeric zero returned by Tencent may still represent a
 grading error. Inspect the private diagnostics before accepting an experiment. Never send these logs to the learner.
 Also check outcome.status and the agent's completed model turn. A CLI that fails before acting can still leave
@@ -66,6 +69,15 @@ All 80 tasks request 2 CPUs, 4096 MB RAM, 10240 MB disk, public networking, 600 
 the agent and 600 for verification. Hermit's own delivery margin and shorter run caps can reduce usable time.
 Start with concurrency one. The image installs x64 Node.js. Prefer a Linux x86-64 host with bubblewrap.
 Use Codex with a ChatGPT login or Claude with its own subscription. Model availability depends on the account.
+
+The other subsets keep their declared limits. All three request two CPUs and public networking. Docker storage
+quota support depends on the host. Inspect the effective container configuration on a new backend.
+
+| Subset | Agent minutes | Verifier minutes | Build minutes | Memory MB | Storage MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Code | 30 | 10 | 10 | 4096 | 10240 |
+| Web | 90 | 20 or 30 | 20 | 6144 | 20480 |
+| Office | 30 or 40 | 30 | 5 | 4096 | 10240 |
 
 ```sh
 hermit eval --config "$W/code/baseline/codex.yaml" --adapter none environment.harbor.harbor="$H/bin/harbor" data.test=../utils/splits/smoke.txt trainer.run_name=smoke
@@ -100,6 +112,12 @@ total tokens and task time. Review build_error cases flagged in review_build bef
 Earlier logs without the flag require manual inspection of the private reports.
 It is diagnostic and does not change SkillOpt's gate. Re-check regressions across repeated runs before attributing
 them to a prompt change. Keep the test split closed during selection.
+
+The all-task baseline exposes the entire release. Its tasks therefore cannot serve as an unseen confirmation set
+for harness changes chosen after reviewing this run. The grouped split is a diagnostic partition, not a newly unseen
+dataset. Use a separate, prospectively frozen task set for a future generalization claim.
+See [learning-loop findings](HARNESS.md) for implemented safeguards, the rejected SkillOpt candidate and follow-up
+experiments that would be needed to establish an improvement.
 
 ## Tests
 

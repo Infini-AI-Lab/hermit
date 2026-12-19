@@ -1,61 +1,116 @@
 # WorkBuddy validation
 
-Upstream Hermit 77b8102, Tencent a4ef69c, dataset f68c599c. Python 3.13 and Harbor 0.25.0.
-Development started with Docker Desktop on macOS arm64 and continued on Linux x86-64 with bubblewrap.
-The macOS adapter render used sandbox.enforce=best_effort. Linux uses required isolation.
+Validated on 2026-12-19 against Hermit `77b8102`, Tencent framework
+`a4ef69ca0615a40b442c8f162361ab504b51bc4f`, HF dataset
+`f68c599c075349ba947b4f3fc3fec5232b0e5bd1`, Python 3.13 and Harbor 0.25.0.
+Development began on macOS arm64 with Docker Desktop and continued on Linux x86-64 with Docker and bubblewrap.
+The macOS adapter render used `sandbox.enforce=best_effort`; Linux learning used required isolation.
 
-## Code smoke
+## Full-release baseline
 
-After the README setup, run from the repository root with the project's Python environment active.
+Both the acting model and the configured Office/Web judge were `gpt-6-luna`. The actor used Codex 0.178.0,
+medium effort, no adapter and one accepted attempt per task. Codex was mounted read-only in task containers.
+The judge selection differs from an unspecified paper judge: these are integration results, not reproduced paper
+baselines. Each subset's mean is the arithmetic mean of its native fractional rewards, not pass@1.
+
+| Subset | Accepted tasks | Mean native reward | Status |
+| --- | ---: | ---: | --- |
+| Code | 80 / 80 | 0.71327125 | Original sessions and verifier rewards matched |
+| Office | 50 / 50 | 0.74118 | Original sessions, rewards and weighted merges checked |
+| Web | 70 / 70 | 0.46714286 | Original sessions, rewards and required model-judge stages checked |
+
+All three baseline configs deliberately name `splits/all.txt`. These full-release averages include the configured
+training and validation tasks. They are not held-out evaluations of learned adapters. Inspecting these outcomes
+also prevents treating these tasks as an unseen confirmation set for later harness selection.
+
+Acceptance requires a normal agent exit, a completed model turn with reported usage, a scored Hermit outcome,
+a finite reward in [0,1] and its original Tencent report. Session IDs match the original trial; Tencent's saved
+reward, Harbor payload and Hermit score agree. Office weighted merges are independently recomputed. For Web,
+every required LLM and agent-judge stage must complete successfully.
+
+Every attempt remains in private records. Select the earliest-started valid attempt, never the highest score.
+Office needed 21 failed pre-agent attempts (all zero acting tokens); an early retry overlap also produced two
+additional valid attempts. Their original chronologically first valid results were retained. Code has three
+explicit derived regrades of frozen artifacts; the incompatible original grading records remain intact. Regrading
+adds no actor calls or actor tokens. Raw trajectories, private reports and dataset contents are not committed.
+Before the three disclosed compatibility regrades, the original Code grading records averaged 0.6961875.
+The reported 0.71327125 uses the same model submissions with those grading failures corrected.
+
+## Compatibility repairs and grading failures
+
+The release's 80 Code `tests/test.sh` files exit 64. Harbor 0.25 needs the verifier's import path on the trial
+configuration; a task-level import alone used that placeholder. Tencent's plugin also needs the whole release
+beside `tasks/`, not just individual task directories. The preparer checks archive, task and shared-verifier hashes.
+
+An explicit full verifier-directory transfer fixes missing intermediate evidence, including Web's raw score and
+browser report. Without it Tencent could produce `judge_error` alongside numeric zero. The bridge refuses that
+status and nonzero required Web model-judge stages. The example judge forwards a scalar reward and removes private
+feedback, counters, exceptions and host paths from `pipeline_extra` before the Trainer writes learning records.
+
+The original task files remain unchanged. The Web build overlay adds `libatomic1`, Debian HTTPS and download
+retries; its manifest records source/runtime hashes. Three Code compatibility regrades preserve the exact frozen
+submitted patch and leave test assertions unchanged:
+
+- Black's new pytest deprecation prevented collection. The verifier pins pytest 8.3.4 and pytest-xdist 3.6.1 after
+  acting. In fresh containers the published reference patch scored 1.0 and the frozen model patch scored 0.1667.
+- The legacy FastAPI task's unbounded dependencies also prevented collection. The verifier restores pytest 7.4.4,
+  anyio 3.7.1 and trio 0.22.2, within its original test-dependency setting. It also writes the missing pre-injection
+  snapshot required by the published tests. Reference and frozen model patches both scored 1.0.
+- The signer-fallback task also required that snapshot. Its frozen model patch scored 0.4 after the repair. The
+  published reference patch did not apply cleanly to this release; no reference score is claimed for it.
+
+The snapshot omission and FastAPI dependency failure are already documented in
+[Tencent issue 31 and its patch](https://github.com/Tencent/workbuddy-bench/blob/a4ef69ca0615a40b442c8f162361ab504b51bc4f/scripts/dataset/patches/README.md).
+This bridge implements the snapshot behavior at execution time and pins verifier dependencies for the two affected
+Code tasks. These are explicit repairs to the pinned protocol, not a claim of bit-identical execution of the
+unmodified release. Original and replay-captured patch SHA-256 values were checked for every derived regrade.
+
+One remaining Code `build_error` is a submitted CSV missing a required account identifier, rather than an
+unavailable dependency. The published zero is retained and flagged `review_build`. Do not exclude or rerun all
+`build_error` records indiscriminately.
+
+## Model route and isolation
+
+The service accepted image input. Sending an actor credential to the judge endpoint returned 403, and no
+`WORKBUDDY_VERIFIER_LLM_*` variables were present in the agent container's persistent environment. Provider
+credentials stayed on the model-service host; containers received temporary proxy credentials. These checks
+establish the tested route separation, not protection against every possible malicious workload.
+
+Agents run in Harbor containers and the SkillOpt learner uses Hermit's required bubblewrap sandbox. All four
+learner/model launch probes passed. Tencent's trusted driver-side plugin builds the grading plan and launches
+its commands through the Harbor environment; the example's host judge only reads and sanitizes the resulting
+verdict. This contribution changes no core sandbox or agent execution layer.
+
+## Learning-loop checks
+
+A real Linux SkillOpt step used two Code training tasks and one independent validation task. Train rewards were
+0.9 and 0.7692. The validation gate rejected the candidate and retained the initial adapter at 0.909. This verifies
+analysis, candidate generation, validation and retention under required isolation, without an efficacy claim.
+It is smaller than the shipped two-epoch learning configuration.
+
+An earlier macOS three-task Code smoke averaged 0.3923 with no infrastructure error. A separate two-validation-task
+self-check pilot was noisy across two reversed-order rounds and used about 60% more acting tokens. It does not
+justify adopting that prompt. See [learning-loop findings](HARNESS.md).
+
+## Automated checks
+
+From the repository root:
 
 ```sh
-hermit eval --config "$W/code/baseline/codex.yaml" --adapter none environment.harbor.harbor="$H/bin/harbor" data.test=../utils/splits/smoke.txt trainer.run_name=luna6-final sandbox.enforce=best_effort
+python -m pytest examples/workbuddy_bench/utils/tests tests/core/test_harbor_examples.py -q
 ```
 
-One training example from each verifier family. Codex gpt-6-luna, medium effort, no adapter,
-one repeat, concurrency one. The three raw Tencent rewards matched the Harbor payload and Hermit scores.
-All three were partial passes. Mean 0.3923, zero infrastructure errors, 227 seconds.
-An earlier gpt-5.6-luna smoke with the synchronization bridge returned mean 0.94443 on these same
-three tasks. No inference about model ranking follows from these runs.
+- 154 passed on macOS. The example includes 31 tests; the remaining 123 exercise upstream Harbor examples.
+- These tests plus the three earlier macOS platform failures passed on Linux: 157 passed.
+- Linux optimizer tests: 7 passed, 3 skipped because optional dependencies were unavailable.
+- The offline first-training `hermit check`, `train` and `eval --adapter final` completed; the adapter changed and
+  its two test tasks scored 1.0.
+- `bash docs/build.sh` passed with warnings treated as errors. `git diff --check` passed.
+- A broader Linux core run stopped at five failures after 954 passed and 128 skipped. All five reproduced on a
+  clean `77b8102` archive: a hardcoded `/nonexistent/backends.yaml` permission error, an optional RRSI dependency,
+  and three host-proxy tests. This is not a passing full-suite result. Earlier macOS core testing also stopped at
+  platform failures; the three targeted platform checks subsequently passed on Linux.
 
-Two unsuccessful attempts exposed independent issues. With only the task-level import path, Harbor used
-the exit-64 stub. With only the trial-level import path, Tencent returned numeric zeros and judge_error on
-all three tasks, even though its scripts had run. The bridge requests explicit transfer and rejects such errors.
-
-## Coverage
-
-- Prepared Code 80, Office 50 and Web 70. The locked files contain hashes and identifiers only.
-- 26 example tests and 123 upstream Harbor example tests passed on macOS.
-- Those 149 tests and the three previously failing platform checks passed on Linux (152 total).
-- The upstream offline first-training walkthrough changed the adapter and scored 1.0 on its two test tasks.
-- The broader changed suite stopped at three failures after 272 passes. Each failure reproduced on a clean
-  77b8102 checkout here. The affected tests were test_check_reports_models_and_train_refuses_a_missing_dialect,
-  test_a_session_past_its_clock_answers_504_and_leaves_no_process and
-  test_a_stream_replaced_by_a_link_is_not_read_as_the_sessions.
-- Still unverified: identical-artifact replay under upstream Harbor 0.18 and Claude Code.
-  OpenCode is not installed by this Harbor integration.
-
-## Linux execution
-
-Both the acting model and the selected judge are gpt-6-luna. The paper does not fix this judge, so these runs
-validate this integration and judge configuration. They do not reproduce the paper's numerical baselines.
-Codex 0.178.0 is mounted read-only in the task images. The original task files and grading policies are unchanged.
-The Web build overlay adds libatomic1 and uses the Debian HTTPS source with retries. A manifest records its hashes.
-
-Office smoke on json-screener-summary-L4-004 scored 0.8296 after a completed agent turn (206,349 acting tokens).
-The report records rule score 0.8842, LLM score 0.6111 and their weights 0.8/0.2.
-Web smoke on data-storytelling-L4-034 scored 1.0 (282,437 acting tokens). Its setup, browser evidence,
-rules, LLM judge and finalization stages all exited zero. Both returned the same score through Hermit.
-
-The model service accepted image input. An actor credential sent to the judge endpoint returned 403.
-No WORKBUDDY_VERIFIER_LLM variables were present in the agent container's persistent environment.
-The provider key stayed on the model-service host. Containers received temporary proxy credentials.
-
-A separate one-step SkillOpt run used two Code training tasks and one independent validation task under
-required isolation. Training scores were 0.9 and 0.7692. The validation gate kept the initial adapter at 0.909
-and rejected the candidate. The learner and model launch records reported probe.passed=true.
-This is a functional learning-loop check with a small validation sample, without an efficacy claim.
-
-Full Office 50 and Web 70 runs are in progress. Every task keeps its own attempt records. Aggregation requires
-a completed model turn, a valid verifier result and a normal agent exit, and selects the first valid attempt.
-Infrastructure failures are retained separately. Repeated model attempts are recorded, without selecting by score.
+Still unverified: identical-artifact replay under upstream Harbor 0.18, Claude Code execution, and the complete
+shipped multi-epoch SkillOpt run. OpenCode, Security 60 and Slides are outside this integration. No benchmark
+improvement, cross-model ranking or paper-baseline equivalence is claimed.
