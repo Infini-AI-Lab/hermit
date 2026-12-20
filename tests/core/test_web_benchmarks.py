@@ -68,34 +68,29 @@ def test_search_answers_reach_only_the_host_judge(tmp_path, monkeypatch, name):
     assert task.public["instruction"] == "Which cities?"
     assert task.public["network"]["agent"] == "public"
     assert "Alpha" not in json.dumps(task.given())
-    monkeypatch.delenv("WEB_JUDGE_MODEL", raising=False)
-    exact = search_judge.score(task.row(), RunOutput(output="  Alpha, Beta\n"))
-    assert exact == {"score": 1.0, "feedback": "correct"}
-
     monkeypatch.setenv("WEB_JUDGE_MODEL", "openai/gpt-4o-mini")
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    calls = []
 
     def chat(self, messages, **kwargs):
-        data = json.loads(messages[-1]["content"])
-        assert data["reference"] == "Alpha, Beta"
-        exact = set(data["candidate"].split(", ")) == set(data["reference"].split(", "))
-        return {"content": "YES" if exact else "NO"}, None
+        prompt = messages[0]["content"]
+        calls.append(prompt)
+        assert len(messages) == 1 and messages[0]["role"] == "user"
+        assert "Which cities?" in prompt and "Alpha, Beta" in prompt
+        if name == "browsecomp":
+            assert "extracted_final_answer:" in prompt
+            return {"content": "correct: yes\nconfidence: 75%"}, None
+        assert "Prompt Type: Set Answer" in prompt
+        return {"content": rating(True, True)}, None
 
     monkeypatch.setattr(search_judge.ChatClient, "chat", chat)
-    for answer, score, feedback in [
-        ("Beta, Alpha", 1, "correct"),
-        ("Gamma", 0, "incorrect"),
-        ("Alpha", 0, "incorrect"),
-        ("Alpha, Beta, Gamma", 0, "incorrect"),
-        ("  ", 0, "no answer"),
-    ]:
+    for answer in ("Alpha, Beta", "Beta, Alpha"):
         record = run_one(task, None, lambda given, adapter: RunOutput(output=answer), search_judge.score)
-        assert record["status"] == "ok"
-        assert (record["judge"]["score"], record["judge"]["feedback"]) == (score, feedback)
-    monkeypatch.setattr(search_judge.ChatClient, "chat", lambda *a, **kw: ({"content": "maybe"}, None))
-    with pytest.raises(ValueError, match="invalid verdict"):
-        search_judge.score(task.row(), RunOutput(output="a guess"))
-    assert search_judge.score(task.row(), RunOutput(output=""))["score"] == 0
+        assert record["status"] == "ok" and record["judge"]["score"] == 1
+        assert answer in calls[-1] and "Alpha" not in json.dumps(record["judge"])
+        if name == "browsecomp":
+            assert record["judge"]["extra"]["confidence"] == 75
+    assert len(calls) == 2  # No exact-match shortcut.
 
     def failing_chat(self, messages, **kwargs):
         raise RuntimeError(messages[-1]["content"])
@@ -104,6 +99,40 @@ def test_search_answers_reach_only_the_host_judge(tmp_path, monkeypatch, name):
     record = run_one(task, None, lambda given, adapter: RunOutput(output="guess"), search_judge.score)
     assert record["status"] == "judge_error"
     assert "Alpha" not in str(record)
+
+
+def rating(a, b, extra=()):
+    return json.dumps({"Answer Correctness": {"Explanation": "private",
+                      "Correctness Details": {"Alpha": a, "Beta": b}, "Excessive Answers": extra}})
+
+
+def test_browsecomp_protocol(tmp_path, monkeypatch):
+    task = build(tmp_path, "browsecomp")
+    from hermit.agent.acting.workspace import _prompt
+    prompt = _prompt({"prompt": "browsecomp.md"}, WEB, task.given())
+    assert prompt.startswith("Which cities?") and "Exact Answer:" in prompt and "Confidence:" in prompt
+    for reply in ("correct: no", "unparseable"):
+        monkeypatch.setattr(search_judge, "_ask", lambda _: reply)
+        assert search_judge.score(task.row(), RunOutput(output="Alpha, Beta"))["score"] == 0
+
+
+def test_deepsearchqa_metrics_and_exclusions(tmp_path, monkeypatch):
+    task = build(tmp_path, "deepsearchqa")
+    replies = iter([rating(True, True), "```json\n" + rating(True, False) + "\n```",
+                    rating(False, False), rating(True, True, ["Gamma"]), rating("false", True)])
+    monkeypatch.setattr(search_judge, "_ask", lambda _: next(replies))
+    rows = [run_one(task, None, lambda *_: RunOutput(output=answer), search_judge.score)
+            for answer in ["both", "one", "neither", "extra", "invalid", " "]]
+    assert [r["judge"]["score"] for r in rows] == [1, 0, 0, 0, 0, 0]
+    assert rows[4]["status"] == "judge_error"
+    assert rows[1]["judge"]["extra"]["dsqa"]["f1_score"] == pytest.approx(2 / 3)
+    assert "Gamma" not in json.dumps(rows)
+    stats = search_judge.summarize(rows + [{"status": "error"}, {"status": "judge_error", "error": "timeout"}])
+    assert stats["num_rated"] == 5
+    assert stats["num_invalid_auto_rater_response"] == stats["num_judge_outage"] == stats["num_harness_error"] == 1
+    assert stats["fully_correct"] == stats["partially_correct"] == stats["correct_with_extraneous_answers"] == 20
+    assert stats["fully_incorrect"] == 40 and stats["fully_correct_excluding_empty"] == 25
+    assert (stats["precision"], stats["recall"], stats["f1_score"]) == (53.33, 50, 49.33)
 
 
 def test_incomplete_exports_leave_no_partial_task_set(tmp_path):
@@ -214,7 +243,7 @@ def test_live_search_judge_accepts_reference_and_rejects_wrong_answer(name):
         ("reference", reference, 1, "correct"),
         ("wrong", "The answer is a purple flying elephant.", 0, "incorrect"),
         ("wrapped", f"The final answer is {reference}", 1, "correct"),
-        ("blank", "  ", 0, "no answer"),
+        ("blank", "  ", 0, "no answer" if name == "deepsearchqa" else "incorrect"),
     ):
         result = judge(task.row(), RunOutput(output=answer))
         print(name, case, result["score"], result["feedback"])

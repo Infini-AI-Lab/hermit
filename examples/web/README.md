@@ -8,7 +8,7 @@ Use a short checkout path such as /opt/hermit for Unix sockets.
 ## BrowseComp and DeepSearchQA
 
 Download the original [BrowseComp CSV](https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv)
-and [DeepSearchQA CSV](https://huggingface.co/datasets/google/deepsearchqa/resolve/main/DSQA-full.csv)
+and [DeepSearchQA CSV](https://huggingface.co/datasets/google/deepsearchqa/resolve/b2623f8653065c2672de6d941fc5434cd652376c/DSQA-full.csv)
 outside the checkout as browse.csv and deep.csv. Keep both private.
 
 ```sh
@@ -20,14 +20,28 @@ hermit eval --config examples/web/browsecomp.yaml --adapter none data.test=data/
 hermit eval --config examples/web/deepsearchqa.yaml --adapter none data.test=data/deepsearchqa/smoke.txt
 ```
 
-These use Codex hosted web search and public network access. Answers stay in
-the task's private tests directory. The host judge accepts exact matches after
-trimming outer whitespace. For other nonempty responses it sends the question,
-reference and final response to the chosen Hermit chat backend. Only use an endpoint
-authorized for those data. Judge usage is separate from the actor's usage.
-The shared binary judge requires a complete match including every item in a set.
-Malformed verdicts raise judge errors. This is a Hermit baseline, without the
-official BrowseComp confidence metric or DeepSearchQA partial-credit metrics.
+Codex uses hosted web search. The host sends the question, private reference
+and response to `WEB_JUDGE_MODEL`, including exact matches. Use an authorized
+endpoint. The example judge is configurable and billed separately. Record the
+judge and search backend when comparing scores. The example does not reproduce
+the original model runs (DeepSearchQA specifies Gemini 2.5 Flash as rater).
+
+- **BrowseComp** uses the [OpenAI simple-evals](https://github.com/openai/simple-evals/blob/652c89d0ca9df547706735883097e9537d40dc47/browsecomp_eval.py)
+  query and grader templates ([MIT](LICENSE.simple-evals)). The score is accuracy.
+  We read the captured yes/no word because the upstream full match includes
+  `correct: ` and cannot equal `yes`. Unmatched grades count as incorrect.
+  A numeric confidence, when returned, is recorded separately in `judge.extra`.
+- **DeepSearchQA** uses the [Google DeepMind gbench](https://github.com/google-deepmind/gbench/blob/b627a0c3d6429445e3e02471e56de49fe583f78d/gbench/third_party/eval_suites/deepsearch_qa.py)
+  rater prompt, parser, item scoring and aggregation in [dsqa.py](dsqa.py).
+  Hermit scores fully correct answers as 1. Use the following command for the
+  four categories, precision, recall, F1 and fully correct rate in percent.
+  It excludes invalid ratings and run errors, which Hermit's generic mean can
+  count as zero. Empty responses count as incorrect. The report also gives
+  the notebook metrics excluding empty responses.
+
+```sh
+python -m examples.web.search_judge examples/web/runs/deepsearchqa/eval/none/results.jsonl
+```
 
 ## WebShop
 
@@ -84,17 +98,9 @@ Never commit data, runtime state, credentials or runs.
 
 ## Check scoring independently of the agent
 
-Check the judge before a full run and whenever you change models. An exact
-answer and a blank bypass the model, so neither checks whether it recognizes
-a correct answer in a sentence. On the first task of each search dataset,
-Qwen2.5-1.5B-Instruct rejected the wrapped reference and Qwen3-4B-Instruct-2507
-accepted it. These two examples do not establish overall judge accuracy.
-
-After preparation, run the controls from the Hermit root. The search check sends
-each first task's reference, a deliberately wrong answer, the reference
-wrapped in a sentence and a blank to the host judge. The expected scores are
-1, 0, 1 and 0. The middle two call the configured model. A rejection and
-an empty answer produce different feedback.
+After preparation, check each first task with its reference, a wrong answer,
+the reference in a sentence and a blank. Expected scores are 1, 0, 1 and 0.
+Only DeepSearchQA skips the judge on blank responses.
 
 ```sh
 HERMIT_CHECK_SEARCH=1 python -m pytest --integration -qs tests/core/test_web_benchmarks.py -k live_search

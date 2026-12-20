@@ -9,9 +9,9 @@ agent:
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
   codex: {web_search: true, timeout_s: 900}
   params:
-    prompt: search.md
+    prompt: browsecomp.md
 environment:
-  read: [search.md]
+  read: [browsecomp.md]
   network: public
   resources: {memory_mb: 16384}
 judge:
