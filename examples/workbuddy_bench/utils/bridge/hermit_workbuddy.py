@@ -88,6 +88,11 @@ def _check_web(report):
         if (kind not in sources or item.get("source") != sources[kind]
                 or item.get("status") not in ("pass", "fail") or item.get("actual") == "Not submitted"):
             raise RuntimeError("Missing WorkBuddy Web item verdict")
+        meta = item.get("judge_meta") or {}
+        # The native unclear-response fallback uses the same source and status as an explicit failure.
+        if kind in ("llm", "vlm") and (meta.get("parse_error") or
+                meta.get("verdict_parse_strategy") in ("none", "clarifier_unclear")):
+            raise RuntimeError("Unparsed WorkBuddy Web item verdict")
     # v1.0 includes visual items in llm_item_count.
     for kind, types in (("agent", ("agent",)), ("llm", ("llm", "vlm")), ("vlm", ("vlm",))):
         count = sum(item["judge_type"] in types for item in items)

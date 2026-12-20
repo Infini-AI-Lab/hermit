@@ -248,3 +248,19 @@ def test_office_needs_the_weighted_judgment_and_every_required_rubric(bridge, tm
 def test_an_office_build_failure_is_still_flagged_for_inspection(bridge, tmp_path):
     report = {"test_status": "build_error"}
     assert verify_report(bridge, tmp_path, "office", report) == {"reward": 0.0, "wb_build_error": 1}
+
+
+@pytest.mark.parametrize("kind", ["llm", "vlm"])
+@pytest.mark.parametrize("metadata", [{"verdict_parse_strategy": "none"},
+                                      {"verdict_parse_strategy": "clarifier_unclear"},
+                                      {"parse_error": "invalid meta_json"}])
+def test_a_model_parse_failure_is_not_a_negative_web_verdict(bridge, tmp_path, web_report, kind, metadata):
+    """The native fallback keeps a normal source and records fail even without a parsed verdict."""
+    d = web_report["diagnostics"]
+    d["plan"]["vlm_item_count"] = int(kind == "vlm")
+    item = d["eval_report"]["dimensions"]["_penalty"]["items"][1]
+    item.update(source=kind, judge_type=kind, status="fail", judge_meta=metadata)
+    with pytest.raises(RuntimeError, match="Web"):
+        verify_report(bridge, tmp_path, "web", web_report)
+    item["judge_meta"] = {"verdict_parse_strategy": "json_retry"}
+    assert verify_report(bridge, tmp_path, "web", web_report) == {"reward": 0.0}

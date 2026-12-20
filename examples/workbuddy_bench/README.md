@@ -74,7 +74,7 @@ use the same provider quota. Start with one in-flight request, including streame
 agent concurrency of one only limits a single run. Honor HTTP 429 backoff before a response starts and
 avoid retrying partial streams as new judgments.
 
-The bridge checks Web stage completion, planned rubric counts and individual verdicts. An automatic
+The bridge checks Web stage completion, planned rubric counts, verdict parsing and individual judgments. An automatic
 `Not submitted` failure is missing evidence, even when the judge process exits zero. Office requires an
 applied weighted merge with the score of a complete set of binary model judgments. A rule-only fallback
 or rubric API error invalidates that trial. Genuine scored failures still count. Native build errors keep
