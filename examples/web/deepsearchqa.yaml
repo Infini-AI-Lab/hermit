@@ -13,7 +13,7 @@ agent:
 environment:
   read: [search.md]
   network: public
-  resources: {memory_mb: 8192}
+  resources: {memory_mb: 16384}
 judge:
   path: search_judge.py
   mode: host

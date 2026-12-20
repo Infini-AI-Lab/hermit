@@ -54,6 +54,11 @@ def build(tmp_path, name):
     assert not benchmark.overlaps()
     task, = benchmark.split("test")
     assert task.public["network"]["agent"] == config["environment"]["network"]
+    assert task.public["memory_mb"] == config["environment"]["resources"]["memory_mb"] == 16384
+    if name == "webshop":
+        # Codex workspace-write denies connect(2) even for the mounted Unix socket.
+        assert config["agent"]["params"]["codex_sandbox"] == "danger-full-access"
+        assert config["sandbox"]["enabled"] and config["sandbox"]["enforce"] == "required"
     return task
 
 

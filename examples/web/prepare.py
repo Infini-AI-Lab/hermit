@@ -48,7 +48,7 @@ def prepare(name, source, root=ROOT / "data", limit=None):
                 metadata["answer_type"] = row["answer_type"]
             task = write_task(stage / "tasks" / key, problem.strip(), metadata=metadata,
                               environment={"network_mode": "no-network" if shopping else "public",
-                                           "memory_mb": 8192},
+                                           "memory_mb": 16384},
                               agent={"timeout_sec": 900}, verifier={"timeout_sec": 120})
             if not shopping:
                 (task / "tests").mkdir()

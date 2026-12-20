@@ -56,7 +56,9 @@ hermit eval --config examples/web/webshop.yaml --adapter none data.test=data/web
 Goals are the first 500 shuffled human goals, indexed from zero. Use the
 same catalogue and index at preparation and evaluation. The hook checks each
 instruction before the session starts. Workers can reach the public Unix socket
-and the model provider. They have no general internet access. The service
+and the model provider. They have no general internet access. WebShop requires the outer bubblewrap
+sandbox because Codex's own workspace sandbox blocks Unix socket connections.
+Keep bubblewrap enabled when using this config. The service
 serializes requests and uses one browser per random session. Each session ends
 at the first purchase or 100 actions. The judge consumes the matching simulator
 reward once. An unfinished episode earns zero. Abandoned sessions expire after
@@ -72,7 +74,9 @@ Omit the data.test override for the full split (1,266, 900 or 500 tasks).
 The train field only satisfies the eval config schema. No training split is
 defined. Pass `--limit 1` at preparation for a small local fixture. Preparation
 refuses to overwrite data. Move an old data/<name> out of the way before rebuilding.
-The actor gets 900 seconds and an 8192 MB per-process limit. The search judge
+The actor gets 900 seconds and a 16 GiB per-process address space limit. Codex CLI
+0.165.0 can reserve more than 8 GiB of virtual memory for its tool process,
+even when resident memory is low. The search judge
 uses a 120-second HTTP timeout with no retries. The host judges run outside
 the task verifier sandbox, so task.toml's verifier timeout does not enforce a
 wall-clock limit on them. WebShop socket requests time out after 60 seconds.
