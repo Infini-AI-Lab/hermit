@@ -53,6 +53,28 @@ preserved the 52 complete Web results, all 50 Office results and all 80 Code res
 check of report handling. All 50 Office reports have applied weighted merges. A simulated missing
 Office model score previously allowed rule-only credit and is now rejected.
 
+### Bounded replay follow-up
+
+The serial replay recovered 20 of the 25 missing verdicts (14 pass, 6 fail) before it was stopped.
+Five judgments remain unresolved. Original actor submissions, existing valid judgments and failed
+replay attempts were retained. No complete corrected Web mean is reported.
+
+Provider requests were serialized through the end of each streamed response. Bounded retry handling
+covers connection failures, HTTP 429 and a rate-limit error in the first SSE event before valid output.
+Partial model output is not automatically retried.
+
+The first replay used network-isolated containers. A blank-browser probe showed that this changed
+`navigator.onLine`. The PWA replay result was withdrawn and rerun under the original public-network
+mode. The saved records distinguish 15 judgments from the isolated mode and five from the restored
+network mode. Static external resource references and direct online-state dependencies were inspected
+in the frozen pages. These partial replay records remain supplementary diagnostics.
+
+The scoring fixes passed 197 scoped macOS tests and 74 Linux tests. The Linux checks used an isolated
+`e170c26` framework snapshot with the current example files. Twelve private experiment-relay tests,
+the documentation build and the offline check/train/eval walkthrough passed. Independent review
+covered the example code through `bfd62ca`, including all 39 bridge tests. This follow-up leaves
+shared Hermit and Tencent implementations unchanged.
+
 ## Compatibility repairs and grading failures
 
 The release's 80 Code `tests/test.sh` files exit 64. Harbor 0.25 needs the verifier's import path on the trial
