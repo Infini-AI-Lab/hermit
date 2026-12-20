@@ -73,11 +73,59 @@ class _Sync:
                     raise ValueError("unexpected verifier file type")
 
 
+def _check_web(report):
+    """The pinned agent judge can exit zero without submitting individual verdicts."""
+    diagnostics = report.get("diagnostics") or {}
+    plan = diagnostics.get("plan") or {}
+    dimensions = (diagnostics.get("eval_report") or {}).get("dimensions") or {}
+    items = (dimensions.get("_penalty") or {}).get("items") or []
+    ids = {item.get("id") for item in items}
+    if not items or not all(ids) or len(ids) != len(items) or len(items) != plan.get("item_count"):
+        raise RuntimeError("Incomplete WorkBuddy Web rubric")
+    sources = {"rule": "rule", "llm": "llm", "vlm": "vlm", "agent": "agent_judge"}
+    for item in items:
+        kind = item.get("judge_type")
+        if (kind not in sources or item.get("source") != sources[kind]
+                or item.get("status") not in ("pass", "fail") or item.get("actual") == "Not submitted"):
+            raise RuntimeError("Missing WorkBuddy Web item verdict")
+    # v1.0 includes visual items in llm_item_count.
+    for kind, types in (("agent", ("agent",)), ("llm", ("llm", "vlm")), ("vlm", ("vlm",))):
+        count = sum(item["judge_type"] in types for item in items)
+        if count != plan.get(kind + "_item_count"):
+            raise RuntimeError("WorkBuddy Web judge counts disagree with the plan")
+        if count and kind != "vlm":
+            stages = [s for s in diagnostics.get("stages", []) if s.get("name") == kind + "_judge"]
+            if len(stages) != 1 or stages[0].get("skipped") or stages[0].get("exit_code") != 0:
+                raise RuntimeError("Missing or failed WorkBuddy Web judge stage")
+
+
+def _check_office(report):
+    """A rule-only fallback or partially unavailable judge cannot be compared to a weighted run."""
+    merge = (report.get("metadata") or {}).get("score_merge") or {}
+    judges = [j for j in report.get("judges", []) if j.get("judge_type") == "llm_judge"]
+    if (merge.get("method") != "weighted_sum" or merge.get("applied") is not True
+            or merge.get("llm_score") is None or len(judges) != 1):
+        raise RuntimeError("Missing WorkBuddy Office weighted judgment")
+    judge = judges[0]
+    meta = judge.get("metadata") or {}
+    items = judge.get("verdicts") or []
+    ids = {item.get("item_id") for item in items}
+    if (judge.get("status") != "pass" or judge.get("errors")
+            or meta.get("unavailable") or meta.get("judge_status") != "completed"
+            or not items or not all(ids) or len(ids) != len(items) or len(items) != meta.get("llm_rubrics_total")):
+        raise RuntimeError("Incomplete WorkBuddy Office judge")
+    for item in items:
+        if (item.get("status") not in ("pass", "fail") or item.get("score") != int(item["status"] == "pass")
+                or (item.get("metadata") or {}).get("error_type")):
+            raise RuntimeError("Invalid WorkBuddy Office rubric verdict")
+    if merge["llm_score"] != round(sum(item["score"] for item in items) / len(items), 4):
+        raise RuntimeError("WorkBuddy Office merged a different rubric score")
+
+
 class WorkBuddyVerifier(CompositeVerifier):
     async def verify(self):
-        if self.task.paths.task_dir.resolve().parent.parent.name in {
-            "wb-bench-web-v1.0", "wb-bench-office-v1.0"
-        }:
+        release = self.task.paths.task_dir.resolve().parent.parent.name
+        if release in {"wb-bench-web-v1.0", "wb-bench-office-v1.0"}:
             route = {**(self.verifier_env or {}), **(self.override_env or {})}
             if not all(route.get("WORKBUDDY_VERIFIER_LLM_" + key) for key in ("MODEL", "API_KEY", "BASE_URL")):
                 raise RuntimeError("A verifier-only WorkBuddy judge proxy is required")
@@ -107,4 +155,8 @@ class WorkBuddyVerifier(CompositeVerifier):
                 raise RuntimeError('WorkBuddy model judge failed: no reliable reward')
         if "build_error" in statuses:
             result.rewards["wb_build_error"] = 1
+        elif release == "wb-bench-web-v1.0":
+            _check_web(report)
+        elif release == "wb-bench-office-v1.0":
+            _check_office(report)
         return result

@@ -66,6 +66,25 @@ The same overlay can be generated separately for a custom run.
 python "$W/utils/web_runtime.py" "$HOME/.cache/hermit/workbuddy/wb-bench-web-v1.0" /path/to/web-runtime
 ```
 
+## Web and Office judge reliability
+
+Set the three verifier variables above in `environment.harbor.verifier.env` on the run config. Keep the
+judge route separate from the actor. Use a shared request limit at the proxy when several tasks or roles
+use the same provider quota. Start with one in-flight request, including streamed responses. The example
+agent concurrency of one only limits a single run. Honor HTTP 429 backoff before a response starts and
+avoid retrying partial streams as new judgments.
+
+The bridge checks Web stage completion, planned rubric counts and individual verdicts. An automatic
+`Not submitted` failure is missing evidence, even when the judge process exits zero. Office requires an
+applied weighted merge with the score of a complete set of binary model judgments. A rule-only fallback
+or rubric API error invalidates that trial. Genuine scored failures still count. Native build errors keep
+their review flag. Check the run's error count before using its mean, since Hermit can log placeholder
+zeros on failed trials.
+
+For a judge outage, keep the original report. Verify the frozen workspace hash, replay only missing
+judgments with the same judge protocol, and retain the first valid verdict per item regardless of score.
+Report any derived mean separately from the original run. See [validation](VALIDATION.md).
+
 ## Code
 
 The release's test.sh exits 64. Harbor 0.25 selects the verifier from the **trial** configuration.

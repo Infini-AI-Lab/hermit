@@ -12,7 +12,12 @@ def score(task, output):
     # just the returned judge feedback would still expose the raw verifier data.
     verified = {k: private[k] for k in ("reward", "status", "failure_cause", "passed") if k in private}
     verified['rewards'] = {'reward': private.get('reward')}
-    output.extra = {**extra, 'verified': verified}
+    # Infrastructure and adapter exceptions can also be repeated at the top level.
+    # Preserve the outcome fields consumed by evaluate and run_agent, never free-form diagnostics.
+    public = ("status", "failure_cause", "timed_out", "exit_code", "unscored", "verifier_reward_raw",
+              "adapter_failed")
+    output.extra = {key: extra[key] for key in public if key in extra}
+    output.extra["verified"] = verified
     verdict = environment(task, output)
     status = verified.get("status")
     cause = verified.get("failure_cause")

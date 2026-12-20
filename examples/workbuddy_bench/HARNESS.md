@@ -9,7 +9,7 @@ environment, and SkillOpt checks validation results before aggregating or cachin
 
 | Observation from execution | Example behavior | Why it matters for iteration |
 | --- | --- | --- |
-| A verifier can fail yet emit a numeric zero | The bridge rejects `judge_error` and failed Web model-judge stages | The learner must not optimize against a broken grading route |
+| A verifier can fail yet emit a numeric zero | The bridge checks Web item verdicts and Office rubric and merge completion in addition to stage errors | The learner must not optimize against a broken grading route |
 | A rollout tool retains placeholder zeros after infrastructure failure | SkillOpt refuses incomplete or unscored validation batches before caching | An unavailable candidate score must not become a performance rejection |
 | `build_error` covers both dependency failures and malformed submissions | Preserve the native score and flag `review_build` for inspection | Blanket retries or blanket exclusions would change the sample and its score |
 | The Trainer records more than the judge's returned feedback | The example judge strips private verifier data from `pipeline_extra`, too | Hiding only the feedback string would still expose tests and diagnostic evidence |

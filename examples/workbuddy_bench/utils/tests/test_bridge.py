@@ -154,3 +154,97 @@ def test_pre_injection_snapshot_preserves_the_submitted_test_changes(bridge, tmp
     assert '+submitted test' in snapshot
     assert 'injected private test' not in snapshot
     assert snapshot == (logs / 'agent.patch').read_text()
+
+
+def verify_report(bridge, tmp_path, subset, report):
+    """Drive the installed bridge interface with the pinned v1.0 score.json layout."""
+    verifier = bridge.WorkBuddyVerifier()
+    task = tmp_path / f"wb-bench-{subset}-v1.0/tasks/example"
+    verifier.task = SimpleNamespace(paths=SimpleNamespace(task_dir=task))
+    verifier.verifier_env = {"WORKBUDDY_VERIFIER_LLM_" + k: "test" for k in ("MODEL", "BASE_URL", "API_KEY")}
+    verifier.override_env = {}
+    verifier.trial_paths = SimpleNamespace(verifier_dir=tmp_path)
+    verifier.environment = object()
+    verifier.result = SimpleNamespace(rewards={"reward": 0.0})
+    (tmp_path / "score.json").write_text(json.dumps(report))
+    return asyncio.run(verifier.verify()).rewards
+
+
+@pytest.fixture
+def web_report():
+    return {"test_status": "no_pass", "diagnostics": {
+        "plan": {"item_count": 2, "agent_item_count": 1, "llm_item_count": 1, "vlm_item_count": 1},
+        "stages": [{"name": "agent_judge", "exit_code": 0}, {"name": "llm_judge", "exit_code": 0}],
+        "eval_report": {"dimensions": {"_penalty": {"items": [
+            {"id": "a", "judge_type": "agent", "source": "agent_judge", "status": "fail"},
+            {"id": "b", "judge_type": "vlm", "source": "vlm", "status": "pass"}]}}}}}
+
+
+@pytest.mark.parametrize("problem", ["not-submitted", "missing", "duplicate", "missing-stage", "skipped",
+                                      "unknown-exit", "missing-plan", "missing-vlm", "bad-status"])
+def test_a_zero_exit_cannot_hide_an_incomplete_web_judgment(bridge, tmp_path, web_report, problem):
+    d = web_report["diagnostics"]
+    items = d["eval_report"]["dimensions"]["_penalty"]["items"]
+    if problem == "not-submitted":
+        items[0].update(source="auto", actual="Not submitted")
+    elif problem == "missing":
+        items.pop()
+    elif problem == "duplicate":
+        items[1]["id"] = "a"
+    elif problem == "missing-stage":
+        d["stages"].pop()
+    elif problem == "skipped":
+        d["stages"][0]["skipped"] = True
+    elif problem == "unknown-exit":
+        d["stages"][0].pop("exit_code")
+    elif problem == "missing-plan":
+        d.pop("plan")
+    elif problem == "missing-vlm":
+        items[1].update(judge_type="rule", source="rule")
+    else:
+        items[0]["status"] = "review"
+    with pytest.raises(RuntimeError, match="Web"):
+        verify_report(bridge, tmp_path, "web", web_report)
+
+
+def test_a_web_verdict_that_really_failed_stays_scored_even_without_an_optional_stage(bridge, tmp_path, web_report):
+    assert verify_report(bridge, tmp_path, "web", web_report) == {"reward": 0.0}
+    d = web_report["diagnostics"]
+    d["plan"]["agent_item_count"] = 0
+    d["eval_report"]["dimensions"]["_penalty"]["items"][0].update(judge_type="rule", source="rule")
+    d["stages"].pop(0)
+    assert verify_report(bridge, tmp_path, "web", web_report) == {"reward": 0.0}
+
+
+@pytest.mark.parametrize("problem", ["rule-only", "api-error", "unavailable", "missing", "abstain",
+                                     "no-judge", "wrong-score", "judge-error"])
+def test_office_needs_the_weighted_judgment_and_every_required_rubric(bridge, tmp_path, problem):
+    verdict = {"item_id": "rubric-1", "status": "fail", "score": 0.0, "metadata": {}}
+    judge = {"judge_type": "llm_judge", "status": "pass", "verdicts": [verdict],
+             "metadata": {"judge_status": "completed", "llm_rubrics_total": 1}}
+    merge = {"method": "weighted_sum", "applied": True, "llm_score": 0.0}
+    report = {"test_status": "no_pass", "judges": [judge], "metadata": {"score_merge": merge}}
+    assert verify_report(bridge, tmp_path, "office", report) == {"reward": 0.0}
+    if problem == "rule-only":
+        merge.update(applied=False, llm_score=None)
+    elif problem == "api-error":
+        verdict["metadata"]["error_type"] = "api_error"
+    elif problem == "unavailable":
+        judge["metadata"]["unavailable"] = True
+    elif problem == "missing":
+        judge["verdicts"].clear()
+    elif problem == "abstain":
+        verdict["status"] = "abstain"
+    elif problem == "wrong-score":
+        merge["llm_score"] = 1.0
+    elif problem == "judge-error":
+        judge["errors"] = ["unavailable"]
+    else:
+        report["judges"].clear()
+    with pytest.raises(RuntimeError, match="Office"):
+        verify_report(bridge, tmp_path, "office", report)
+
+
+def test_an_office_build_failure_is_still_flagged_for_inspection(bridge, tmp_path):
+    report = {"test_status": "build_error"}
+    assert verify_report(bridge, tmp_path, "office", report) == {"reward": 0.0, "wb_build_error": 1}

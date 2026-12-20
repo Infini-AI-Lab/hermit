@@ -9,15 +9,15 @@ The macOS adapter render used `sandbox.enforce=best_effort`; Linux learning used
 ## Full-release baseline
 
 Both the acting model and the configured Office/Web judge were `gpt-6-luna`. The actor used Codex 0.178.0,
-medium effort, no adapter and one accepted attempt per task. Codex was mounted read-only in task containers.
+medium effort, no adapter and one retained actor submission per task. Codex was mounted read-only in task containers.
 The judge selection differs from an unspecified paper judge: these are integration results, not reproduced paper
 baselines. Each subset's mean is the arithmetic mean of its native fractional rewards, not pass@1.
 
-| Subset | Accepted tasks | Mean native reward | Status |
+| Subset | Submissions | Mean native reward | Status |
 | --- | ---: | ---: | --- |
 | Code | 80 / 80 | 0.71327125 | Original sessions and verifier rewards matched |
 | Office | 50 / 50 | 0.74118 | Original sessions, rewards and weighted merges checked |
-| Web | 70 / 70 | 0.46714286 | Original sessions, rewards and required model-judge stages checked |
+| Web | 70 / 70 | 0.46714286 | Historical run with 18 incomplete judge reports, detailed below |
 
 All three baseline configs deliberately name `splits/all.txt`. These full-release averages include the configured
 training and validation tasks. They are not held-out evaluations of learned adapters. Inspecting these outcomes
@@ -25,8 +25,8 @@ also prevents treating these tasks as an unseen confirmation set for later harne
 
 Acceptance requires a normal agent exit, a completed model turn with reported usage, a scored Hermit outcome,
 a finite reward in [0,1] and its original Tencent report. Session IDs match the original trial; Tencent's saved
-reward, Harbor payload and Hermit score agree. Office weighted merges are independently recomputed. For Web,
-every required LLM and agent-judge stage must complete successfully.
+reward, Harbor payload and Hermit score agree. Office weighted merges are independently recomputed. The original Web
+audit checked stage exits. A subsequent item audit found 25 missing judgments despite those successful exits.
 
 These checks establish numerical agreement and execution provenance. They do not independently validate every
 grader rule or diagnose every evaluator exception. A later audit flagged an Office notification task with
@@ -40,6 +40,19 @@ adds no actor calls or actor tokens. Raw trajectories, private reports and datas
 Before the three disclosed compatibility regrades, the original Code grading records averaged 0.6961875.
 The reported 0.71327125 uses the same model submissions with those grading failures corrected.
 
+## Web and Office item audit
+
+Of 786 Web rubric items, 48 required an interactive agent judge. Only 23 received an explicit verdict
+(20 pass, 3 fail). The terminal events for the other 25 all reported a provider concurrency limit. The
+native judge stage returned zero and the scorer assigned automatic failures to the missing submissions.
+The affected 18 tasks include eight with no explicit interactive verdict. The historical mean above
+therefore measures this degraded run. It cannot establish that the actor failed these 25 checks.
+
+Running the updated bridge against frozen native reports rejected exactly those 18 Web reports and
+preserved the 52 complete Web results, all 50 Office results and all 80 Code results. This is an offline
+check of report handling. All 50 Office reports have applied weighted merges. A simulated missing
+Office model score previously allowed rule-only credit and is now rejected.
+
 ## Compatibility repairs and grading failures
 
 The release's 80 Code `tests/test.sh` files exit 64. Harbor 0.25 needs the verifier's import path on the trial
@@ -48,9 +61,9 @@ beside `tasks/`, not just individual task directories. The preparer checks archi
 
 An explicit full verifier-directory transfer fixes missing intermediate evidence, including Web's raw score and
 browser report. Without it Tencent could produce `judge_error` alongside numeric zero. The bridge refuses that
-status and nonzero required Web model-judge stages. The example judge forwards a scalar reward and removes private
-feedback, counters, exceptions and host paths from `pipeline_extra` before the Trainer writes learning records. These safeguards do not prevent SkillOpt from consuming a failed
-validation result as zero at its separate gate boundary, as the later learning-step audit found.
+status, incomplete Web judgments and missing Office merges. The example judge forwards a scalar reward and removes private
+feedback, counters, exceptions and host paths from `pipeline_extra` before the Trainer writes learning records.
+The failure-path regression also checks the serialized training record for top-level diagnostics.
 
 The original task files remain unchanged. The Web build overlay adds `libatomic1`, Debian HTTPS and download
 retries; its manifest records source/runtime hashes. Three Code compatibility regrades preserve the exact frozen

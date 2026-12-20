@@ -178,3 +178,23 @@ def test_comparison_rejects_failed_agent_with_valid_reward(tmp_path):
                                'judge': {'score': 0.5}}) + '\n')
     with pytest.raises(ValueError, match='failed trial'):
         scores(path)
+
+
+def test_an_infrastructure_exception_never_reaches_workbuddy_learning_material(tmp_path):
+    """The trainer copies top-level pipeline fields as well as the nested verifier result."""
+    import time
+    from hermit.task.task import Task
+    from hermit.task.verify import judge_verifier
+    from hermit.trainer.material import Material
+    from hermit.trainer.rollout import _infra_output, _judged
+
+    task = Task.from_row({"id": "example"})
+    out = _infra_output(task, "sandbox_failed", "/private/workspace/error", time.time(), ran=False)
+    out.extra["unexpected"] = {"diagnostic": "/private/nested"}
+    result = _judged(task, task.given(), out, judge_verifier(score), time.time())
+    assert result["status"] == "judge_error"
+    assert result["pipeline_extra"]["unscored"] == "sandbox_failed"
+    material = Material(tmp_path)
+    material.write(1, 1, "example", False, [result], None)
+    saved = (material.step_dir(1) / "tasks/example.json").read_text()
+    assert "/private/" not in saved
