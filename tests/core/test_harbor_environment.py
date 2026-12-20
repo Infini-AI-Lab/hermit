@@ -465,6 +465,107 @@ def test_a_failed_step_adapter_scores_later_steps_zero_rather_than_infra(tmp_pat
     assert [r["judge"]["score"] for r in records] == [0.0, 0.0]
 
 
+def test_a_multi_step_stream_sets_plan_admitted_forwards_retries_and_preserves_prior_spend(tmp_path, monkeypatch):
+    """Multi-step streams must set env.plan_admitted (preventing subscription slot self-deadlock), forward
+    said_by_agent/final/hold_unwritten to Retries, preserve step-1 spend on mid-stream EnvironmentUnavailable,
+    report non-infra pipeline exceptions as error, and honor pass_reward/reward_key on gated zero rows."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer import rollout as rollout_mod
+    from hermit.trainer.rollout import run_tasks
+    monkeypatch.setattr(rollout_mod, "_sleep", lambda _: None)
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+
+    # 1. plan_admitted + busy_retries when infra_retries=0 + pass_reward/reward_key on gated zero.
+    admitted_flags, attempts = [], []
+
+    class GatedEnv:
+        def __init__(self):
+            self.workspace, self.plan_admitted = tmp_path, False
+
+        def advance(self, agent_logs=None):
+            return {"verdict": {"reward": 0.2, "rewards": {"custom": 0.2}, "status": "ok", "passed": False,
+                                "feedback": "", "exception": None}, "final": True}
+
+    class BusyEnvs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+        pass_reward, reward_key = 1.0, "custom"
+
+        @contextlib.contextmanager
+        def admission(self):
+            yield
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                attempts.append(len(attempts) + 1)
+                yield GatedEnv()
+            return cm()
+
+    def busy_then_ok(task, adapter, environment=None):
+        admitted_flags.append(environment.plan_admitted)
+        if len(attempts) == 1:
+            return RunOutput(output=None, extra={"infra": "model_provider_failed",
+                                                 "exception_message": "HTTP 429"})
+        return RunOutput(output="ok", tokens=10, cost_usd=0.05)
+
+    records = run_tasks(rows, None, busy_then_ok, judge, concurrency=1, environments=BusyEnvs())
+    assert admitted_flags == [True, True] and attempts == [1, 2]
+    assert [r["judge"]["score"] for r in records] == [0.2, 0.0]
+    assert records[1]["pipeline_extra"]["verified"]["passed"] is False
+    assert records[1]["pipeline_extra"]["verified"]["rewards"] == {"custom": 0.0}
+
+    # 2. Mid-stream EnvironmentUnavailable preserves step-1 spend/tokens instead of wiping outs.
+    class DropOnStep2Env:
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 1:
+                return {"verdict": {"reward": 0.8, "rewards": {"reward": 0.8}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None}, "final": False}
+            raise EnvironmentUnavailable("driver died on step 2", "harbor_failed")
+
+    class DropEnvs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield DropOnStep2Env()
+            return cm()
+
+    dropped = run_tasks(rows, None, lambda t, *a, **k: RunOutput(output="x", tokens=42, cost_usd=0.12),
+                        judge, concurrency=1, environments=DropEnvs())
+    assert dropped[0]["status"] == "ok" and dropped[0]["tokens"] == 42 and dropped[0]["cost_usd"] == 0.12
+    assert dropped[1]["status"] == "judge_error" and "driver died" in dropped[1]["error"]
+
+    # 3. Genuine pipeline bug (KeyError) reports status='error', not host_failed infra; ValueError on task_dir too.
+    errored = run_tasks(rows, None, lambda *a, **k: (_ for _ in ()).throw(KeyError("bug")),
+                        judge, concurrency=1, environments=DropEnvs())
+    assert [r["status"] for r in errored] == ["error", "error"]
+
+    class BadDirEnvs(DropEnvs):
+        def task_dir(self, task):
+            raise ValueError("missing task dir")
+
+    bad_dir = run_tasks(rows, None, lambda *a, **k: RunOutput(output="x"), judge, concurrency=1,
+                        environments=BadDirEnvs())
+    assert [r["status"] for r in bad_dir] == ["error", "error"]
+
+
 def test_an_environment_that_does_not_start_is_unavailable_and_taken_down(harbor, monkeypatch):
     environments, _, calls = harbor
     monkeypatch.setenv("FAKE_START", "fail")
@@ -636,8 +737,9 @@ def test_opencode_runs_in_a_remote_environment_and_counts_compaction_usage(tmp_p
                      ExecResult(0, "/root/.nvm/versions/node/v22/bin/opencode\n")
                      if probe_of(c) else ExecResult(0, "opencode v2.2.6\n")
                      if c[-1:] == ["--version"] else ExecResult(0, ""))
-    out = make("opencode", {**params, "version": "2.2.6", "web_search": False,
-                            "home": str(home)}).run("fix it", environment=env)
+    agent = make("opencode", {**params, "version": "2.2.6", "web_search": False, "home": str(home)})
+    out = agent.run("fix it", environment=env)
+    assert "bin" not in agent.settings
     assert out.reply == "the answer" and out.extra["served"] and out.extra["isolation"] == "remote"
     [usage] = out.usage
     expected = (4000, 1600, 80, 4) if totals == "unavailable" else (7000, 2600, 120, 5)
@@ -3225,7 +3327,10 @@ def test_a_multi_step_driver_clears_step_state_and_surfaces_next_step_setup_fail
             republished = (tdir / "agent" / "trace.txt").exists()
             # done_op after step 1 succeeds while step 2 fails _prepare_step: must carry next_exception.
             d.current_step_index = 0
+            d.reported_step_index = 0
+            d.pending_next = None
             d.done = asyncio.Event()
+            d.step_done_events[0] = d.done
             step_results[1].exception_info = NS(exception_type="RuntimeError", exception_message="step 2 setup failed")
             async def finished_trial():
                 await d.done.wait()
@@ -3243,6 +3348,115 @@ def test_a_multi_step_driver_clears_step_state_and_surfaces_next_step_setup_fail
     assert data["republished"] is False
     assert data["rewards"] == {"reward": 1.0}
     assert data["next_exception"] == {"type": "RuntimeError", "message": "step 2 setup failed"}
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_exceptions(tmp_path):
+    """When step 1 hits Harbor's AgentTimeoutError and Harbor enters step 2 before Hermit sends done for step 1,
+    the driver must hold step 2 inactive until done_op, return step 1's own verdict + exceptions + next=step 2,
+    keep step 2 alive for Hermit, and keep each step's recorded exceptions isolated."""
+    script = tmp_path / "race_probe.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+
+        class Env:
+            capabilities = NS(mounted=False)
+            async def exec(self, command, cwd=None, user=None):
+                if drv.WORKDIR_MARK in command:
+                    return NS(return_code=0, stdout=drv.WORKDIR_MARK + "/app\\n", stderr="")
+                if drv.OWNER_MARK in command:
+                    return NS(return_code=0, stdout=drv.OWNER_MARK + "0:0\\n", stderr="")
+                return NS(return_code=0, stdout="", stderr="")
+
+        class Out:
+            def write(self, s): pass
+            def flush(self): pass
+
+        async def main():
+            d = drv.DRIVER = drv.Driver(Out())
+            tdir = Path({str(tmp_path / "trial")!r})
+            (tdir / "agent").mkdir(parents=True)
+            steps = [NS(name="first", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None)),
+                     NS(name="second", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None))]
+            step_results = []
+            plan = NS(agent_phase=NS(network_mode="public"))
+            paths = NS(trial_dir=tdir, agent_dir=tdir / "agent", verifier_dir=tdir / "verifier",
+                       step_agent_dir=lambda n: tdir / "steps" / n / "agent",
+                       step_verifier_dir=lambda n: tdir / "steps" / n / "verifier")
+            cfg = NS(agent=NS(user=None), steps=steps, verifier=NS(environment_mode=None),
+                     environment=NS(os=NS(value="linux")))
+            d.trial = NS(task=NS(has_steps=True, config=cfg), paths=paths,
+                         result=NS(step_results=step_results, exception_info=None),
+                         agent_timeout_sec=60, agent_setup_timeout_sec=60,
+                         verifier_timeout_sec=60, environment_build_timeout_sec=600,
+                         _network_plan=lambda s: plan,
+                         _step_agent_timeout_sec=lambda s: 60,
+                         _step_verifier_timeout_sec=lambda s: 60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            env = Env()
+
+            async def fake_multi_step_trial():
+                # Step 1 starts, times out via CancelledError, verifies with 0.7, records a step-1 exception,
+                # and Harbor IMMEDIATELY enters step 2 before Hermit calls done_op for step 1.
+                step_results.append(NS(verifier_result=None, exception_info=None))
+                p1 = asyncio.create_task(d.phase("step 1", env))
+                await asyncio.sleep(0.05)
+                p1.cancel()
+                try:
+                    await p1
+                except asyncio.CancelledError:
+                    pass
+                step_results[0].verifier_result = NS(rewards={{"reward": 0.7}})
+                step_results[0].exception_info = NS(exception_type="AgentTimeoutError", exception_message="step 1 timed out")
+                d.step_exc_log.append((0, RuntimeError("step 1 verifier warning")))
+                # Step 2 begins immediately inside Harbor's loop
+                step_results.append(NS(verifier_result=None, exception_info=None))
+                await d.phase("step 2", env)
+                step_results[1].verifier_result = NS(rewards={{"reward": 1.0}})
+
+            d.run_task = asyncio.create_task(fake_multi_step_trial())
+            start_info = await d.phase_waiter
+            # Let step 1 cancel and Harbor advance all the way into step 2's phase() BEFORE Hermit calls done_op.
+            for _ in range(40):
+                if d.pending_next is not None:
+                    break
+                await asyncio.sleep(0.02)
+            in_phase_before_done = d.in_phase
+            # Now Hermit sends done for step 1.
+            step1_reply = await d.done_op({{"id": 2, "op": "done", "agent_logs": None}})
+            in_phase_after_done = d.in_phase
+            # Step 2 must still be alive; now Hermit finishes step 2 normally.
+            step2_reply = await d.done_op({{"id": 3, "op": "done", "agent_logs": None}})
+            print("RESULT", json.dumps({{
+                "start_step": start_info["step"],
+                "in_phase_before_done": in_phase_before_done,
+                "in_phase_after_done": in_phase_after_done,
+                "step1_step": step1_reply.get("step"),
+                "step1_rewards": step1_reply.get("rewards"),
+                "step1_later": step1_reply.get("later"),
+                "step1_next_step": (step1_reply.get("next") or {{}}).get("step"),
+                "step2_step": step2_reply.get("step"),
+                "step2_rewards": step2_reply.get("rewards"),
+                "step2_later": step2_reply.get("later"),
+                "step2_next": step2_reply.get("next"),
+            }}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    line = next((x for x in done.stdout.splitlines() if x.startswith("RESULT ")), done.stdout + done.stderr)
+    data = json.loads(line.removeprefix("RESULT "))
+    assert data["start_step"] == "first"
+    assert data["in_phase_before_done"] is False
+    assert data["in_phase_after_done"] is True
+    assert data["step1_step"] == "first" and data["step1_rewards"] == {"reward": 0.7}
+    assert len(data["step1_later"]) == 1 and "step 1 verifier warning" in data["step1_later"][0]["message"]
+    assert data["step1_next_step"] == "second"
+    assert data["step2_step"] == "second" and data["step2_rewards"] == {"reward": 1.0}
+    assert data["step2_later"] == [] and data["step2_next"] is None
 
 
 def test_a_harbor_agents_adapter_code_runs_in_the_strict_adapter_sandbox(tmp_path, monkeypatch):

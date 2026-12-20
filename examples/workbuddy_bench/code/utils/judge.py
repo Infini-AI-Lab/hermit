@@ -14,8 +14,17 @@ def score(task, output):
     verified['rewards'] = {'reward': private.get('reward')}
     output.extra = {**extra, 'verified': verified}
     verdict = environment(task, output)
+    status = verified.get("status")
+    cause = verified.get("failure_cause")
     value = verified.get("reward")
-    if verified.get("status") != "ok" or value is None or not isfinite(value) or not 0 <= value <= 1:
+    if status == "agent_error" and extra.get("adapter_failed"):
+        return {"score": 0.0, "feedback": f"WorkBuddy adapter failure ({cause or extra['adapter_failed']})",
+                "review_build": review_build}
+    if (status == "timeout" and cause == "agent_exhausted_budget"
+            and value is not None and isfinite(value) and 0 <= value <= 1):
+        return {"score": verdict.score, "feedback": f"WorkBuddy reward {value:g} (timeout)",
+                "review_build": review_build}
+    if status != "ok" or value is None or not isfinite(value) or not 0 <= value <= 1:
         raise Unscored("WorkBuddy did not produce a valid verification result")
     return {"score": verdict.score, "feedback": f"WorkBuddy reward {value:g}",
             "review_build": review_build}

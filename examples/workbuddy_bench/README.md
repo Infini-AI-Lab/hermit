@@ -40,7 +40,7 @@ to check the task lock and the contents of dataset.toml and shared/ again. Keep 
 The same commands with `office`, `web` or `security` prepare their data. Run grouped.py only for Code.
 `security` verifies the Security archive, its shared metadata and every task, then extracts all 60 tasks.
 
-For an API service, use an existing [model backend](../../../docs/guides/model-backends.md) and replace
+For an API service, use an existing [model backend](../../docs/guides/model-backends.md) and replace
 agent.model with its backend/model reference, without a subscription login. The Linux validation used
 an API backend for gpt-6-luna and a read-only mount of Codex 0.178.0. A shared Docker server whose default
 address pools are exhausted needs an explicit, distinct subnet for each task, supplied by a Compose overlay.
@@ -87,7 +87,7 @@ Start with concurrency one. The image installs x64 Node.js. Prefer a Linux x86-6
 Use Codex with a ChatGPT login or Claude with its own subscription. Model availability depends on the account.
 
 All subsets set `environment.harbor.agent_timeout_sec: null` and keep Hermit's default `agent.timeout_min: null`, so
-Harbor applies each task's (or step's) `task.toml` timeout, minus Hermit's delivery margin (`min(90 s, 10%)`) so logs
+Harbor applies each task's (or step's) `task.toml` timeout, minus Hermit's delivery margin (`min(60 s, 10%)`) so logs
 are retrieved before Harbor ends the phase. Code, Office and Web request two CPUs and public networking; Security
 applies each task's own `task.toml` network policy (mostly PyPI allowlist for the agent, no network for the verifier).
 Docker storage quota support depends on the host. Inspect the effective container configuration on a new backend.

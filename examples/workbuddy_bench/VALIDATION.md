@@ -250,18 +250,21 @@ failure propagation as `infra`, `AgentPhaseOver` / `adapter_failed` multi-step h
     `test_the_bundler_refuses_what_the_harness_or_the_bundle_would`) all reproduced identically on clean `77b8102`
     in the same environment (missing optional `rrsi`/`harness2` and Python 3.12 compiler recursion depth in `test_rho.py`).
   - Focused Linux suite (`examples/workbuddy_bench/utils/tests`, `test_harbor_examples`, `test_harbor_environment`,
-    `test_training`, `test_opencode_agent`, `test_selection`, `tests/methods/optimizers`): **359 passed, 40 skipped,
-    1 failed** (only missing optional `rrsi`; all `/proc/self/fd`, bubblewrap and multi-step tests passed).
+    `test_training`, `test_opencode_agent`, `test_selection`, `tests/methods/optimizers`, with SkillOpt installed,
+    after the post-PR audit fixes): **383 passed, 20 skipped, 1 failed** (100.3 s; only missing optional `rrsi`; all
+    `/proc/self/fd`, bubblewrap, WorkBuddy config/judge, SkillOpt and multi-step driver/stream tests passed).
   - Offline `first_training` `check`/`train`/`eval --adapter final` under `sandbox.enforce=required` (real bubblewrap):
     **0 warnings, 0 errors, mean_score 1.0 on two test tasks**.
 - macOS arm64 (Python 3.13.9, Docker Desktop):
-  - Focused suites (`examples/workbuddy_bench/utils/tests`, `test_harbor_examples`, `test_harbor_environment`,
-    `test_training`, `test_opencode_agent`, `tests/methods/optimizers`): **372 passed, 15 skipped, 3 failed** (101.7 s);
-    all three failures are macOS-specific (two `/proc/self/fd` tests that pass on Linux, plus optional `rrsi`).
-  - Real Docker multi-step test (`test_a_real_multi_step_harbor_task_runs_its_steps_in_one_environment`): **1 passed** (13.39 s).
-  - New tests runtime (`examples/workbuddy_bench/utils/tests`, `test_skillopt_validation.py`, SkillOpt regression and
-    multi-step unit/driver tests): **55 passed in 5.34 s** (plus 0.62 s for the 9 unit/driver multi-step tests).
-  - Documentation build (`bash docs/build.sh`, warnings as errors), `git diff --check`, 86-file YAML/TOML/JSON hygiene
+  - Focused suites (pre-audit-fix HEAD `e49d922`): **372 passed, 15 skipped, 3 failed** (101.7 s; only the two
+    `/proc/self/fd` tests that pass on Linux plus optional `rrsi`).
+  - Targeted post-audit-fix regression suite (`examples/workbuddy_bench/utils/tests`, `test_selection.py`,
+    `test_skillopt_validation.py`, multi-step driver/stream and remote OpenCode tests): **76 passed, 1 skipped**
+    (3.14 s; covers the live `harbor_driver.py` timeout-race and step-exception isolation test, `plan_admitted`,
+    `Retries` signaling, mid-stream spend preservation, `judge.py` timeout/adapter-failure handling, and all 13
+    WorkBuddy YAML configs).
+  - Real Docker multi-step test (`test_a_real_multi_step_harbor_task_runs_its_steps_in_one_environment`): **1 passed** (9.28 s).
+  - Documentation build (`bash docs/build.sh`, warnings as errors), `git diff --check`, YAML/TOML/JSON hygiene
     check, and offline `first_training` (`mean_score 1.0`) all passed.
 
 Limits: these are one solver-model smoke per route and 12 oracle checks, not a full 60-task solver baseline; the

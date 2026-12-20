@@ -479,7 +479,11 @@ class Driver:
         self.phase_waiter: asyncio.Future = asyncio.get_running_loop().create_future()
         self.done = asyncio.Event()
         self.current_step_index: int | None = None
-        self.phase_exceptions_from = 0
+        self.reported_step_index: int | None = None
+        self.pending_next: dict | None = None
+        self.pending_step_index: int | None = None
+        self.step_done_events: dict[int, asyncio.Event] = {}
+        self.step_exc_log: list[tuple[int | None, BaseException]] = []
         self.agent_logs: str | None = None
         self.env = None                                # the environment, while the agent phase is on
         self.in_phase = False
@@ -526,6 +530,9 @@ class Driver:
 
         def record(exc, _recorded=recorded):             # Harbor keeps the first; the driver keeps them all
             self.exceptions.append(exc)
+            step_idx = (len(trial.result.step_results) - 1
+                        if getattr(trial.task, "has_steps", False) and trial.result.step_results else None)
+            self.step_exc_log.append((step_idx, exc))
             _recorded(exc)
         trial._record_exception = record
         self.trial, self.installs = trial, list(req.get("installs") or [])
@@ -638,8 +645,8 @@ class Driver:
                 raise HarborDriverError(f"the trial's step {index + 1} is not in the task's steps")
             step, self.current_step_index = steps[index], index
         else:
+            index = None
             self.current_step_index = None
-        self.phase_exceptions_from = len(self.exceptions)
         find_user = getattr(trial, "_step_agent_user", None)
         self.env, self.user = environment, (find_user(step) if step is not None and find_user is not None
                                            else trial.task.config.agent.user)
@@ -662,9 +669,11 @@ class Driver:
         verifier_timeout = verifier_timeout if verifier_timeout is not None else trial.verifier_timeout_sec
         verifier_mode = (resolve_step_verifier_mode(trial.task.config, step).value if step is not None
                          else resolve_task_verifier_mode(trial.task.config).value)
-        self.done = asyncio.Event()
+        done_event = asyncio.Event()
+        self.done = done_event
+        if index is not None:
+            self.step_done_events[index] = done_event
         self.agent_logs = None
-        self.in_phase = True
         info = {
             "workdir": self.workdir, "user": self.user, "agent_timeout_sec": phase_timeout,
             "setup_timeout_sec": trial.agent_setup_timeout_sec, "verifier_timeout_sec": verifier_timeout,
@@ -677,13 +686,24 @@ class Driver:
             **({"task_mcp_servers": self.task_mcp_servers} if self.task_mcp_servers else {}),
             "installed": self.installed, "bins": self.bins}
         if getattr(trial.task, "has_steps", False):
-            info.update({"step": step.name, "step_index": self.current_step_index + 1,
+            info.update({"step": step.name, "step_index": index + 1,
                          "steps": len(trial.task.config.steps or [])})
         if not self.phase_waiter.done():
+            self.in_phase = True
+            self.reported_step_index = index
             self.phase_waiter.set_result(info)
+        elif index is not None and self.reported_step_index is not None and index > self.reported_step_index:
+            # Harbor timed out the previous step, verified it and entered this step before Hermit sent `done`
+            # for the previous step: hold `in_phase` closed until `done_op` hands this phase over to Hermit.
+            self.in_phase = False
+            self.pending_next = info
+            self.pending_step_index = index
+        else:
+            self.in_phase = True
+            self.reported_step_index = index
         cancelled = False
         try:
-            await self.done.wait()
+            await done_event.wait()
         except asyncio.CancelledError:                   # Harbor's agent timeout, or the trial cancelled
             cancelled = True
         await self._close_phase(cancelled)
@@ -812,7 +832,7 @@ class Driver:
         rewards = done.verifier_result.rewards if done is not None and done.verifier_result is not None else None
         info = done.exception_info if done is not None else None
         exception = self._said(info.exception_type, info.exception_message) if info is not None else None
-        later = [self._said(type(e).__name__, str(e)) for e in self.exceptions[self.phase_exceptions_from:]]
+        later = [self._said(type(e).__name__, str(e)) for sidx, e in self.step_exc_log if sidx == index]
         if step is not None:
             agent_dir, verifier_dir = (trial.paths.step_agent_dir(step.name),
                                        trial.paths.step_verifier_dir(step.name))
@@ -830,14 +850,27 @@ class Driver:
     async def done_op(self, req: dict) -> dict:
         if self.run_task is None:
             raise RuntimeError("the trial is not started")
-        if not self.done.is_set():
+        trial = self.trial
+        has_steps = getattr(trial.task, "has_steps", False)
+        index = self.reported_step_index if self.reported_step_index is not None else self.current_step_index
+        if has_steps and self.pending_next is not None:
+            # Harbor already advanced past the timed-out previous step and entered the next phase before
+            # Hermit sent `done`: hand the waiting next phase to Hermit without touching its `done` event.
+            next_info = self.pending_next
+            self.pending_next = None
+            self.reported_step_index = self.pending_step_index
+            self.pending_step_index = None
+            self.in_phase = True
+            payload = self._step_payload(trial, index if index is not None else 0)
+            payload["next"] = next_info
+            return payload
+        target_done = self.step_done_events.get(index) if (has_steps and index is not None) else self.done
+        if target_done is not None and not target_done.is_set():
             self.agent_logs = req.get("agent_logs")
-            self.done.set()
-        index = self.current_step_index
+            target_done.set()
         self.phase_waiter = asyncio.get_running_loop().create_future()
         await asyncio.wait({self.run_task, self.phase_waiter}, return_when=asyncio.FIRST_COMPLETED)
-        trial = self.trial
-        if (getattr(trial.task, "has_steps", False) and self.phase_waiter.done()
+        if (has_steps and self.phase_waiter.done()
                 and not self.phase_waiter.cancelled() and not self.run_task.done()):
             # The step ended and Harbor moved on to the next one, verified the step before it and kept the
             # environment: reply with this step's verdict and the next phase's instruction/budget.

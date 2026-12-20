@@ -56,6 +56,32 @@ def test_invalid_verifier_results_have_no_score(status, value):
         score({}, SimpleNamespace(extra={"verified": {"status": status, "reward": value}}))
 
 
+def test_score_accepts_harbor_agent_timeout_and_adapter_failures():
+    """Timed-out trials with a finite reward and scored adapter failures remain in the denominator."""
+    timed_out = SimpleNamespace(extra={"verified": {"status": "timeout", "failure_cause": "agent_exhausted_budget",
+                                                    "reward": 0.4, "feedback": "private"}})
+    assert score({}, timed_out)["score"] == 0.4
+    assert "private" not in str(timed_out.extra)
+    bad_adapter = SimpleNamespace(extra={"adapter_failed": "context_over_limit",
+                                         "verified": {"status": "agent_error", "failure_cause": "context_over_limit",
+                                                      "reward": None}})
+    assert score({}, bad_adapter)["score"] == 0.0
+
+
+def test_all_workbuddy_configs_load_and_validate_harbor_settings(monkeypatch):
+    """Every committed WorkBuddy baseline and SkillOpt config loads cleanly through Hermit's real entry points."""
+    from hermit.config import Config
+    from hermit.environment.harbor import settings_of
+    monkeypatch.setenv("WORKBUDDY_ROOT", "/tmp/wb-test")
+    monkeypatch.setenv("WORKBUDDY_OPENCODE_DIR", "/tmp/oc-test")
+    configs = [p for p in sorted(BASE.glob("*/*/*.yaml")) if p.parent.name != "utils"]
+    assert len(configs) == 13
+    for path in configs:
+        cfg = Config.load(str(path))
+        settings, _ = settings_of(cfg.data["environment"]["harbor"], base=path.parent)
+        assert settings.get("tasks_dir") == "tasks"
+
+
 def test_a_corrupt_archive_is_refused_before_extraction(tmp_path):
     archive = tmp_path / "bad.tar.gz"
     archive.write_bytes(b"corrupted")

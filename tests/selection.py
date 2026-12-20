@@ -45,7 +45,7 @@ METHODS = {
     "mwm": ["hermit/agent/evolver/methods/mwm/*", "hermit/adapter/templates/mwm/*", "examples/*/mwm/*"],
     "opro": ["hermit/agent/evolver/methods/opro/*", "examples/*/opro/*"],
     "optimizers": ["hermit/agent/evolver/methods/gepa/*", "hermit/agent/evolver/methods/skillopt/*",
-                   "examples/*/gepa/*", "examples/*/skillopt/*"],
+                   "examples/*/gepa/*", "examples/*/skillopt/*", "examples/*/*/skillopt/*"],
     "reharness": ["hermit/agent/evolver/methods/reharness/*", "hermit/adapter/templates/reharness/*",
                   "examples/*/reharness/*"],
     "rrsi_adapter": ["hermit/agent/evolver/methods/rrsi_adapter/*", "hermit/adapter/templates/rrsi_adapter/*",

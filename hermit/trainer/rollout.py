@@ -383,30 +383,48 @@ def _stream_groups(tasks: list[Task]) -> list[list[Task]]:
     return groups
 
 
-def _zero_output(task: Task, message: str, started: float) -> RunOutput:
+def _zero_output(task: Task, message: str, started: float, environments=None) -> RunOutput:
     """A later step the task's earlier step's min_reward gate did not reach: a scored zero, not infra."""
-    verdict = {"reward": 0.0, "rewards": {"reward": 0.0}, "status": "ok", "failure_cause": None,
-               "passed": None, "exception": None, "exception_message": message, "feedback": message}
+    bar = getattr(environments, "pass_reward", None)
+    key = getattr(environments, "reward_key", None) or "reward"
+    passed = None if bar is None else (0.0 >= bar)
+    verdict = {"reward": 0.0, "rewards": {key: 0.0}, "status": "ok", "failure_cause": None,
+               "passed": passed, "exception": None, "exception_message": message, "feedback": message}
     return RunOutput(output={"harbor_task": task.public.get("harbor_task"), "reward": 0.0, "status": "ok"},
                      log=None, cost_usd=0.0, tokens=0, wall_s=round(time.time() - started, 2),
                      api_speed={"model_calls": 0},
                      extra={"status": "ok", "verified": verdict, "verifier_reward_raw": 0.0})
 
 
-def _fill_stream_outputs(rows: list[Task], outs: dict, started: float, mode: str, message: str) -> None:
+def _fill_stream_outputs(rows: list[Task], outs: dict, started: float, mode: str, message: str,
+                         environments=None) -> None:
     for row in rows:
         if row.id in outs:
             continue
-        outs[row.id] = _zero_output(row, message, started) if mode == "zero" else \
+        outs[row.id] = _zero_output(row, message, started, environments) if mode == "zero" else \
             _infra_output(row, "stream_order", message, started, ran=False)
 
 
-def _finish_final_stream(rest: list[Task], outs: dict, started: float, advance: dict):
+def _recover_timeout_usage(out: RunOutput, environments) -> None:
+    """Recover the CLI stream log and reported usage after Harbor ended the agent phase on timeout."""
+    kept = (out.extra.get("verified") or {}).get("agent_dir")
+    if out.log is None and kept and Path(kept).is_dir():
+        out.log = Path(kept)
+        usage_of = getattr(environments, "usage_of", None)
+        reported = usage_of(Path(kept)) if usage_of is not None else []
+        if reported:
+            from hermit.agent.model.usage import Ledger
+            ledger = Ledger().add(reported)
+            out.cost_usd, out.tokens = ledger.cost(None), ledger.tokens(None)
+            out.api_speed = {**(out.api_speed or {}), "model_calls": ledger.calls()}
+
+
+def _finish_final_stream(rest: list[Task], outs: dict, started: float, advance: dict, environments=None):
     """Handle remaining rows when Harbor ends a multi-step trial early: either the next step's preparation failed
     (infra, retry whole stream) or the earlier scored step's min_reward gate stopped the stream (scored zero)."""
     from hermit.environment.harbor_errors import start_cause
     if not rest:
-        return outs, None
+        return outs, None, False, False
     next_exc = advance.get("next_exception")
     if next_exc:
         kind, message = next_exc.get("type"), str(next_exc.get("message") or "next step failed to prepare")
@@ -414,108 +432,142 @@ def _finish_final_stream(rest: list[Task], outs: dict, started: float, advance: 
         for row in rest:
             if row.id not in outs:
                 outs[row.id] = _infra_output(row, cause, message, started, ran=False)
-        return outs, outs[rest[0].id]
-    _fill_stream_outputs(rest, outs, started, "zero", "not reached: the task's earlier step ended the stream")
-    return outs, None
+        return outs, outs[rest[0].id], False, False
+    _fill_stream_outputs(rest, outs, started, "zero", "not reached: the task's earlier step ended the stream",
+                         environments)
+    return outs, None, False, False
 
 
 def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environments, started: float):
-    """One run of a multi-step task's rows in one environment, in order: (per-row outputs, the failing output or None)."""
+    """One run of a multi-step task's rows in one environment, in order:
+    (per-row outputs, failing output or None, final, said_by_agent), or ('failed', per-row failed records)."""
     import contextlib
     from hermit.environment.harbor import EnvironmentUnavailable
     from hermit.environment.harbor_errors import AGENT_PHASE_OVER, pipeline_cause
     outs: dict[str, RunOutput] = {}
+    stopping = getattr(environments, "stopping", None)
     admission = getattr(environments, "admission", None)
     installs = getattr(environments, "installs_for", None)
+    retry_out, final, said_by_agent = None, False, False
     try:
         with (admission() if admission is not None else contextlib.nullcontext()):
-            try:
-                with environments.session(environments.task_dir(rows[0]), rows[0].id,
-                                          installs(adapter) if installs is not None else None) as env:
-                    for index, task in enumerate(rows):
-                        given, begun, rest = task.given(), time.time(), rows[index + 1:]
-                        label = f"step {task.public.get('step')!r}"
-                        try:
-                            out = _given(pipeline, given, adapter, env, task.private.get("needs") or {})
-                        except LoginFailed:
-                            raise
-                        except Exception as exc:
-                            why = login_failure(exc)
-                            if why is not None:
-                                raise LoginFailed(why) from None
-                            if AGENT_PHASE_OVER in str(exc):
-                                out = RunOutput(output=None, extra={"timed_out": True,
-                                    "session_failed": f"{type(exc).__name__}: {exc}"[-600:]})
-                                try:
-                                    advance = env.advance(agent_logs=None)
-                                    out = _read(out, env, task, begun, verdict=advance["verdict"])
-                                except Exception:
-                                    out = _infra_output(task, "harbor_failed", f"{type(exc).__name__}: {exc}", begun,
-                                                        ran=True, spent=out)
-                                    outs[task.id] = out
-                                    _fill_stream_outputs(rest, outs, started, "order",
-                                                         f"not reached: {label} ended the stream before its turn")
-                                    return outs, out
+            with environments.session(environments.task_dir(rows[0]), rows[0].id,
+                                      installs(adapter) if installs is not None else None) as env:
+                env.plan_admitted = admission is not None
+                for index, task in enumerate(rows):
+                    given, begun, rest = task.given(), time.time(), rows[index + 1:]
+                    label = f"step {task.public.get('step')!r}"
+                    try:
+                        out = _given(pipeline, given, adapter, env, task.private.get("needs") or {})
+                    except LoginFailed:
+                        if stopping is not None:
+                            stopping.set()
+                        raise
+                    except Exception as exc:
+                        why = login_failure(exc)
+                        if why is not None:
+                            if stopping is not None:
+                                stopping.set()
+                            raise LoginFailed(why) from None
+                        if AGENT_PHASE_OVER in str(exc):
+                            out = RunOutput(output=None, extra={"timed_out": True,
+                                "session_failed": f"{type(exc).__name__}: {exc}"[-600:]})
+                            try:
+                                advance = env.advance(agent_logs=None)
+                                out = _read(out, env, task, begun, verdict=advance["verdict"])
+                                _recover_timeout_usage(out, environments)
+                            except Exception as adv_exc:
+                                out = _infra_output(task, "harbor_failed",
+                                                    f"{type(adv_exc).__name__}: {adv_exc}", begun, ran=True, spent=out)
                                 outs[task.id] = out
-                                if out.extra.get("unscored"):
-                                    _fill_stream_outputs(rest, outs, started, "order",
-                                                         f"not reached: {label} ended the stream before its turn")
-                                    return outs, out
-                                if advance["final"]:
-                                    return _finish_final_stream(rest, outs, started, advance)
-                                continue
-                            if isinstance(exc, OSError):
-                                out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun,
-                                                    ran=True)
-                            else:
-                                read = pipeline_cause(f"{type(exc).__name__}: {exc}")
-                                if read is None:
-                                    out = _infra_output(task, "host_failed",
-                                                        f"the pipeline failed: {type(exc).__name__}: {exc}",
-                                                        begun, ran=True)
-                                else:
-                                    cause, _again = read
-                                    out = _infra_output(task, cause, f"{type(exc).__name__}: {exc}", begun, ran=True)
+                                _fill_stream_outputs(rest, outs, started, "order",
+                                                     f"not reached: {label} ended the stream before its turn",
+                                                     environments)
+                                return outs, out, False, False
+                            outs[task.id] = out
+                            if out.extra.get("unscored"):
+                                _fill_stream_outputs(rest, outs, started, "order",
+                                                     f"not reached: {label} ended the stream before its turn",
+                                                     environments)
+                                return outs, out, False, False
+                            if advance["final"]:
+                                return _finish_final_stream(rest, outs, started, advance, environments)
+                            continue
+                        if isinstance(exc, OSError):
+                            out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun, ran=True)
                             outs[task.id] = out
                             _fill_stream_outputs(rest, outs, started, "order",
-                                                 f"not reached: {label} ended the stream before its turn")
-                            return outs, out
-                        extra = out.extra or {}
-                        if extra.get("infra"):
-                            cause = extra["infra"]
-                            out = _infra_output(task, cause, str(extra.get("exception_message") or cause), begun,
-                                                ran=True, spent=out)
-                            outs[task.id] = out
-                            _fill_stream_outputs(rest, outs, started, "order",
-                                                 f"not reached: {label} ended the stream before its turn")
-                            return outs, out
-                        if extra.get("adapter_failed"):
-                            out = _read(out, env, task, begun)
-                            outs[task.id] = out
-                            _fill_stream_outputs(rest, outs, started, "zero",
-                                                 f"not reached: {label} failed adapter deployment")
-                            return outs, None
-                        logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
-                        advance = env.advance(agent_logs=logs)
-                        out = _read(out, env, task, begun, verdict=advance["verdict"])
+                                                 f"not reached: {label} ended the stream before its turn",
+                                                 environments)
+                            return outs, out, True, False
+                        read = pipeline_cause(f"{type(exc).__name__}: {exc}")
+                        if read is None:
+                            failed = {task.id: _failed_record(task, given, started, exc, "the pipeline failed")}
+                            for later in rest:
+                                failed[later.id] = _failed_record(later, later.given(), started, exc,
+                                                                  f"not reached: {label} pipeline failed")
+                            return "failed", (outs, failed)
+                        cause, again = read
+                        out = _infra_output(task, cause, f"{type(exc).__name__}: {exc}", begun, ran=True,
+                                            spent=getattr(exc, "spent", None))
                         outs[task.id] = out
-                        if out.extra.get("unscored"):
-                            _fill_stream_outputs(rest, outs, started, "order",
-                                                 f"not reached: {label} ended the stream before its turn")
-                            return outs, out
-                        if advance["final"]:
-                            return _finish_final_stream(rest, outs, started, advance)
-                    return outs, None
-            except EnvironmentUnavailable as exc:
-                if exc.cause == "stopped":
-                    raise LoginFailed(str(exc)) from None
-                outs = {row.id: _infra_output(row, exc.cause, str(exc), started, ran=False) for row in rows}
-                return outs, outs[rows[0].id]
-    except EnvironmentUnavailable as exc:                   # the admission or the session's start
+                        _fill_stream_outputs(rest, outs, started, "order",
+                                             f"not reached: {label} ended the stream before its turn", environments)
+                        return outs, out, (not again), False
+                    extra = out.extra or {}
+                    if extra.get("infra"):
+                        cause = extra["infra"]
+                        final, said_by_agent = bool(extra.get("infra_final")), True
+                        unwritten = bool(extra.get("hold_unwritten"))
+                        out = _infra_output(task, cause, str(extra.get("exception_message") or cause), begun,
+                                            ran=True, spent=out)
+                        if unwritten:
+                            out.extra["hold_unwritten"] = True
+                        outs[task.id] = out
+                        _fill_stream_outputs(rest, outs, started, "order",
+                                             f"not reached: {label} ended the stream before its turn", environments)
+                        return outs, out, final, said_by_agent
+                    if extra.get("adapter_failed"):
+                        out = _read(out, env, task, begun)
+                        outs[task.id] = out
+                        _fill_stream_outputs(rest, outs, started, "zero",
+                                             f"not reached: {label} failed adapter deployment", environments)
+                        return outs, None, False, False
+                    logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
+                    advance = env.advance(agent_logs=logs)
+                    out = _read(out, env, task, begun, verdict=advance["verdict"])
+                    outs[task.id] = out
+                    if out.extra.get("unscored"):
+                        _fill_stream_outputs(rest, outs, started, "order",
+                                             f"not reached: {label} ended the stream before its turn", environments)
+                        return outs, out, False, False
+                    if advance["final"]:
+                        return _finish_final_stream(rest, outs, started, advance, environments)
+                return outs, None, False, False
+    except EnvironmentUnavailable as exc:
         if exc.cause == "stopped":
             raise LoginFailed(str(exc)) from None
-        outs = {row.id: _infra_output(row, exc.cause, str(exc), started, ran=False) for row in rows}
-        return outs, outs[rows[0].id]
+        first_missing = None
+        for row in rows:
+            if row.id not in outs:
+                outs[row.id] = _infra_output(row, exc.cause, str(exc), started, ran=False)
+                if first_missing is None:
+                    first_missing = outs[row.id]
+        return outs, (first_missing or outs[rows[0].id]), False, False
+    except ValueError as exc:
+        failed = {row.id: _failed_record(row, row.given(), started, exc, "the task's environment could not be given")
+                  for row in rows if row.id not in outs}
+        return "failed", (outs, failed)
+    except OSError as exc:
+        first_missing = None
+        for row in rows:
+            if row.id not in outs:
+                outs[row.id] = _infra_output(row, "host_failed", f"{type(exc).__name__}: {exc}", started, ran=False)
+                if first_missing is None:
+                    first_missing = outs[row.id]
+        print(f"WARNING hermit {rows[0].public.get('harbor_task')}: this machine failed after the task's verdict: {exc}",
+              file=sys.stderr, flush=True)
+        return outs, first_missing, True, False
 
 
 def _run_stream(rows: list[Task], adapter: Path | None, pipeline, judge, environments, started: float) -> list[dict]:
@@ -534,16 +586,34 @@ def _run_stream(rows: list[Task], adapter: Path | None, pipeline, judge, environ
     while True:
         if retries.stopping is not None and retries.stopping.is_set():
             raise LoginFailed("the run ended (a lost sign-in or the account's limit) before the stream started")
-        outs, retry_out = _stream_attempt(rows, adapter, pipeline, environments, started)
+        attempt = _stream_attempt(rows, adapter, pipeline, environments, started)
+        if attempt[0] == "failed":
+            partial, failed = attempt[1]
+            records = []
+            for row in rows:
+                if row.id in partial:
+                    _scrub_log(partial[row.id])
+                    attempts[row.id].add(partial[row.id])
+                    records.append(_judged(row, row.given(), attempts[row.id].output(), verify, started))
+                else:
+                    rec = failed[row.id]
+                    if attempts[row.id].runs:
+                        prior = attempts[row.id].output()
+                        rec = {**rec, "pipeline_extra": {**(rec.get("pipeline_extra") or {}),
+                                                         "attempts": prior.extra.get("attempts")}}
+                    records.append(rec)
+            return records
+        outs, retry_out, final, said_by_agent = attempt
         for row in rows:
             _scrub_log(outs[row.id])
             attempts[row.id].add(outs[row.id])
         if retry_out is None:
             break
-        state, wait = retries.next(retry_out, False, False)
+        state, wait = retries.next(retry_out, final, said_by_agent)
         if state in (DONE, STOP):
             break
-        message = str(retry_out.extra.get("exception_message") or "")
+        message = str(retry_out.extra.get("exception_message") or
+                      (retry_out.extra.get("verified") or {}).get("exception_message") or "")
         print(f"hermit {rows[0].public.get('harbor_task')}: not the agent's result ({retry_out.extra.get('unscored')}: "
               f"{message[:300]}); again in {wait:.0f} s ({retries.counted}/{retries.retries})", file=sys.stderr,
               flush=True)

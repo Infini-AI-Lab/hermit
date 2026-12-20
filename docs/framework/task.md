@@ -459,10 +459,11 @@ step (`<task>:<step>`, in step order). The run starts one environment for the st
 step, ends that step with Harbor's verifier (its own instruction, agent and verifier timeouts, user, network policy,
 verifier mode and `tests/`), and only then begins the next step's agent phase in the same environment. Each row is
 judged by its own step's verifier verdict; the task's `min_reward` gate still ends the remaining steps, whose rows
-are scored zero rather than infra. `run_tasks` and the Trainer keep all rows of a stream in one chunk and in order. A
-step row run on its own through `run_agent` (the Trainer stream is not its turn) ends `stream_order` and is unscored,
-so a method that validates through `run_agent` needs its training set's multi-step tasks excluded or the method's
-own-stream learning only. Agent resume and the adapter's tools remain unsupported in a task's Harbor environment.
+are scored zero rather than infra. `run_tasks` and the Trainer keep all rows of a stream in one chunk and in order.
+`run_agent` also runs a multi-step stream when all of its step rows are passed together, while a partial or single
+step row passed on its own ends `stream_order` and is unscored (so methods that sample individual rows through
+`run_agent` need multi-step tasks excluded or own-stream learning only). Agent resume and the adapter's tools remain
+unsupported in a task's Harbor environment.
 
 | `environment.harbor` | Meaning |
 |---|---|

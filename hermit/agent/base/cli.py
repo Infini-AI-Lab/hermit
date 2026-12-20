@@ -1199,6 +1199,7 @@ class CliAgent(BaseAgent):
                 raise RuntimeError(f"{self.name}: the sign-in could not be removed from the environment: "
                                    f"{gone.output[-300:]}")
 
+        prior_settings = self.settings
         try:
             with held(lambda: self._sign_in(home), take_back, remove) as copied:
                 env = {k: os.path.expandvars(str(v)) for k, v in (s.get("env") or {}).items()}   # $KEY_VAR -> the key
@@ -1249,6 +1250,7 @@ class CliAgent(BaseAgent):
                     with contextlib.suppress(Exception):   # a cut-off session may have only stream usage
                         environment.download(str(remote_home / relative), target)
         finally:
+            self.settings = prior_settings
             self._remote_home = None
         said = self.outcome(raw, stream, last_file)
         said["failed"] = said.get("failed", False) and not timed_out
