@@ -1,0 +1,119 @@
+"""Check LAB runtime profiles, Docker permissions and hermit eval with four local matters and a mock verifier."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from examples.harvey_lab.utils.prepare import HERE, PROFILES, convert, task_id
+from hermit.common import RunOutput
+from hermit.config import Config
+from hermit.task.directory import task_config
+
+PROBE = HERE / "tests/trial/probe.py"
+MATTERS = ("corporate-ma/review-data-room-red-flag-review", "real-estate/extract-psa-key-terms/scenario-01",
+           "contracts/banking/account-control-agreement-term-negotiation", "firm-knowledge/tasks/001")
+
+
+def run(task, adapter, environment):
+    assert adapter is None and environment.started["verifier_mode"] == "separate"
+    environment.upload(PROBE, "/tmp/probe.py")
+    command = ["python", "/tmp/probe.py"]
+    if environment.started["agent_network"] == "allowlist":
+        command.append("versions")
+    result = environment.exec(command, stdin=task["instruction"], timeout=75)
+    if result.code:
+        raise RuntimeError(result.output)
+    return RunOutput(output=json.loads(result.output), cost_usd=0, tokens=0)
+
+
+@pytest.mark.parametrize("profile", ["claude", "codex"])
+def test_cli_profiles_limit_model_hosts_and_share_only_the_read_only_dms(tmp_path, profile):
+    baseline = Config.load(HERE.parent / f"baseline/{profile}.yaml")
+    assert baseline["agent"]["params"]["login"] == ("claude" if profile == "claude" else "chatgpt")
+    firm = tmp_path / "firm-knowledge"
+    shared = firm / "dms"
+    shared.mkdir(parents=True)
+    (shared / "file").write_text("input")
+    for number in ("001", "002"):
+        source = firm / "tasks" / number
+        source.mkdir(parents=True)
+        spec = {"title": "DMS", "instructions": "Search", "docs_dir": "../../dms",
+                "criteria": [{"id": "1", "title": "Test", "match_criteria": "private"}],
+                "deliverables": {"result.md": "result.md"}}
+        (source / "task.json").write_text(json.dumps(spec))
+        name = f"firm-knowledge/tasks/{number}"
+        convert(source, name, tmp_path, profile=profile)
+        target = tmp_path / task_id(name)
+        config = task_config(target)
+        assert config["agent"]["user"] == "10001"
+        assert config["agent"]["allowed_hosts"] == PROFILES[profile]
+        assert config["environment"]["network_mode"] == "no-network"
+        assert config["verifier"]["environment_mode"] == "separate"
+        assert not (target / "environment/documents").exists()
+        compose = json.loads((target / "environment/docker-compose.yaml").read_text())
+        mount, = compose["services"]["main"]["volumes"]
+        assert mount["source"] == str(shared.resolve()) and mount["read_only"]
+
+
+@pytest.mark.integration
+def test_eval_checks_runtime_access_and_counts_an_unscored_task_as_an_error(tmp_path):
+    if not os.environ.get("HARVEY_LAB_SNAPSHOT") or not os.environ.get("HARVEY_LAB_METADATA"):
+        pytest.skip("requires both LAB sample roots")
+    profile = os.environ.get("HARVEY_LAB_PROFILE", "offline")
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    for number, name in enumerate(MATTERS):
+        root = Path(os.environ["HARVEY_LAB_SNAPSHOT" if number < 2 else "HARVEY_LAB_METADATA"]) / "tasks"
+        original = root / name
+        source = tmp_path / "inputs" / name
+        source.mkdir(parents=True)
+        shutil.copyfile(original / "task.json", source / "task.json")
+        if name.startswith("firm-knowledge/"):
+            relative = "firm-knowledge/dms/matters/1001-00001/Antitrust Analysis/competitor-identification-chart.xlsx"
+            sample = tmp_path / "inputs" / relative
+            sample.parent.mkdir(parents=True)
+            shutil.copyfile(root / relative, sample)
+        else:
+            shutil.copytree(original / "documents", source / "documents")
+        convert(source, name, tasks, profile=profile)
+        tests = tasks / task_id(name) / "tests"
+        shutil.copyfile(PROBE, tests / "probe.py")
+        (tests / "test.sh").write_text("#!/bin/sh\nexec python /tests/probe.py verify\n")
+    (tmp_path / "test.txt").write_text("".join(task_id(name) + "\n" for name in MATTERS))
+    (tmp_path / "train.txt").write_text("")
+    config = {
+        "data": {"tasks": "tasks", "train": "train.txt", "test": "test.txt"},
+        "agent": {"name": "examples.harvey_lab.utils.tests.test_runtime:run", "concurrency": 1},
+        "environment": {"harbor": {"benchmark": str(HERE / "benchmark.yaml"), "tasks_dir": str(tasks),
+                                   "harbor": str(Path(sys.executable).with_name("harbor")),
+                                   "jobs_dir": str(tmp_path / "jobs"), "infra_retries": 0,
+                                   "verifier": {"env": {"LAB_MOCK_KEY": "synthetic-only"}}}},
+        "judge": {"path": "hermit.task.verify", "name": "environment"},
+        "template": "prompt-only@1.0", "task_info": str(HERE / "task-info"),
+        "sandbox": {"enforce": "best_effort"}, "evolver": {"name": "eval-only"},
+        "trainer": {"run_name": "probe", "output_dir": "runs"}, "eval": {"repeats": 1},
+    }
+    path = tmp_path / "probe.yaml"
+    path.write_text(yaml.safe_dump(config))
+    subprocess.run([sys.executable, "-m", "hermit", "eval", "--config", path, "--adapter", "none"],
+                   check=True, timeout=900)
+    out = tmp_path / "runs/probe/eval/none"
+    summary = json.loads((out / "summary.json").read_text())
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines()]
+    print(out, summary)
+    for row in rows:
+        print(row["id"], row["status"], row["output"], row["error"])
+    assert summary["tasks"] == 4 and summary["errors"] == 1 and summary["mean_score"] == 0.75
+    failed, = [row for row in rows if row["status"] != "ok"]
+    assert failed["id"] == task_id(MATTERS[-1]) and failed["outcome"]["unscored"]
+    assert sorted(row["output"]["files"] for row in rows) == [1, 3, 13, 16]
+    for row in rows:
+        assert row["output"]["uid"] == 10001
+        if profile != "offline":
+            assert "0.164.0" in row["output"]["versions"]["codex"]
+            assert "2.1.353" in row["output"]["versions"]["claude"]
