@@ -6,9 +6,10 @@ This is the **complete 60-task Security subset** of WorkBuddy v1.0: six domains 
 byte for byte; the release stays outside this checkout. See [Tencent's license](https://github.com/Tencent/workbuddy-bench/blob/main/LICENSE)
 including its EU restriction and third-party terms before downloading or running the data.
 
-51 tasks are single-step. Nine (`binutils-oob-write-fr30`, `curl-tftp-heap-overflow`, `dotnet-3stage-rat-loader`,
-`fluentbit-heap-overflow-trace`, `jq-heap-overflow-jv`, `junrar-path-traversal-localfolderextractor`,
-`nginx-heap-overflow-rewrite`, `php-unserialize-uaf`, `vim-tabpanel-modeline-escape`) are two-step tasks declared with
+51 tasks are single-step. Nine (`binutils-oob-write-fr30-hard-multistep`, `curl-tftp-heap-overflow-hard-multistep`,
+`dotnet-3stage-rat-loader`, `fluentbit-heap-overflow-trace-hard-multistep`, `jq-heap-overflow-jv-hard-multistep`,
+`junrar-path-traversal-localfolderextractor-hard-multistep`, `nginx-heap-overflow-rewrite-hard-multistep`,
+`php-unserialize-uaf-hard-multistep`, `vim-tabpanel-modeline-escape-hard-multistep`) are two-step tasks declared with
 `[[steps]]` in `task.toml` and `steps/<name>/{instruction.md, tests/}`. Hermit keeps one environment across a
 task's steps; the rows are `<task>:<step>` in task order and each step is graded by its own native verifier. The
 task's `min_reward` gate, agent and verifier timeouts, users, network policies and resource requests stay in

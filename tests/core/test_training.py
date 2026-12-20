@@ -332,7 +332,8 @@ def test_a_bad_request_is_refused_where_it_is_made_and_the_order_runs(tmp_path):
     assert order == [f"t{i}" for i in range(6)]          # the material's summaries keep the split order too
 
 
-def test_a_training_chunk_keeps_a_multi_step_tasks_steps_whole(tmp_path):
+def test_a_training_chunk_keeps_a_multi_step_tasks_steps_whole():
+    """Trainer chunks must keep every step of a multi-step Harbor task together in one step."""
     from types import SimpleNamespace
     tasks = {
         "t1": SimpleNamespace(public={"harbor_task": "t1"}),

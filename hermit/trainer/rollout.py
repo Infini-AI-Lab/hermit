@@ -401,6 +401,24 @@ def _fill_stream_outputs(rows: list[Task], outs: dict, started: float, mode: str
             _infra_output(row, "stream_order", message, started, ran=False)
 
 
+def _finish_final_stream(rest: list[Task], outs: dict, started: float, advance: dict):
+    """Handle remaining rows when Harbor ends a multi-step trial early: either the next step's preparation failed
+    (infra, retry whole stream) or the earlier scored step's min_reward gate stopped the stream (scored zero)."""
+    from hermit.environment.harbor_errors import start_cause
+    if not rest:
+        return outs, None
+    next_exc = advance.get("next_exception")
+    if next_exc:
+        kind, message = next_exc.get("type"), str(next_exc.get("message") or "next step failed to prepare")
+        cause = start_cause(kind, message)
+        for row in rest:
+            if row.id not in outs:
+                outs[row.id] = _infra_output(row, cause, message, started, ran=False)
+        return outs, outs[rest[0].id]
+    _fill_stream_outputs(rest, outs, started, "zero", "not reached: the task's earlier step ended the stream")
+    return outs, None
+
+
 def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environments, started: float):
     """One run of a multi-step task's rows in one environment, in order: (per-row outputs, the failing output or None)."""
     import contextlib
@@ -434,10 +452,18 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                                 except Exception:
                                     out = _infra_output(task, "harbor_failed", f"{type(exc).__name__}: {exc}", begun,
                                                         ran=True, spent=out)
+                                    outs[task.id] = out
+                                    _fill_stream_outputs(rest, outs, started, "order",
+                                                         f"not reached: {label} ended the stream before its turn")
+                                    return outs, out
                                 outs[task.id] = out
-                                _fill_stream_outputs(rest, outs, started, "order",
-                                                     f"not reached: {label} ended the stream before its turn")
-                                return outs, (out if out.extra.get("unscored") else None)
+                                if out.extra.get("unscored"):
+                                    _fill_stream_outputs(rest, outs, started, "order",
+                                                         f"not reached: {label} ended the stream before its turn")
+                                    return outs, out
+                                if advance["final"]:
+                                    return _finish_final_stream(rest, outs, started, advance)
+                                continue
                             if isinstance(exc, OSError):
                                 out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun,
                                                     ran=True)
@@ -466,8 +492,8 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                         if extra.get("adapter_failed"):
                             out = _read(out, env, task, begun)
                             outs[task.id] = out
-                            _fill_stream_outputs(rest, outs, started, "order",
-                                                 f"not reached: {label} ended the stream before its turn")
+                            _fill_stream_outputs(rest, outs, started, "zero",
+                                                 f"not reached: {label} failed adapter deployment")
                             return outs, None
                         logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
                         advance = env.advance(agent_logs=logs)
@@ -478,12 +504,7 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                                                  f"not reached: {label} ended the stream before its turn")
                             return outs, out
                         if advance["final"]:
-                            if rest:
-                                status = (advance["verdict"] or {}).get("status")
-                                _fill_stream_outputs(
-                                    rest, outs, started, "zero" if status == "ok" else "order",
-                                    "not reached: the task's earlier step ended the stream")
-                            return outs, None
+                            return _finish_final_stream(rest, outs, started, advance)
                     return outs, None
             except EnvironmentUnavailable as exc:
                 if exc.cause == "stopped":

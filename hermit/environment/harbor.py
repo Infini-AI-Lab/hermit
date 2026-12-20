@@ -794,7 +794,8 @@ class HarborEnvironment(Environment):
             said = f"{getattr(exc, 'kind', None) or type(exc).__name__}: {exc}"[-3000:]
             verified = {"rewards": None, "exception": {"type": errors.DRIVER_ERROR, "message": said}}
         next_phase = verified.get("next")
-        verified = {k: v for k, v in verified.items() if k != "next"}
+        next_exception = verified.get("next_exception")
+        verified = {k: v for k, v in verified.items() if k not in ("next", "next_exception")}
         verified["trial_dir"] = self.started.get("trial_dir")
         verdict = self.owner.verdict(verified)
         if next_phase:
@@ -802,7 +803,10 @@ class HarborEnvironment(Environment):
             return {"verdict": verdict, "final": False}
         self.verified = verdict
         self.steps_run = verified.get("steps_run")
-        return {"verdict": verdict, "final": True}
+        result = {"verdict": verdict, "final": True}
+        if next_exception is not None:
+            result["next_exception"] = next_exception
+        return result
 
     def verify(self, agent_logs: Path | str | None = None) -> dict:
         """The agent's phase ended; the verdict (HarborEnvironments.verdict). For a single-step task this runs the

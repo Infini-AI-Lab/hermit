@@ -663,6 +663,7 @@ class Driver:
         verifier_mode = (resolve_step_verifier_mode(trial.task.config, step).value if step is not None
                          else resolve_task_verifier_mode(trial.task.config).value)
         self.done = asyncio.Event()
+        self.agent_logs = None
         self.in_phase = True
         info = {
             "workdir": self.workdir, "user": self.user, "agent_timeout_sec": phase_timeout,
@@ -743,6 +744,9 @@ class Driver:
                 raise HarborDriverError(failed)
             await self._scrub_streams()
             await self._publish_logs()
+            self.secret_files.clear()
+            self.streams.clear()
+            self.agent_logs = None
 
     async def _remove_credentials(self) -> None:
         if not self.secret_files:
@@ -852,7 +856,11 @@ class Driver:
                 index = min(index, len(results) - 1)
                 scrub_tree(trial.paths.trial_dir, self.secrets)
                 payload = self._step_payload(trial, index)
-                if payload["exception"] is None:
+                if len(results) > index + 1:
+                    next_info = results[index + 1].exception_info or getattr(trial.result, "exception_info", None)
+                    if next_info is not None:
+                        payload["next_exception"] = self._said(next_info.exception_type, next_info.exception_message)
+                elif payload["exception"] is None:
                     info = getattr(trial.result, "exception_info", None)
                     if info is not None:
                         payload["exception"] = self._said(info.exception_type, info.exception_message)

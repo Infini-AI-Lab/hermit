@@ -101,7 +101,7 @@ agent:
 ### A coding-agent CLI as the acting agent
 
 `codex`, `claude-code`, `pi`, `mini-swe-agent`, `opencode`, `dsh` and `hermes` act with a coding-agent CLI in a
-workspace of Hermit's (or, for Codex and Claude Code, in a task's own Harbor environment: [Benchmarks](#benchmarks)):
+workspace of Hermit's (or, for Codex, Claude Code and OpenCode, in a task's own Harbor environment: [Benchmarks](#benchmarks)):
 a task gives what is its own, in configuration and, where its workspace is built in code, in functions it names
 (`file.py:function`, or `package.module:function` for a method that brings its own session, as ASPIRE's
 `hermit.agent.evolver.methods.aspire.actor`); the agent does the rest. OfficeQA's Codex runs are one such

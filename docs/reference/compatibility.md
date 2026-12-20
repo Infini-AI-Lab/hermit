@@ -48,9 +48,9 @@ framework's stdio server. Neither command guarantees that arbitrary tool depende
 - A task set in Harbor's environments (`environment.harbor`) runs a multi-step task (`[[steps]]`) as a stream: one
   environment across its steps, in order, each step verified before the next begins and scored by its own step's
   reward. `run_tasks` and the Trainer keep a stream's rows together; a step called on its own through an Evolver's
-  `run_agent` has no turn and ends `stream_order` (unscored). In a task's Harbor environment Codex and Claude Code run
-  (the other CLIs are refused there), the adapter's tools are refused (the framework's tool server runs on this
-  machine), and so are an agent's `mounts`, `prepare` and `collect`; agent resume is not supported
+  `run_agent` has no turn and ends `stream_order` (unscored). In a task's Harbor environment Codex, Claude Code and
+  OpenCode run (the other CLIs are refused there), the adapter's tools are refused (the framework's tool server runs
+  on this machine), and so are an agent's `mounts`, `prepare` and `collect`; agent resume is not supported
   ([Benchmarks](../framework/task.md#benchmarks)).
 
 ## Earlier command interfaces

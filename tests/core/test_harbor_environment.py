@@ -317,6 +317,154 @@ def test_a_min_reward_gate_ends_the_stream_and_later_steps_score_zero(tmp_path):
     assert [record["judge"]["score"] for record in records] == [0.2, 0.0]
     assert [record["status"] for record in records] == ["ok", "ok"]          # the gate's zero is a scored zero
 
+
+def test_a_next_step_preparation_failure_is_infra_and_retries_the_stream(tmp_path):
+    """If step 1 succeeds but Harbor's preparation of step 2 (setup.sh / healthcheck) fails, step 2 must be
+    reported as infra and retry the stream instead of being scored zero as a min_reward gate stop."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    attempts = []
+
+    class Env:
+        def __init__(self, attempt):
+            self.attempt, self.calls, self.workspace = attempt, 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.attempt == 1:
+                return {"verdict": {"reward": 1.0, "rewards": {"reward": 1.0}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None},
+                        "final": True,
+                        "next_exception": {"type": "RuntimeError", "message": "Step 'second' setup.sh failed"}}
+            if self.calls == 1:
+                return {"verdict": {"reward": 1.0, "rewards": {"reward": 1.0}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None}, "final": False}
+            return {"verdict": {"reward": 0.9, "rewards": {"reward": 0.9}, "status": "ok", "passed": None,
+                                "feedback": "", "exception": None}, "final": True}
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 1, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                attempts.append(len(attempts) + 1)
+                yield Env(len(attempts))
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+    records = run_tasks(rows, None, lambda task, *a, **k: RunOutput(output=task["id"]), judge,
+                        concurrency=1, environments=Envs())
+    assert attempts == [1, 2]
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    assert [r["judge"]["score"] for r in records] == [1.0, 0.9]
+
+    # Without retries left, step 2 stays unscored infra rather than a silent 0.0.
+    attempts.clear()
+    no_retry = Envs()
+    no_retry.infra_retries = 0
+    failed = run_tasks(rows, None, lambda task, *a, **k: RunOutput(output=task["id"]), judge,
+                       concurrency=1, environments=no_retry)
+    assert [r["status"] for r in failed] == ["ok", "judge_error"]
+    assert "setup.sh failed" in failed[1]["error"] or "sandbox_failed" in failed[1]["error"]
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_a_step_timeout_continues_the_stream_or_scores_gated_later_steps_zero(tmp_path, final):
+    """When step 1 hits Harbor's agent timeout (AgentPhaseOver) and Harbor still verifies it, the stream must
+    continue to step 2 if Harbor advances, or score step 2 zero (not stream_order infra) if Harbor stops."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    seen = []
+
+    class Env:
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 1:
+                return {"verdict": {"reward": 0.0, "rewards": {"reward": 0.0}, "status": "timeout",
+                                    "failure_cause": "agent_exhausted_budget", "passed": None,
+                                    "feedback": "", "exception": None}, "final": final}
+            return {"verdict": {"reward": 0.7, "rewards": {"reward": 0.7}, "status": "ok",
+                                "passed": None, "feedback": "", "exception": None}, "final": True}
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield Env()
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+
+    def pipeline(task, adapter, environment=None):
+        seen.append(task["id"])
+        if task["id"] == "demo:first":
+            raise RuntimeError("AgentPhaseOver: the agent's phase ended")
+        return RunOutput(output="ok")
+
+    records = run_tasks(rows, None, pipeline, judge, concurrency=1, environments=Envs())
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    if final:
+        assert seen == ["demo:first"]
+        assert [r["judge"]["score"] for r in records] == [0.0, 0.0]
+    else:
+        assert seen == ["demo:first", "demo:second"]
+        assert [r["judge"]["score"] for r in records] == [0.0, 0.7]
+
+
+def test_a_failed_step_adapter_scores_later_steps_zero_rather_than_infra(tmp_path):
+    """An adapter deployment failure on step 1 is a scored agent error, so unreached step 2 is scored zero."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+
+    class Env:
+        workspace = tmp_path
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield Env()
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+    records = run_tasks(rows, None, lambda *a, **k: RunOutput(output=None, extra={"adapter_failed": "bad_export"}),
+                        judge, concurrency=1, environments=Envs())
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    assert [r["judge"]["score"] for r in records] == [0.0, 0.0]
+
+
 def test_an_environment_that_does_not_start_is_unavailable_and_taken_down(harbor, monkeypatch):
     environments, _, calls = harbor
     monkeypatch.setenv("FAKE_START", "fail")
@@ -3004,6 +3152,97 @@ def test_a_real_multi_step_harbor_task_runs_its_steps_in_one_environment(tmp_pat
     trial = next((tmp_path / "jobs").glob("two-steps_first__*/two-steps_first__*"))
     for name in ("first", "second"):
         assert (trial / "steps" / name / "verifier" / "reward.txt").read_text().strip() == "1"
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_a_multi_step_driver_clears_step_state_and_surfaces_next_step_setup_failure(tmp_path):
+    """Ending step 1 clears agent_logs/secret_files/streams so a timed-out step 2 does not republish step 1's logs,
+    and a step-2 _prepare_step failure is returned as next_exception instead of looking like a clean min_reward stop."""
+    logs = tmp_path / "step1-logs"
+    logs.mkdir()
+    (logs / "trace.txt").write_text("from step 1\n")
+    script = tmp_path / "probe.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+
+        class Env:
+            capabilities = NS(mounted=False)
+            async def exec(self, command, cwd=None, user=None):
+                if drv.WORKDIR_MARK in command:
+                    return NS(return_code=0, stdout=drv.WORKDIR_MARK + "/app\\n", stderr="")
+                if drv.OWNER_MARK in command:
+                    return NS(return_code=0, stdout=drv.OWNER_MARK + "0:0\\n", stderr="")
+                return NS(return_code=0, stdout="", stderr="")
+
+        class Out:
+            def write(self, s): pass
+            def flush(self): pass
+
+        async def main():
+            d = drv.DRIVER = drv.Driver(Out())
+            tdir = Path({str(tmp_path / "trial")!r})
+            (tdir / "agent").mkdir(parents=True)
+            steps = [NS(name="first", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None)),
+                     NS(name="second", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None))]
+            step_results = [NS(verifier_result=NS(rewards={{"reward": 1.0}}), exception_info=None)]
+            plan = NS(agent_phase=NS(network_mode="public"))
+            paths = NS(trial_dir=tdir, agent_dir=tdir / "agent", verifier_dir=tdir / "verifier",
+                       step_agent_dir=lambda n: tdir / "steps" / n / "agent",
+                       step_verifier_dir=lambda n: tdir / "steps" / n / "verifier")
+            cfg = NS(agent=NS(user=None), steps=steps,
+                     verifier=NS(environment_mode=None),
+                     environment=NS(os=NS(value="linux")))
+            d.trial = NS(task=NS(has_steps=True, config=cfg), paths=paths,
+                         result=NS(step_results=step_results, exception_info=None),
+                         agent_timeout_sec=60, agent_setup_timeout_sec=60,
+                         verifier_timeout_sec=60, environment_build_timeout_sec=600,
+                         _network_plan=lambda s: plan,
+                         _step_agent_timeout_sec=lambda s: 60,
+                         _step_verifier_timeout_sec=lambda s: 60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            env = Env()
+            # Step 1 ends with logs, secret_files and streams set; all three must clear at _end_phase.
+            p1 = asyncio.create_task(d.phase("step 1", env))
+            await d.phase_waiter
+            d.agent_logs = {str(logs)!r}
+            d.secret_files.add("/tmp/secret")
+            d.streams.add("s.jsonl")
+            d.done.set()
+            await p1
+            cleared = (d.agent_logs is None, len(d.secret_files) == 0, len(d.streams) == 0)
+            (tdir / "agent" / "trace.txt").unlink()
+            # Step 2 starts and is cancelled (timeout) before done_op: must not republish step 1's logs.
+            step_results.append(NS(verifier_result=None, exception_info=None))
+            d.phase_waiter = asyncio.get_running_loop().create_future()
+            p2 = asyncio.create_task(d.phase("step 2", env))
+            await d.phase_waiter
+            p2.cancel()
+            await asyncio.gather(p2, return_exceptions=True)
+            republished = (tdir / "agent" / "trace.txt").exists()
+            # done_op after step 1 succeeds while step 2 fails _prepare_step: must carry next_exception.
+            d.current_step_index = 0
+            d.done = asyncio.Event()
+            step_results[1].exception_info = NS(exception_type="RuntimeError", exception_message="step 2 setup failed")
+            async def finished_trial():
+                await d.done.wait()
+            d.run_task = asyncio.create_task(finished_trial())
+            payload = await d.done_op({{"id": 9, "op": "done", "agent_logs": None}})
+            print("RESULT", json.dumps({{"cleared": list(cleared), "republished": republished,
+                                          "rewards": payload.get("rewards"),
+                                          "next_exception": payload.get("next_exception")}}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    line = next((x for x in done.stdout.splitlines() if x.startswith("RESULT ")), done.stdout + done.stderr)
+    data = json.loads(line.removeprefix("RESULT "))
+    assert data["cleared"] == [True, True, True]
+    assert data["republished"] is False
+    assert data["rewards"] == {"reward": 1.0}
+    assert data["next_exception"] == {"type": "RuntimeError", "message": "step 2 setup failed"}
 
 
 def test_a_harbor_agents_adapter_code_runs_in_the_strict_adapter_sandbox(tmp_path, monkeypatch):

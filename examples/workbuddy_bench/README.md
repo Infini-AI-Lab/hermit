@@ -86,14 +86,18 @@ the agent and 600 for verification. Hermit's own delivery margin and shorter run
 Start with concurrency one. The image installs x64 Node.js. Prefer a Linux x86-64 host with bubblewrap.
 Use Codex with a ChatGPT login or Claude with its own subscription. Model availability depends on the account.
 
-The other subsets keep their declared limits. All three request two CPUs and public networking. Docker storage
-quota support depends on the host. Inspect the effective container configuration on a new backend.
+All subsets set `environment.harbor.agent_timeout_sec: null` and keep Hermit's default `agent.timeout_min: null`, so
+Harbor applies each task's (or step's) `task.toml` timeout, minus Hermit's delivery margin (`min(90 s, 10%)`) so logs
+are retrieved before Harbor ends the phase. Code, Office and Web request two CPUs and public networking; Security
+applies each task's own `task.toml` network policy (mostly PyPI allowlist for the agent, no network for the verifier).
+Docker storage quota support depends on the host. Inspect the effective container configuration on a new backend.
 
 | Subset | Agent minutes | Verifier minutes | Build minutes | Memory MB | Storage MB |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Code | 30 | 10 | 10 | 4096 | 10240 |
 | Web | 90 | 20 or 30 | 20 | 6144 | 20480 |
 | Office | 30 or 40 | 30 | 5 | 4096 | 10240 |
+| Security | 30–90 (steps: 5–60) | 1–15 (steps: 5–10) | 5–30 | 2048–8192 | 4096–12288 |
 
 ```sh
 hermit eval --config "$W/code/baseline/codex.yaml" --adapter none environment.harbor.harbor="$H/bin/harbor" data.test=../utils/splits/smoke.txt trainer.run_name=smoke
