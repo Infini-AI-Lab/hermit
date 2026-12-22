@@ -18,6 +18,8 @@ def test_only_train_aggregate_scores_leave_private_results():
     row = record()
     assert training_scores([row, dict(row, status="judge_error"), dict(row, outcome={"unscored": True})]) == [
         {"id": row["id"], "reward": .5, "criterion_rate": .8}]
+    incomplete = dict(row, judge={"score": 0, "extra": {"rewards": {"judge_error": 1}}})
+    assert training_scores([incomplete]) == []
     row["judge"]["extra"]["rewards"]["private"] = 1
     with pytest.raises(ValueError, match="unexpected reward"):
         training_scores([row])

@@ -110,7 +110,7 @@ verifier phase. Hermit reserves 60 seconds for agent delivery.
 - Dual uses Claude Sonnet 4.6 and GPT-5.5 and averages their all-pass scores
   and criterion rates.
 - Missing deliverables can fail criteria. Invalid matching responses, grading
-  errors or unsafe artifacts leave the attempt unscored. An explicit null match
+  errors or unsafe artifacts leave the attempt unscored, including after a solver timeout. An explicit null match
   is valid. Only aggregate rewards and counts leave the verifier.
 
 Summarize one grading protocol at a time:
@@ -120,7 +120,8 @@ python -m examples.harvey_lab.utils.metrics /path/to/results.jsonl
 python -m examples.harvey_lab.utils.readiness --estimate "$LAB"
 ```
 
-Coverage is the scored fraction of attempts. Macro criterion rate weights tasks
+Coverage is the scored fraction of recorded evaluation rows (one per task and repeat,
+including any internal retries). Macro criterion rate weights tasks
 equally and pooled rate weights criteria equally. Unscored attempts reduce coverage
 and are excluded from both score means. Hermit's mean includes recorded zeros for
 errors. Keep private rubrics, raw trials and provider logs outside learner access.

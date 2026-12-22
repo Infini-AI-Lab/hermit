@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from examples.harvey_lab.utils.metrics import summarize
+from examples.harvey_lab.utils.metrics import complete_rewards, summarize
 from examples.harvey_lab.utils.prepare import HERE, LOCK, task_id
 from examples.harvey_lab.utils.sampling import WEIGHTS, catalog, sample
 
@@ -27,7 +27,9 @@ def training_scores(rows):
     for row in rows:
         if row["status"] != "ok" or (row.get("outcome") or {}).get("unscored"):
             continue
-        values = row["judge"]["extra"]["rewards"]
+        values = (row.get("judge") or {}).get("extra", {}).get("rewards")
+        if not complete_rewards(values):
+            continue
         if set(values) != {"reward", "criterion_rate", "criteria", "judges"}:
             raise ValueError("unexpected reward fields")
         safe.append({"id": row["id"], "reward": float(values["reward"]),

@@ -39,6 +39,6 @@ protocol at a time with `python -m examples.harvey_lab.utils.metrics /path/to/re
 A single judge awards one only if every criterion passes. Dual grading averages two
 such scores. Report scoring coverage alongside the all-pass mean and criterion rates.
 The macro rate weights tasks equally, while the pooled rate weights individual
-criteria equally. Unscored attempts lower coverage and are excluded from these rates.
+criteria equally. Unscored evaluation rows lower coverage and are excluded from these rates.
 Hermit's own mean includes recorded zeros for errors. Report the experimental Codex
 subscription protocol separately from SDK scores.

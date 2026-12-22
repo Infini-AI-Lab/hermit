@@ -8,7 +8,7 @@ import sys
 import pytest
 import yaml
 
-from examples.harvey_lab.utils.metrics import summarize
+from examples.harvey_lab.utils.metrics import sdk_environment, summarize
 from examples.harvey_lab.utils.prepare import HERE, convert, task_id
 from examples.harvey_lab.utils.tests.test_trial import MATTER, TRIAL
 from examples.harvey_lab.utils.verifier.grade import aggregate
@@ -16,7 +16,7 @@ from hermit.common import RunOutput
 from hermit.config import Config
 from hermit.environment.harbor import HarborEnvironments
 from hermit.task.directory import tasks_of
-from hermit.task.verify import Unscored, environment
+from hermit.task.verify import Unscored
 
 
 def run_mock_agent(task, adapter, environment):
@@ -88,7 +88,7 @@ def test_sdk_credentials_and_network_are_verifier_only_through_formal_eval(tmp_p
         monkeypatch.setenv(name, value)
     verifier = {**verifier, "env": {**verifier["env"], "LAB_MOCK_KEY": "synthetic-verifier-marker",
                                     "LAB_EXPECT_SDK_KEYS": "1", "LAB_CASE": "success"}}
-    path = formal_config(tmp_path, task_id(MATTER), {"path": "hermit.task.verify", "name": "environment"},
+    path = formal_config(tmp_path, task_id(MATTER), Config.load(HERE.parent / "baseline/codex.yaml")["judge"],
                          verifier=verifier)
     subprocess.run([sys.executable, "-m", "hermit", "eval", "--config", path, "--adapter", "none"],
                    check=True, timeout=300)
@@ -175,9 +175,9 @@ def test_sdk_verifier_scores_submissions_or_abstains_on_grading_errors(tmp_path,
     if expected is None:
         assert rewards == {"judge_error": 1} and verdict["status"] == "infra"
         with pytest.raises(Unscored):
-            environment(task.given(), output)
+            sdk_environment(task.given(), output)
     else:
-        judged = environment(task.given(), output)
+        judged = sdk_environment(task.given(), output)
         assert judged.score == expected
         assert set(rewards) == {"reward", "criterion_rate", "criteria", "judges"}
         assert rewards["criteria"] == len(rubric) and rewards["judges"] == (2 if mode == "dual" else 1)
@@ -213,3 +213,34 @@ def test_unsafe_artifact_is_not_graded(tmp_path, monkeypatch):
     monkeypatch.setenv("LAB_ROOT", "unused")
     with pytest.raises(ValueError, match="unsafe artifact"):
         grade.evaluate(tmp_path / "lab", tmp_path, output)
+
+
+@pytest.mark.parametrize("profile", ["codex", "claude"])
+@pytest.mark.parametrize("rewards,scored", [
+    ({"judge_error": 1}, False),
+    (None, False),
+    ({"reward": 0, "criterion_rate": .5, "criteria": 2, "judges": 1}, True),
+])
+def test_solver_timeout_requires_a_complete_lab_verdict(profile, rewards, scored):
+    from hermit.isolate import judge_for
+    from hermit.trainer.rollout import run_one
+
+    owner = object.__new__(HarborEnvironments)
+    owner.reward_key, owner.pass_reward = "reward", 1
+    owner.verifier_timeout, owner.redactions = "infra", []
+    verdict = owner.verdict({"rewards": rewards, "exception": {"type": "AgentTimeoutError", "message": "timeout"}})
+    assert verdict["status"] == "timeout"
+    config = Config.load(HERE.parent / f"baseline/{profile}.yaml")
+    judge = judge_for(config, None)
+    row = run_one({"id": "synthetic"}, None,
+                  lambda task, adapter: RunOutput(output={}, extra={"verified": verdict}), judge)
+    assert row["status"] == ("ok" if scored else "judge_error")
+    metrics = summarize([row])
+    assert metrics["coverage"] == int(scored)
+    assert metrics["all_pass"] == (0 if scored else None)
+
+
+def test_legacy_timeout_zero_without_lab_metrics_is_unscored():
+    row = {"status": "ok", "judge": {"score": 0, "extra": {"rewards": {"judge_error": 1}}}}
+    result = summarize([row])
+    assert result["coverage"] == 0 and result["judge_errors"] == 1 and result["all_pass"] is None

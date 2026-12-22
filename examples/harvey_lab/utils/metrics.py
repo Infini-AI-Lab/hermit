@@ -1,7 +1,24 @@
-"""Summarize Hermit results.jsonl, counting attempts including retries recorded as rows."""
+"""Summarize Hermit results.jsonl, counting recorded evaluation rows."""
 import json
 from pathlib import Path
 import sys
+
+
+LAB_REWARDS = {"reward", "criterion_rate", "criteria", "judges"}
+
+
+def complete_rewards(values):
+    return isinstance(values, dict) and LAB_REWARDS <= values.keys() and "judge_error" not in values
+
+
+def sdk_environment(task, output):
+    """Read the Harbor verdict and require complete LAB aggregates even after an agent timeout."""
+    from hermit.task.verify import Unscored, environment
+
+    result = environment(task, output)
+    if not complete_rewards(result.extra.get("rewards")):
+        raise Unscored("LAB verifier did not return complete grading metrics")
+    return result
 
 
 def summarize(rows):
@@ -13,7 +30,11 @@ def summarize(rows):
         if row["status"] != "ok" or (row.get("outcome") or {}).get("unscored"):
             errors += row["status"] == "judge_error"
             continue
-        values = row["judge"]["extra"]["rewards"]
+        values = (row.get("judge") or {}).get("extra", {}).get("rewards")
+        if not complete_rewards(values):
+            # Older environment-judge runs could record a failed verifier as a timeout zero.
+            errors += 1
+            continue
         judges, n = values["judges"], values["criteria"]
         rate, score = values["criterion_rate"], values["reward"]
         if (judges not in (1, 2) or mode not in (None, judges) or n < 1 or int(n) != n
