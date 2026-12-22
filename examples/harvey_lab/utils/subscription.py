@@ -19,6 +19,7 @@ import time
 import uuid
 import urllib.request
 
+from examples.harvey_lab.utils.image.build import tools_image
 from hermit.agent.model.direct import Direct
 from hermit.agent.model.llm import ChatHTTPError
 from hermit.task.data import JudgeResult
@@ -27,7 +28,6 @@ from hermit.task.verify import Unscored
 HERE = Path(__file__).resolve().parent
 MAX_MESSAGE = 8 * 1024 * 1024
 ERROR = {"judge_error": 1}
-CLI_IMAGE = "hermit-harvey-tools:phase3-arm64"
 SUBSCRIPTION_MODEL = "gpt-6-luna"
 WORKER_FAILURES = {"relay_error", "criterion_format_error", "filename_match_format_error",
                    "official_evaluation_error"}
@@ -74,7 +74,7 @@ class JudgeSession:
         self.failed_request = None
         self.failure_wall_s = None
 
-    def answer(self, request):
+    def answer(self, request, *, deadline=None):
         """One stateless request, with no tools, retries or session history."""
         started = time.monotonic()
         try:
@@ -87,9 +87,29 @@ class JudgeSession:
             size = len(request["prompt"].encode())
             if self.calls >= self.max_calls or self.prompt_bytes + size > self.max_prompt_bytes:
                 raise JudgeFailure("request_budget_exhausted")
+            if deadline is not None and started >= deadline:
+                raise JudgeFailure("grading_timeout")
             self.calls += 1
             self.prompt_bytes += size
-            result = self.direct.run(request["prompt"])
+            if deadline is None:
+                result = self.direct.run(request["prompt"])
+            else:
+                # ChatClient consumes abort locally and closes the in-flight socket.
+                abort = threading.Event()
+                timer = threading.Timer(max(0, deadline - time.monotonic()), abort.set)
+                timer.start()
+                try:
+                    direct = self.direct.configured(request={"return_response": True, "abort": abort})
+                    result = direct.run(request["prompt"])
+                except Exception:
+                    if abort.is_set():
+                        raise JudgeFailure("grading_timeout") from None
+                    raise
+                finally:
+                    timer.cancel()
+                    timer.join()
+                if time.monotonic() >= deadline:
+                    raise JudgeFailure("grading_timeout")
             self.usage.extend(result.usage)
             message = result.extra["message"]
             reported = message.get("_response", {}).get("model")
@@ -218,7 +238,7 @@ def regrade(task, output, session, *, simulated, timeout=1800):
                             raise RuntimeError("verifier stopped early")
                         rewards = value
                         break
-                    reply = session.answer(event)
+                    reply = session.answer(event, deadline=deadline)
                     process.stdin.write(json.dumps(reply).encode() + b"\n")
                     process.stdin.flush()
             except Exception as error:
@@ -362,7 +382,8 @@ def container_boundary():
     network = "hermit-lab-subscription-" + suffix
     proxy = network + "-proxy"
     image = "python:3.13-slim"
-    for required in (CLI_IMAGE, image):
+    cli_image = tools_image()
+    for required in (cli_image, image):
         subprocess.run(["docker", "image", "inspect", required], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
     with tempfile.TemporaryDirectory(prefix="lab-proxy-") as tmp, ExitStack() as cleanup:
@@ -384,7 +405,7 @@ def container_boundary():
         docker("network", "connect", "--alias", "lab-egress", network, proxy)
         if docker("network", "inspect", network, "--format", "{{.Internal}}").stdout.strip() != b"true":
             raise RuntimeError("judge network is not internal")
-        config = {"image": CLI_IMAGE, "network": network, "proxy": "http://lab-egress:3128"}
+        config = {"image": cli_image, "network": network, "proxy": "http://lab-egress:3128"}
         probe_boundary(config)
         yield config
 

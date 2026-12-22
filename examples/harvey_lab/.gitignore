@@ -3,6 +3,5 @@
 /utils/runtime/
 /utils/.prepare-*/
 /baseline/runs/
-/phase-1-review.md
 .env
 .env.*

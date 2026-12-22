@@ -64,9 +64,11 @@ def grade_submission(root, private, output, relay, model):
         # Reuse LAB's filename-matching prompt and schema. Its SDK call is the
         # only other model entry point in the pinned scoring implementation.
         try:
-            text = relay.ask(kwargs["messages"][0]["content"], "filename_match")
+            schema = kwargs["output_config"]["format"]["schema"]
+            prompt = kwargs["messages"][0]["content"] + "\nReturn only JSON matching this schema:\n"
+            text = relay.ask(prompt + json.dumps(schema), "filename_match")
             result = judge.Judge._parse_json(text)
-            required = kwargs["output_config"]["format"]["schema"]["required"]
+            required = schema["required"]
             if (not isinstance(result, dict) or set(result) != set(required)
                     or any(value is not None and not isinstance(value, str) for value in result.values())):
                 raise ValueError("invalid filename mapping")

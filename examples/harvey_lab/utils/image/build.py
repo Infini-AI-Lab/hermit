@@ -1,4 +1,4 @@
-"""Stage a verified Linux CPython 3.13 wheelhouse from Harvey's release lock."""
+"""Build Linux LAB verifier images and optional Codex and Claude Code tools."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -18,6 +18,52 @@ from packaging.utils import parse_wheel_filename
 
 HERE = Path(__file__).resolve().parent
 MACHINES = {"amd64": "x86_64", "arm64": "aarch64"}
+
+
+def tools_image(arch=None):
+    if arch is None:
+        machine = platform.machine().lower()
+        arch = next((key for key, value in MACHINES.items() if machine in (key, value)), None)
+        if arch is None:
+            raise ValueError(f"Unsupported Docker host architecture: {machine}")
+    return f"hermit-harvey-tools:1.4.0-{arch}"
+
+
+def cli_archives(arch):
+    # SHA-512 from the versioned npm packages' dist.integrity, in hexadecimal.
+    cpu, codex, claude = {
+        "amd64": ("x64",
+                  "5cb028696b06393da487397e3f81580cf4e4cc0afd5b45455c569592a945764334b286b5807ff84b4c120f9ec49371c7c248ab0041b3dbf3307a1b1e87e97932",
+                  "2cb56b6e8e49e03e3fffa23b7488230728966b5d5c2934b852b8fad4bc84e39e0f47ca1ae239e9f719835ea4e2859f6a77ab6f1a155ac701ef501b0cda1b6a72"),
+        "arm64": ("arm64",
+                  "2cbe624d08f20cbe18457e38116aa121f110e6e1a79a0c64401252c63652789f0bd4e83cde9765cd4256fcf449efaa1a570395821e875f0b8f12204d10753896",
+                  "88c792e0d4dd8cdca9a2a31447e9bfb6b23bd90155685b4dc4a3ba5ac38792c0d4dcaf982cd05cef9f40dddc62cf9a9f200c6ca651257f396a31073e194eea9d"),
+    }[arch]
+    registry = "https://registry.npmjs.org"
+    return [(f"{registry}/@openai/codex/-/codex-0.164.0-linux-{cpu}.tgz", codex),
+            (f"{registry}/@anthropic-ai/claude-code-linux-{cpu}/-/claude-code-linux-{cpu}-2.1.353.tgz", claude)]
+
+
+def build_tools(arch, downloads):
+    cache = HERE / "cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        context = Path(tmp)
+        for url, digest in cli_archives(arch):
+            archive = cache / (url.split("/")[-1] + ".verified")
+            fetch((url, archive, digest), algorithm="sha512")
+            shutil.copyfile(archive, context / archive.name)
+        # Reuse the verified LAB wheels, keeping lab-core out of the agent interpreter.
+        docx = "python_docx-1.2.0-py3-none-any.whl"
+        fetch(("https://files.pythonhosted.org/packages/d0/00/"
+               "1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/" + docx,
+               cache / docx, "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"))
+        shutil.copyfile(cache / docx, context / docx)
+        for _, path, _ in downloads:
+            if path.suffix == ".whl":
+                shutil.copyfile(path, context / path.name)
+        subprocess.run(["docker", "build", "--network=none", "--platform", f"linux/{arch}",
+                        "-f", HERE / "Dockerfile", "-t", tools_image(arch), context], check=True)
 
 
 def wheels(lock, arch):
@@ -50,14 +96,18 @@ def wheels(lock, arch):
             raise ValueError(f"No compatible wheel: {name}")
 
 
-def fetch(item):
+def fetch(item, *, algorithm="sha256"):
+    def checksum(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, algorithm).hexdigest()
+
     url, dest, digest = item
-    if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
+    if dest.exists() and checksum(dest) == digest:
         return
     url = url.replace("https://files.pythonhosted.org", os.getenv("LAB_WHEEL_HOST", "https://files.pythonhosted.org"))
     tmp = dest.with_suffix(".download")
     subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "400", url, "-o", tmp], check=True)
-    if hashlib.sha256(tmp.read_bytes()).hexdigest() != digest:
+    if checksum(tmp) != digest:
         raise ValueError(f"Checksum mismatch: {dest.name}")
     tmp.replace(dest)
     print(dest.name, flush=True)
@@ -103,7 +153,9 @@ def main(repo, arch, tools):
         # Only package pure Python here. Installation enforces Requires-Python inside Docker.
         subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--ignore-requires-python",
                         "-w", context, root], check=True)
-        base = f"hermit-harvey-tools:phase3-{arch}" if tools else "python:3.13-slim"
+        if tools:
+            build_tools(arch, downloads)
+        base = tools_image(arch) if tools else "python:3.13-slim"
         tag = "hermit-harvey-lab:1.4.0" + ("-tools" if tools else "")
         if platform.machine() not in (arch, MACHINES[arch]):
             tag += f"-{arch}"

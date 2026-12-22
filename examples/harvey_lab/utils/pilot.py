@@ -65,8 +65,8 @@ def save(path, data):
 
 
 class PilotJudge(JudgeSession):
-    def answer(self, request):
-        response = super().answer(request)
+    def answer(self, request, *, deadline=None):
+        response = super().answer(request, deadline=deadline)
         print(f"Judge requests {self.calls}/{self.max_calls}; "
               f"reported input tokens {sum(u.input_tokens for u in self.usage)}",
               file=sys.stderr, flush=True)

@@ -135,13 +135,15 @@ def test_macro_pooled_coverage_and_unscored():
 @pytest.mark.parametrize("case,mode,expected", [
     ("success", "dual", .5), ("missing", "single", 0), ("wrong", "single", None),
     ("error", "dual", None), ("contracts", "single", 1),
+    ("matcher_error", "single", None), ("matcher_error", "dual", None), ("matcher_null", "single", 0),
 ])
-def test_lab_verifier(tmp_path, case, mode, expected):
-    if not os.getenv("HARVEY_LAB_GRADING"):
-        pytest.skip("build the LAB image and set HARVEY_LAB_GRADING=1")
+def test_sdk_verifier_scores_submissions_or_abstains_on_grading_errors(tmp_path, case, mode, expected):
     contract = case == "contracts"
+    source = os.getenv("HARVEY_LAB_METADATA" if contract else "HARVEY_LAB_SNAPSHOT")
+    if not os.getenv("HARVEY_LAB_GRADING") or not source:
+        pytest.skip("requires the LAB image, HARVEY_LAB_GRADING=1 and the corresponding task export")
     name = "contracts/banking/account-control-agreement-term-negotiation" if contract else MATTER
-    root = Path(os.environ["HARVEY_LAB_METADATA" if contract else "HARVEY_LAB_SNAPSHOT"])
+    root = Path(source)
     convert(root / "tasks" / name, name, tmp_path, profile="offline", judge=mode)
     directory = tmp_path / task_id(name)
     task, = tasks_of(directory).values()
@@ -179,7 +181,7 @@ def test_lab_verifier(tmp_path, case, mode, expected):
         assert judged.score == expected
         assert set(rewards) == {"reward", "criterion_rate", "criteria", "judges"}
         assert rewards["criteria"] == len(rubric) and rewards["judges"] == (2 if mode == "dual" else 1)
-        if case == "missing":
+        if case in ("missing", "matcher_null"):
             assert rewards["criterion_rate"] == pytest.approx(48 / 50)
         else:
             assert rewards["criterion_rate"] == expected

@@ -10,6 +10,7 @@ agent:
   claude: {web_search: false}
 environment:
   harbor:
+    infra_retries: 0
     benchmark: ../utils/benchmark.yaml
     tasks_dir: runtime/claude
     jobs_dir: ~/.cache/hermit/harbor/jobs/harvey-lab-claude

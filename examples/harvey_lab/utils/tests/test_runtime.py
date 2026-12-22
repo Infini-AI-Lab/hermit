@@ -117,3 +117,28 @@ def test_eval_checks_runtime_access_and_counts_an_unscored_task_as_an_error(tmp_
         if profile != "offline":
             assert "0.164.0" in row["output"]["versions"]["codex"]
             assert "2.1.353" in row["output"]["versions"]["claude"]
+
+
+@pytest.mark.parametrize("profile", ["codex", "claude"])
+def test_sdk_grading_failure_does_not_repeat_the_solver(profile):
+    config = Config.load(HERE.parent / f"baseline/{profile}.yaml")
+    assert config["environment"]["harbor"]["infra_retries"] == 0
+
+
+@pytest.mark.parametrize("machine,arch,npm", [("x86_64", "amd64", "x64"), ("aarch64", "arm64", "arm64"),
+                                               ("arm64", "arm64", "arm64")])
+def test_cli_images_match_the_host_and_the_pinned_archives(tmp_path, monkeypatch, machine, arch, npm):
+    import platform
+    from examples.harvey_lab.utils.image import build
+    from examples.harvey_lab.utils.prepare import runtime
+
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    for profile in ("codex", "claude"):
+        folder = tmp_path / profile
+        runtime(folder, tmp_path, profile, "subscription")
+        main = json.loads((folder / "docker-compose.yaml").read_text())["services"]["main"]
+        assert main["build"]["args"]["BASE"] == build.tools_image(arch) == f"hermit-harvey-tools:1.4.0-{arch}"
+    archives = build.cli_archives(arch)
+    assert len(archives) == 2
+    for url, digest in archives:
+        assert f"linux-{npm}" in url and len(bytes.fromhex(digest)) == 64

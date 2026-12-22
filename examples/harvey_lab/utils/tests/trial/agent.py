@@ -39,6 +39,9 @@ def submit(case):
                               f'<w:document xmlns:w="{word}"><w:body><w:p><w:r><w:t>Mock memo</w:t>'
                               '</w:r></w:p></w:body></w:document>'),
     }, "word/document.xml")
+    if case in ("matcher_error", "matcher_null"):
+        (OUTPUT / "other.txt").write_text("Mock")
+        return
     if case == "missing":
         return
     if case == "wrong":

@@ -1,4 +1,4 @@
-"""Check the restricted learner export and the pinned workload."""
+"""Check readiness with synthetic result rows and an optional pinned metadata checkout."""
 import os
 from pathlib import Path
 

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 
+from examples.harvey_lab.utils.image.build import tools_image
 from hermit.task.directory import write_task
 
 HERE = Path(__file__).parent
@@ -134,7 +135,7 @@ def runtime(directory: Path, documents: Path, profile: str, judge: str | None = 
         image = "hermit-harvey-lab:1.4.0" if profile == "offline" else "hermit-harvey-lab:1.4.0-tools"
         main["build"] = {"args": {"BASE": image}}
     elif profile != "offline":
-        main["build"] = {"args": {"BASE": "hermit-harvey-tools:phase3-arm64"}}
+        main["build"] = {"args": {"BASE": tools_image()}}
     (directory / "docker-compose.yaml").write_text(json.dumps({"services": {"main": main}}, indent=2) + "\n")
     hosts = PROFILES[profile]
     return {"user": "10001", "network_mode": "allowlist" if hosts else "no-network", "allowed_hosts": hosts}

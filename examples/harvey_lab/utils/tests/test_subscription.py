@@ -1,9 +1,10 @@
-"""Offline subscription prototype tests using Hermit's Direct and the pinned LAB grader."""
+"""Exercise subscription budgets and isolation with a mock Direct client and optional Docker LAB grader."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -13,7 +14,7 @@ from examples.harvey_lab.utils.subscription import (
 )
 from examples.harvey_lab.utils.prepare import convert, task_id
 from examples.harvey_lab.utils.tests.test_grading import formal_config
-from examples.harvey_lab.utils.tests.test_trial import MATTER, TRIAL, matter  # noqa: F401
+from examples.harvey_lab.utils.tests.test_trial import MATTER, TRIAL, matter  # noqa: F401 - shared pytest matter fixture
 from hermit.agent.model.usage import Usage
 from hermit.agent.model.llm import ChatHTTPError
 from hermit.common import RunOutput
@@ -30,18 +31,23 @@ class MockClient:
         self.calls = 0
         self.finish, self.model, self.invalid, self.error = finish, model, invalid, error
         self.match_calls = 0
+        self.match_name = "answer.txt"
         self.fail_first = fail_first
 
     def chat(self, messages, **settings):
         assert len(messages) == 1 and messages[0]["role"] == "user"
+        abort = settings.pop("abort", None)
+        assert abort is None or not abort.is_set()
         assert settings == {"return_response": True}
         self.calls += 1
         if self.error:
             raise RuntimeError(MARKER)
         prompt = messages[0]["content"]
         if "## Unresolved Deliverables" in prompt:
+            schema = json.loads(prompt.splitlines()[-1])
+            assert schema["required"] == ["expected.docx"] and not schema["additionalProperties"]
             self.match_calls += 1
-            response = {"expected.docx": "answer.txt"}
+            response = {"expected.docx": self.match_name}
         else:
             assert "Mock" in prompt or "Hello" in prompt
             response = {"verdict": "fail" if self.fail_first and self.calls == 1 else "pass", "reasoning": MARKER}
@@ -57,7 +63,8 @@ def request(prompt="Hello"):
 
 def test_session_budget_and_stateless_requests():
     client = MockClient()
-    session = JudgeSession(client, MODEL, max_calls=2, max_prompt_bytes=10)
+    # Keep the byte budget above four prompts so it cannot mask a broken call limit.
+    session = JudgeSession(client, MODEL, max_calls=2, max_prompt_bytes=100)
     assert "text" in session.answer(request())
     assert "text" in session.answer(request())
     assert "error" in session.answer(request())
@@ -297,8 +304,11 @@ def test_harbor_artifacts_regraded_in_private_docker(matter, tmp_path):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("invalid,limit,expected", [(False, 2, 1), (True, 2, None), (False, 1, None)])
-def test_filename_match_uses_same_budget_and_fails_closed(tmp_path, invalid, limit, expected):
+@pytest.mark.parametrize("invalid,limit,name,expected", [
+    (False, 2, "answer.txt", 1), (True, 2, "answer.txt", None), (False, 1, "answer.txt", None),
+    (False, 2, "invented.txt", None), (False, 2, None, 0),
+])
+def test_filename_match_uses_same_budget_and_fails_closed(tmp_path, invalid, limit, name, expected):
     if not os.getenv("HARVEY_LAB_GRADING"):
         pytest.skip("requires existing LAB image")
     spec = {"title": "Synthetic", "instructions": "Write a note.",
@@ -310,16 +320,19 @@ def test_filename_match_uses_same_budget_and_fails_closed(tmp_path, invalid, lim
     output.mkdir()
     (output / "answer.txt").write_text("Hello.")
     client = MockClient(invalid=invalid)
+    client.match_name = name
     session = JudgeSession(client, MODEL, max_calls=limit, max_prompt_bytes=1_000_000)
     report = regrade(task, output, session, simulated=True)
     assert client.match_calls == 1
     assert client.calls == (2 if expected == 1 else 1)
-    assert report["rewards"] == ({"reward": 1, "criterion_rate": 1, "criteria": 1, "judges": 1}
-                                 if expected == 1 else {"judge_error": 1})
+    assert report["rewards"] == ({"reward": expected, "criterion_rate": expected, "criteria": 1, "judges": 1}
+                                 if expected is not None else {"judge_error": 1})
     if invalid:
         assert report["failure_kind"] == "filename_match_format_error"
-    elif expected is None:
+    elif limit == 1:
         assert report["failure_kind"] == "request_budget_exhausted"
+    elif expected is None:
+        assert report["failure_kind"] == "official_evaluation_error"
     assert MARKER not in json.dumps(report)
     print(report)
 
@@ -343,3 +356,18 @@ def test_criterion_format_error_diagnostic(tmp_path):
     assert report["failure_kind"] == "criterion_format_error"
     assert report["failed_request"] == 1
     assert MARKER not in json.dumps(report)
+
+
+def test_grading_deadline_aborts_an_inflight_request_and_blocks_later_calls():
+    from examples.harvey_lab.utils.pilot import PilotJudge
+
+    class SlowClient:
+        def chat(self, messages, *, abort, return_response):
+            assert abort.wait(timeout=2)
+            raise TimeoutError
+
+    session = PilotJudge(SlowClient(), MODEL, max_calls=2, max_prompt_bytes=100)
+    assert "error" in session.answer(request(), deadline=time.monotonic() + 0.1)
+    assert session.failure_kind == "grading_timeout"
+    assert "error" in session.answer(request())
+    assert session.calls == 1

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from unittest.mock import patch
 
 
 def aggregate(result, dual):
@@ -39,16 +40,30 @@ def evaluate(root, private, output, *, subscription_judge=None):
     from lab_core.evaluation import run_eval
 
     mode = (private / "mode").read_text().strip()
-    if subscription_judge is not None:
+    from lab_core.evaluation import scoring
+
+    # v1.4.0 swallows SDK exceptions in its matcher and returns {}. A valid
+    # no-match response has every requested key with a null value instead.
+    matcher = scoring._llm_match_deliverables
+
+    def checked_match(unresolved, available_files, output_dir):
+        result = matcher(unresolved, available_files, output_dir)
+        if (not isinstance(result, dict) or set(result) != set(unresolved)
+                or any(value is not None and value not in available_files for value in result.values())):
+            raise ValueError("incomplete filename matching")
+        return result
+
+    with patch.object(scoring, "_llm_match_deliverables", checked_match):
+        if subscription_judge is not None:
+            if mode != "single":
+                raise ValueError("subscription prototype requires single judge mode")
+            return aggregate(run_eval.evaluate_run("trial", "lab/matter", subscription_judge, parallel=1), False)
+        if mode == "dual":
+            return aggregate(run_eval.evaluate_run_dual("trial", "lab/matter"), True)
         if mode != "single":
-            raise ValueError("subscription prototype requires single judge mode")
-        return aggregate(run_eval.evaluate_run("trial", "lab/matter", subscription_judge, parallel=1), False)
-    if mode == "dual":
-        return aggregate(run_eval.evaluate_run_dual("trial", "lab/matter"), True)
-    if mode != "single":
-        raise ValueError("unknown judge mode")
-    judge = run_eval.Judge(model=run_eval.JUDGE_MODELS[0])
-    return aggregate(run_eval.evaluate_run("trial", "lab/matter", judge), False)
+            raise ValueError("unknown judge mode")
+        judge = run_eval.Judge(model=run_eval.JUDGE_MODELS[0])
+        return aggregate(run_eval.evaluate_run("trial", "lab/matter", judge), False)
 
 
 def main():

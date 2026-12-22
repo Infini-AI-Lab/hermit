@@ -34,5 +34,13 @@ def respond(**kwargs):
     return SimpleNamespace(output_text=reply(kwargs["input"], "fail"))
 
 
-anthropic.Anthropic = lambda **kw: SimpleNamespace(messages=SimpleNamespace(stream=stream))
+def match_files(**kwargs):
+    if os.environ.get("LAB_CASE") == "matcher_error":
+        raise RuntimeError("private-provider-exception")
+    required = kwargs["output_config"]["format"]["schema"]["required"]
+    block = SimpleNamespace(type="text", text=json.dumps(dict.fromkeys(required)))
+    return SimpleNamespace(content=[block])
+
+
+anthropic.Anthropic = lambda **kw: SimpleNamespace(messages=SimpleNamespace(stream=stream, create=match_files))
 openai.OpenAI = lambda **kw: SimpleNamespace(responses=SimpleNamespace(create=respond))
