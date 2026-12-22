@@ -3328,7 +3328,7 @@ def test_a_multi_step_driver_clears_step_state_and_surfaces_next_step_setup_fail
             # done_op after step 1 succeeds while step 2 fails _prepare_step: must carry next_exception.
             d.current_step_index = 0
             d.reported_step_index = 0
-            d.pending_next = None
+            d.pending_phases.clear()
             d.done = asyncio.Event()
             d.step_done_events[0] = d.done
             step_results[1].exception_info = NS(exception_type="RuntimeError", exception_message="step 2 setup failed")
@@ -3400,7 +3400,7 @@ def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_excepti
             env = Env()
 
             async def fake_multi_step_trial():
-                # Step 1 starts, times out via CancelledError, verifies with 0.7, records a step-1 exception,
+                # Step 1 starts, times out via CancelledError, verifies with 0.7,
                 # and Harbor IMMEDIATELY enters step 2 before Hermit calls done_op for step 1.
                 step_results.append(NS(verifier_result=None, exception_info=None))
                 p1 = asyncio.create_task(d.phase("step 1", env))
@@ -3412,7 +3412,6 @@ def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_excepti
                     pass
                 step_results[0].verifier_result = NS(rewards={{"reward": 0.7}})
                 step_results[0].exception_info = NS(exception_type="AgentTimeoutError", exception_message="step 1 timed out")
-                d.step_exc_log.append((0, RuntimeError("step 1 verifier warning")))
                 # Step 2 begins immediately inside Harbor's loop
                 step_results.append(NS(verifier_result=None, exception_info=None))
                 await d.phase("step 2", env)
@@ -3422,7 +3421,7 @@ def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_excepti
             start_info = await d.phase_waiter
             # Let step 1 cancel and Harbor advance all the way into step 2's phase() BEFORE Hermit calls done_op.
             for _ in range(40):
-                if d.pending_next is not None:
+                if d.pending_phases:
                     break
                 await asyncio.sleep(0.02)
             in_phase_before_done = d.in_phase
@@ -3453,10 +3452,193 @@ def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_excepti
     assert data["in_phase_before_done"] is False
     assert data["in_phase_after_done"] is True
     assert data["step1_step"] == "first" and data["step1_rewards"] == {"reward": 0.7}
-    assert len(data["step1_later"]) == 1 and "step 1 verifier warning" in data["step1_later"][0]["message"]
+    assert data["step1_later"] == []
     assert data["step1_next_step"] == "second"
     assert data["step2_step"] == "second" and data["step2_rewards"] == {"reward": 1.0}
     assert data["step2_later"] == [] and data["step2_next"] is None
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+@pytest.mark.parametrize("failure", ["shared", "separate", "reset", "event"])
+def test_native_harbor_step_runners_keep_verifier_infra_after_agent_timeout(tmp_path, failure):
+    """Use Harbor 0.25's real step catch blocks and Driver.start's hooks. No test writes step_exc_log:
+    the timeout stays primary, the swallowed verifier failure stays visible and classifies as infra."""
+    script = tmp_path / "native_step_errors.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from harbor.trial.multi_step import MultiStepTrial
+        from harbor.trial.trial import AgentTimeoutError
+        from harbor.models.trial.result import StepResult
+        from harbor.models.verifier.result import VerifierResult
+        from harbor.models.task.verifier_mode import VerifierEnvironmentMode as Mode
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+
+        async def main():
+            d = drv.Driver(sys.stdout)
+            t = object.__new__(MultiStepTrial)
+            tdir = Path({str(tmp_path / "trial")!r}); tdir.mkdir()
+            steps = [NS(name=name, agent=NS(user=None), verifier=NS(env={{}}), artifacts=[], min_reward=None)
+                     for name in ["first", "second"]]
+            t.task = NS(has_steps=True, config=NS(steps=steps, environment=NS(os=NS(value="linux"))),
+                        step_instruction=lambda name: "do the step")
+            t.paths = NS(trial_dir=tdir, step_agent_dir=lambda n: tdir / n / "agent",
+                         step_verifier_dir=lambda n: tdir / n / "verifier")
+            t._result = NS(step_results=[], exception_info=None)
+            t.config = NS(verifier=NS(disable=False))
+            t.logger = NS(warning=lambda message: None)
+            recorded = []
+            t._record_exception = recorded.append
+            t._step_agent_timeout_sec = lambda s: 1
+            t._step_agent_user = t._step_verifier_user = lambda s: None
+            t._step_verifier_timeout_sec = lambda s: 1
+            t._agent_setup_timeout_sec = t._verifier_timeout_sec = t._environment_build_timeout_sec = 60
+            t._network_plan = lambda s: NS(agent_phase=NS(network_mode="public"))
+            class Env:
+                async def exec(self, command, **kwargs):
+                    text = (drv.WORKDIR_MARK + "/app\\n" if drv.WORKDIR_MARK in command else
+                            drv.OWNER_MARK + "0:0\\n" if drv.OWNER_MARK in command else "")
+                    return NS(return_code=0, stdout=text, stderr="")
+            async def agent(**kwargs):
+                try:
+                    await asyncio.wait_for(d.phase(kwargs["instruction"], Env()), .01)
+                except asyncio.TimeoutError:
+                    raise AgentTimeoutError("step timed out") from None
+            async def noop(*args, **kwargs): pass
+            async def broken(*args, **kwargs):
+                if len(t.result.step_results) == 2:
+                    raise RuntimeError("Docker compose command failed for environment verifier")
+                return VerifierResult(rewards={{"reward": .7}})
+            d._end_phase = noop
+            t._run_agent_phase = agent
+            t._sync_agent_output = noop
+            t._emit = broken if {failure!r} == "event" else noop
+            t._reset_shared_step_verifier_dirs = broken if {failure!r} == "reset" else noop
+            t._run_shared_verifier = t._run_separate_verifier = broken
+            async def run():
+                for step in steps:
+                    result = StepResult(step_name=step.name); t.result.step_results.append(result)
+                    await t._run_step_agent(step, result, resume=False)
+                    mode = Mode.SEPARATE if {failure!r} == "separate" else Mode.SHARED
+                    await t._run_step_verifier(step, result, artifacts_dir=tdir, mode=mode)
+                    if t._should_stop_after_step(step, result): break
+            t.run = run
+            async def create(config): return t
+            drv.Trial.create = staticmethod(create)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            await d.start({{"task_dir": str(tdir), "trial_name": "probe", "trials_dir": str(tdir)}})
+            await d.run_task
+            first_payload = await d.done_op({{}})
+            payload = await d.done_op({{}})
+            print("RESULT", json.dumps({{"first": first_payload, "payload": payload, "legacy_hook_calls": len(recorded),
+                                          "indices": [i for i, e in d.step_exc_log]}}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = json.loads(next(x.removeprefix("RESULT ") for x in done.stdout.splitlines() if x.startswith("RESULT ")))
+    payload = data["payload"]
+    assert data["legacy_hook_calls"] == 0 and data["indices"] == [0, 1, 1]
+    assert data["first"]["step"] == "first" and payload["step"] == "second"
+    assert [e["type"] for e in data["first"]["later"]] == ["AgentTimeoutError"]
+    assert payload["exception"]["type"] == "AgentTimeoutError"
+    assert [e["type"] for e in payload["later"]] == ["AgentTimeoutError", "RuntimeError"]
+    owner = HarborEnvironments({"tasks_dir": str(tmp_path)}, base=tmp_path)
+    assert owner.verdict(data["first"])["reward"] == .7
+    verdict = owner.verdict(payload)
+    assert verdict["status"] == "infra" and verdict["reward"] is None
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+@pytest.mark.parametrize("count,last_alive,late_waiter", [(n, live, False) for n in [2, 3, 4] for live in [False, True]]
+                         + [(3, False, True)])
+def test_a_multi_step_driver_delivers_every_early_phase_without_reopening_closed_steps(tmp_path, count, last_alive,
+                                                                                     late_waiter):
+    """Timeout two or more phases before done arrives. Deliver their verdicts and next instructions in order;
+    allow commands only when the delivered phase is the last one and is still running."""
+    script = tmp_path / "early_phases.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+        class Env:
+            async def exec(self, command, **kwargs):
+                text = (drv.WORKDIR_MARK + "/app\\n" if drv.WORKDIR_MARK in command else
+                        drv.OWNER_MARK + "0:0\\n" if drv.OWNER_MARK in command else "")
+                return NS(return_code=0, stdout=text, stderr="")
+        async def main():
+            d = drv.Driver(sys.stdout)
+            tdir = Path({str(tmp_path / "trial")!r}); tdir.mkdir()
+            steps = [NS(name=str(i + 1), agent=NS(user=None)) for i in range({count})]
+            results = []
+            d.trial = NS(task=NS(has_steps=True, config=NS(steps=steps, environment=NS(os=NS(value="linux")))),
+                         result=NS(step_results=results, exception_info=None),
+                         paths=NS(trial_dir=tdir, step_agent_dir=lambda n: tdir / n / "agent",
+                                  step_verifier_dir=lambda n: tdir / n / "verifier"),
+                         _network_plan=lambda s: NS(agent_phase=NS(network_mode="public")),
+                         _step_agent_user=lambda s: None, _step_agent_timeout_sec=lambda s: 60, _step_verifier_timeout_sec=lambda s: 60,
+                         agent_setup_timeout_sec=60, verifier_timeout_sec=60, environment_build_timeout_sec=60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            async def end_phase(): pass
+            d._end_phase = end_phase
+            advanced = asyncio.Event()
+            first_closed = asyncio.Event(); release = asyncio.Event()
+            async def run():
+                for i in range({count}):
+                    results.append(NS(verifier_result=None, exception_info=None))
+                    phase = asyncio.create_task(d.phase(str(i + 1), Env()))
+                    await asyncio.sleep(0)              # probes do not suspend; phase is waiting on its done event
+                    assert i in d.step_done_events
+                    if i == {count} - 1 and {last_alive!r}:
+                        advanced.set()
+                        await phase
+                    else:
+                        phase.cancel()
+                        await asyncio.gather(phase, return_exceptions=True)
+                        results[i].exception_info = NS(exception_type="AgentTimeoutError", exception_message="expired")
+                    results[i].verifier_result = NS(rewards={{"reward": (i + 1) / 10}})
+                    if i == 0:
+                        first_closed.set()
+                        if {late_waiter!r}: await release.wait()
+                advanced.set()
+            d.run_task = asyncio.create_task(run())
+            first = await d.phase_waiter
+            replies = []; states = []
+            if {late_waiter!r}:
+                # Let done_op arm phase_waiter, but let the trial finish before it consumes that next phase.
+                await first_closed.wait()
+                original_wait = drv.asyncio.wait
+                async def wait_through_trial(*args, **kwargs):
+                    answer = await original_wait(*args, **kwargs)
+                    await d.run_task
+                    return answer
+                drv.asyncio.wait = wait_through_trial
+                first_done = asyncio.create_task(d.done_op({{}}))
+                await asyncio.sleep(0); release.set()
+                replies.append(await first_done); states.append(d.in_phase)
+                drv.asyncio.wait = original_wait
+            else:
+                await advanced.wait()
+                if not {last_alive!r}: await d.run_task
+            for i in range(len(replies), {count}):
+                replies.append(await d.done_op({{}})); states.append(d.in_phase)
+            print("RESULT", json.dumps({{"first": first["step"], "replies": replies, "states": states,
+                                          "pending": len(getattr(d, "pending_phases", {{}})) + int(bool(getattr(d, "pending_next", None))), "finished": d.run_task.done()}}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = json.loads(next(x.removeprefix("RESULT ") for x in done.stdout.splitlines() if x.startswith("RESULT ")))
+    assert data["first"] == "1"
+    assert [p["step"] for p in data["replies"]] == [str(i + 1) for i in range(count)]
+    assert [(p.get("next") or {}).get("step") for p in data["replies"]] == [str(i + 2) for i in range(count - 1)] + [None]
+    assert [p["rewards"] for p in data["replies"]] == [{"reward": (i + 1) / 10} for i in range(count)]
+    assert data["states"] == [bool(last_alive and i == count - 2) for i in range(count)]
+    assert data["pending"] == 0 and data["finished"]
 
 
 def test_a_harbor_agents_adapter_code_runs_in_the_strict_adapter_sandbox(tmp_path, monkeypatch):
