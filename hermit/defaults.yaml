@@ -57,6 +57,7 @@ environment:                   # the task sandbox, where the acting agent runs (
 judge:
   path: null
   name: score
+  factory: false               # host only: call name(config, pipeline) once to build the judge
   mode: host                   # host: on the host, from the answer | shared: in the task sandbox after the agent |
                                # separate: in a fresh judge sandbox holding the collected paths
   tests: []                    # shared, separate: paths only the judge sees, read-only (its answers, test files)

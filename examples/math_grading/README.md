@@ -38,7 +38,8 @@ Each judgement uses more of the same plan. Hermit starts a fresh session in a
 separate bubblewrap sandbox with no solver history, adapter or workspace.
 The judge receives the task, private reference and submission. Use a provider
 permitted by the dataset. A failed login never switches to an API. If you use
-a proxy, include `127.0.0.1` and `localhost` in `NO_PROXY`.
+a proxy, include `127.0.0.1` and `localhost` in `NO_PROXY`, and the host of any
+`http://` judge you choose.
 
 To choose a different judge, set the variable in the benchmark README to a
 trusted [chat-completions backend](../../docs/guides/model-backends.md) and model. An API may
@@ -48,10 +49,11 @@ bill separately. For local vLLM, start a server in a separate GPU environment.
 vllm serve Qwen/Qwen2.5-72B-Instruct --host 127.0.0.1 --port 8000
 ```
 
-CLI sampling follows the provider. Explicit chat backends request temperature 0
-and up to 8,192 output tokens. Report `judge.extra.judge_protocol` and
-`judge_model` with the score. Successful calls record `judge_tokens` separately
-from the solver's totals. Compare runs with the same judge and settings.
+CLI sampling follows the provider. Explicit chat backends request temperature 0 and up
+to 8,192 output tokens. OpenAI's reasoning models accept only the token limit. Report
+`judge.extra.judge_protocol` and `judge_model` with the score. Successful calls record
+`judge_tokens` separately from the solver's totals. Compare runs with the same judge and
+settings.
 
 ## Files and privacy
 

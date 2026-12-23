@@ -63,6 +63,8 @@ Settings (given once; `configured(...)` for a call's own):
                     memory files, `@` mentions left as text, and a session that reports otherwise has failed. Pi: no
                     tools, no MCP, no extensions, skills, prompt templates or context files, and a session that runs a
                     tool has failed
+  strict_reply      a chat endpoint over this agent refuses the reply of a session that failed or used tools; Claude
+                    Code: also one that stopped before its turn ended; Codex on a login: a lost sign-in is reported
   Claude Code only: output_format (stream-json, or json: one result object), allowed_tools (its --tools; empty: none),
   persist_session (false: --no-session-persistence), system_prompt (in place of its own; written to a file in the
   home), append_system_prompt (a long one goes the same way), effort, permission_mode, usage_credits (true: sessions on
@@ -1380,6 +1382,9 @@ class Codex(CliAgent):
                         rejected=bool(rejected))
             if rejected:                                 # what session_verdict reads: Codex's own failure
                 said["failure"] = rejected[:600]         # what refused it, its status first (the runner's head)
+        elif not done and self.settings.get("strict_reply") and self.settings.get("login") == "chatgpt":
+            from hermit.agent.base.codex_stream import codex_signin_lost
+            said["login_failed"] = codex_signin_lost(raw)
         return said
 
 
@@ -1544,6 +1549,8 @@ class Claude(CliAgent):
         elif s.get("text_only") and (init.get("tools") or init.get("mcp_servers")):
             problem = "the session was to have no tools, and it reported some"
             done = False
+        elif done and s.get("strict_reply") and result_.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+            problem, done = "the session did not finish with a text reply", False
         limit = not done and (api_error == "usage_limit_reached" or (bool(CLAUDE_LIMIT.search(said))
                                                                      and "not your usage limit" not in said.lower()))
         auth = not done and not limit and (kind in CLAUDE_LOGIN_LOST or bool(CLAUDE_AUTH.search(said)))
