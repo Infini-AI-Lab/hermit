@@ -4,9 +4,9 @@ import os
 from pathlib import Path
 import re
 
-from hermit.agent.model.backends import registry, resolve
+from hermit.agent.model.backends import problems_of, registry, resolve
 from hermit.agent.model.direct import Direct
-from hermit.agent.model.llm import ChatClient
+from hermit.agent.model.llm import ChatClient, ChatHTTPError
 
 if __package__:
     from . import dsqa
@@ -16,14 +16,31 @@ else:  # Hermit loads judge paths as standalone modules.
 BROWSE_GRADER = Path(__file__).with_name("browsecomp_grader.txt").read_text().rstrip("\n")
 
 
+def _binding():
+    return resolve(os.environ.get("WEB_JUDGE_MODEL") or "", registry())
+
+
+def build(config, pipeline):
+    """The judge, once its model is known to resolve and its key to be set: found out after the first session
+    otherwise, and every session after it would be paid for and scored 0."""
+    try:
+        problems = problems_of(_binding(), "chat")
+    except ValueError as exc:
+        problems = [str(exc)]
+    if problems:
+        raise ValueError("WEB_JUDGE_MODEL must name a chat backend and model (<backend>/<model>): " + "; ".join(problems))
+    return score
+
+
 def _ask(prompt):
-    binding = resolve(os.environ["WEB_JUDGE_MODEL"], registry())
-    client = ChatClient.from_spec(binding.spec(), max_retries=0, timeout=120)
+    # The client's own retries: a busy judge must not cost a finished session.
+    client = ChatClient.from_spec(_binding().spec(), timeout=120)
     try:
         return Direct({}, client).run([{"role": "user", "content": prompt}]).reply
     except Exception as exc:
         # HTTP errors can echo the entire request, including the reference.
-        raise RuntimeError(f"web judge request failed ({type(exc).__name__})") from None
+        status = f" {exc.code}" if isinstance(exc, ChatHTTPError) else ""
+        raise RuntimeError(f"web judge request failed ({type(exc).__name__}{status})") from None
 
 
 def score(task, output):

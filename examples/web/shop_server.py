@@ -29,8 +29,8 @@ class Shop:
 
     def handle(self, message):
         now = time.monotonic()
-        for key, (_, started, _, _) in list(self.sessions.items()):
-            if now - started > 1200:
+        for key, (_, used, _, _) in list(self.sessions.items()):     # the last request, not the first: only idle ones
+            if now - used > 1200:
                 self.close(key)
         token = message["token"]
         if not re.fullmatch("[0-9a-f]{32}", token):
@@ -40,6 +40,8 @@ class Shop:
             return {"done": True}
         if message.get("open"):
             if token in self.sessions:  # CLI retry, keep the same browser and action count
+                env, _, steps, goal = self.sessions[token]
+                self.sessions[token] = env, now, steps, goal
                 return self.instruction(token)
             ticket = self.root / "tickets" / token
             goal = int(ticket.read_text())
@@ -52,7 +54,7 @@ class Shop:
             env.reset(session=goal)
             self.sessions[token] = env, now, 0, goal
             return self.instruction(token)
-        env, started, steps, goal = self.sessions[token]
+        env, _, steps, goal = self.sessions[token]
         if message.get("close"):
             self.close(token)
             return {"done": True}
@@ -66,7 +68,7 @@ class Shop:
             # A broken simulator must not be counted as an unfinished purchase.
             self.close(token)
             raise
-        self.sessions[token] = env, started, steps + 1, goal
+        self.sessions[token] = env, now, steps + 1, goal
         if done or steps + 1 >= 100:
             result = {"goal": goal, "score": float(reward) if done else 0.0}
             (self.root / "results" / token).write_text(json.dumps(result))

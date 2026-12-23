@@ -27,7 +27,8 @@ judge and search backend when comparing scores. The example does not reproduce
 the original model runs (DeepSearchQA specifies Gemini 2.5 Flash as rater).
 
 - **BrowseComp** uses the [OpenAI simple-evals](https://github.com/openai/simple-evals/blob/652c89d0ca9df547706735883097e9537d40dc47/browsecomp_eval.py)
-  query and grader templates ([MIT](LICENSE.simple-evals)). The score is accuracy.
+  query and grader templates ([MIT](LICENSE.simple-evals)). `mean_score` is accuracy
+  once `errors` in `summary.json` is 0. It counts a failed run or judge call as 0.
   We read the captured yes/no word because the upstream full match includes
   `correct: ` and cannot equal `yes`. Unmatched grades count as incorrect.
   A numeric confidence, when returned, is recorded separately in `judge.extra`.
@@ -45,15 +46,16 @@ python -m examples.web.search_judge examples/web/runs/deepsearchqa/eval/none/res
 
 ## WebShop
 
-Use [Princeton WebShop](https://github.com/princeton-nlp/WebShop/tree/64fa2a5c15c7daa698b9ac93f5bb5437b634c9bd)
+Use [Princeton
+WebShop](https://github.com/princeton-nlp/WebShop/tree/64fa2a5c15c7daa698b9ac93f5bb5437b634c9bd)
 with Python 3.8, Java 11 and the spaCy model `en_core_web_sm`. For the full
-catalogue, set DEFAULT_FILE_PATH and DEFAULT_ATTR_PATH in web_agent_site/utils.py
-to items_shuffle.json and items_ins_v2.json before building search_engine/indexes.
-For a smoke test, use the upstream 1,000-product defaults with the corresponding
-index and pass `--limit 1` during preparation. Run the service as a
-dedicated unprivileged user with no secrets, under the same UID as Hermit.
-The service is trusted simulator code outside the worker. It loads one
-catalogue and Lucene index for the run. In a separate terminal with that
+catalogue, set DEFAULT_FILE_PATH and DEFAULT_ATTR_PATH in web_agent_site/utils.py to
+items_shuffle.json and items_ins_v2.json before building search_engine/indexes. For
+a smoke test, use the upstream 1,000-product defaults with the corresponding index
+and pass `--limit 1` during preparation. Run the service under the same user as
+Hermit, which its private runtime directory requires. It is trusted simulator code
+outside the worker and can read that user's files, the Codex sign-in included. It
+loads one catalogue and Lucene index for the run. In a separate terminal with that
 environment activated, run from the WebShop repository.
 
 ```sh
@@ -75,8 +77,8 @@ sandbox because Codex's own workspace sandbox blocks Unix socket connections.
 Keep bubblewrap enabled when using this config. The service
 serializes requests and uses one browser per random session. Each session ends
 at the first purchase or 100 actions. The judge consumes the matching simulator
-reward once. An unfinished episode earns zero. Abandoned sessions expire after
-20 minutes on the next request. Stop the server with Ctrl-C after evaluation.
+reward once. An unfinished episode earns zero. Sessions idle for 20 minutes
+expire on the next request. Stop the server with Ctrl-C after evaluation.
 The host's `data.view` issues a random single-use session ID for each rollout.
 The worker receives only its own ID and cannot issue tickets. CLI retries resume
 the same action budget. Keep eval.repeats at 1 and use a fresh eval invocation
@@ -84,17 +86,19 @@ to repeat. Remove runtime/ after stopping the server to discard unused tickets.
 
 ## Evaluation scope
 
-Omit the data.test override for the full split (1,266, 900 or 500 tasks).
-The train field only satisfies the eval config schema. No training split is
-defined. Pass `--limit 1` at preparation for a small local fixture. Preparation
-refuses to overwrite data. Move an old data/<name> out of the way before rebuilding.
-The actor gets 900 seconds and a 16 GiB per-process address space limit. Codex CLI
-0.165.0 can reserve more than 8 GiB of virtual memory for its tool process,
-even when resident memory is low. The search judge
-uses a 120-second HTTP timeout with no retries. The host judges run outside
-the task verifier sandbox, so task.toml's verifier timeout does not enforce a
-wall-clock limit on them. WebShop socket requests time out after 60 seconds.
-Never commit data, runtime state, credentials or runs.
+Omit the data.test override for the full split (1,266, 900 or 500 tasks). The train
+field only satisfies the eval config schema. No training split is defined. Pass
+`--limit 1` at preparation for a small local fixture. Preparation refuses to
+overwrite data. Move an old data/<name> out of the way before rebuilding. The actor
+gets 900 seconds and a 16 GiB per-process address space limit. A session stopped at
+900 seconds is still graded on what it left. Hermit ends the worker a minute later,
+and time spent waiting for a used-up plan counts. Codex CLI 0.165.0 can reserve more
+than 8 GiB of virtual memory for its tool process, even when resident memory is low.
+The search judge uses a 120-second HTTP timeout and retries a busy endpoint up to
+four times. Evaluation refuses to start without `WEB_JUDGE_MODEL` and its key. The
+host judges run outside the task verifier sandbox, so task.toml's verifier timeout
+does not enforce a wall-clock limit on them. WebShop socket requests time out after
+60 seconds. Never commit data, runtime state, credentials or runs.
 
 ## Check scoring independently of the agent
 

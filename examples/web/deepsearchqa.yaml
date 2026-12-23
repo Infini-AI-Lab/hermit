@@ -5,7 +5,6 @@ data:
 agent:
   base: codex
   concurrency: 1
-  timeout_min: 15
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
   codex: {web_search: true, timeout_s: 900}
   params:
@@ -16,6 +15,8 @@ environment:
   resources: {memory_mb: 16384}
 judge:
   path: search_judge.py
+  name: build     # checks WEB_JUDGE_MODEL and its key before the first session
+  factory: true
   mode: host
 template: prompt-only@1.0
 task_info: task-info

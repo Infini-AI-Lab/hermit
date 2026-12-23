@@ -101,6 +101,64 @@ def test_search_answers_reach_only_the_host_judge(tmp_path, monkeypatch, name):
     assert "Alpha" not in str(record)
 
 
+@pytest.mark.parametrize("name", ["browsecomp", "deepsearchqa", "webshop"])
+def test_a_session_that_uses_up_its_time_is_stopped_by_its_own_clock_and_judged(tmp_path, name):
+    """The worker's deadline ends a call as an error, its answer or purchase lost: it must come after Codex's."""
+    from hermit.isolate import _deadline
+    task = build(tmp_path, name)
+    agent = Config.load(WEB / f"{name}.yaml")["agent"]
+    outer = _deadline(agent["timeout_min"] and agent["timeout_min"] * 60, task.public)
+    assert outer > agent["params"]["timeout_s"] == task.public["agent_timeout_sec"]
+
+
+@pytest.mark.parametrize("model, key, problem", [(None, "k", "WEB_JUDGE_MODEL"), ("nowhere/m", "k", "WEB_JUDGE_MODEL"),
+                                                 ("openai/gpt-4o-mini", None, "OPENAI_API_KEY")])
+def test_a_judge_that_cannot_be_asked_is_refused_before_the_first_session(monkeypatch, model, key, problem):
+    for variable, value in (("WEB_JUDGE_MODEL", model), ("OPENAI_API_KEY", key)):
+        monkeypatch.setenv(variable, value) if value else monkeypatch.delenv(variable, raising=False)
+    config = Config.load(WEB / "browsecomp.yaml")
+    with pytest.raises(ValueError, match=problem):
+        judge_for(config, None)
+    monkeypatch.setenv("WEB_JUDGE_MODEL", "openai/gpt-4o-mini")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    assert callable(judge_for(config, None))
+
+
+def test_a_busy_judge_is_asked_again(tmp_path, monkeypatch):
+    """The session it grades is finished: one 429 must not turn it into a 0."""
+    import http.server
+    from hermit.agent.model import llm
+    task = build(tmp_path, "browsecomp")
+    asked = []
+
+    class Endpoint(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            asked.append(self.path)
+            body = json.dumps({"choices": [{"message": {"content": "correct: yes"}}]}).encode()
+            self.send_response(429 if len(asked) == 1 else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(llm.time, "sleep", lambda seconds: None)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with http.server.HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        monkeypatch.setenv("WEB_JUDGE_MODEL", "vllm/judge")
+        monkeypatch.setenv("VLLM_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        try:
+            assert search_judge.score(task.row(), RunOutput(output="Alpha, Beta"))["score"] == 1
+        finally:
+            server.shutdown()
+            thread.join()
+    assert len(asked) == 2
+
+
 def rating(a, b, extra=()):
     return json.dumps({"Answer Correctness": {"Explanation": "private",
                       "Correctness Details": {"Alpha": a, "Beta": b}, "Excessive Answers": extra}})
@@ -227,6 +285,25 @@ def test_webshop_ends_at_the_action_limit_without_a_purchase(tmp_path):
         assert bool(response.get("done")) == (i == 99)
     assert json.loads((tmp_path / "results" / token).read_text()) == {"goal": 0, "score": 0}
     assert not shared.user_sessions
+
+
+def test_only_an_idle_shop_session_expires(tmp_path, monkeypatch):
+    """A slow shopper still acting after 20 minutes keeps its session."""
+    clock = [0.0]
+    monkeypatch.setattr(shop_server.time, "monotonic", lambda: clock[0])
+    (tmp_path / "results").mkdir()
+    (tmp_path / "tickets").mkdir()
+    shop = shop_server.Shop(SimpleNamespace(goals=["Buy a shirt"], user_sessions={}), Browser, tmp_path)
+    token = "c" * 32
+    (tmp_path / "tickets" / token).write_text("0")
+    shop.handle({"token": token, "open": True})
+    for _ in range(3):
+        clock[0] += 900
+        assert "observation" in shop.handle({"token": token, "action": "search[shirt]"})
+    clock[0] += 1300
+    with pytest.raises(KeyError):
+        shop.handle({"token": token, "action": "search[shirt]"})
+    assert not shop.shared.user_sessions
 
 
 @pytest.mark.integration

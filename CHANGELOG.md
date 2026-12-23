@@ -199,6 +199,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
   all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
   with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
+- [BrowseComp, DeepSearchQA and WebShop](examples/web/README.md) for Codex, evaluation only: OpenAI's and Google's graders
+  with a model judge of your choice, and Princeton's simulator behind a socket with one session per rollout.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%

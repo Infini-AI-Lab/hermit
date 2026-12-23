@@ -1,6 +1,7 @@
 # Examples
 
-Each folder is one task, except [`cap_harness/`](cap_harness/), the engine that Robosuite and LIBERO run on (RoboDojo's
+Each folder is one task, except [`web/`](web/), three evaluation-only benchmarks in one flat folder,
+[`cap_harness/`](cap_harness/), the engine that Robosuite and LIBERO run on (RoboDojo's
 simulator service builds on it too), and [`claude_subscription/`](claude_subscription/), the configs of the Claude
 subscription guide. Inside a task's folder the three things a task owner provides are kept apart, and the configs of
 every method that has been run on the task sit beside them:
@@ -43,6 +44,7 @@ a `.hermit/CARD.md`.
 | [`robodojo_sim/`](robodojo_sim/) | RoboDojo-Sim's forty-two bimanual manipulation tasks: a program that controls the robot, developed on one layout set and scored on two others, task success (a first implementation: its smoke run on the real simulator, no training run yet) | Codex writing `policy.py` (`utils/agent/task.py`), GLM 5.3 Flash, RoboDojo evaluating it as an XPolicyLab policy whose program runs in a sandbox of its own | [`prompt_only`](robodojo_sim/prompt_only/) |
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |
+| [`web/`](web/) | BrowseComp (1,266 questions), DeepSearchQA (900) and WebShop (500 goals): accuracy, F1 and fully correct rate, simulator reward | Codex with hosted web search, or the simulator's client | [No adapter](web/) |
 
 ## Harbor benchmarks
 
