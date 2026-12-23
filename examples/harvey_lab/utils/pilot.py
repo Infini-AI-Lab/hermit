@@ -9,7 +9,9 @@ import time
 
 from examples.harvey_lab.utils.prepare import HERE, LOCK, prepare, task_id
 from examples.harvey_lab.utils.sampling import catalog, families
-from examples.harvey_lab.utils.subscription import SUBSCRIPTION_MODEL, JudgeSession, regrade, subscription_client
+from examples.harvey_lab.utils.subscription import (
+    PROMPT_BYTES, SUBSCRIPTION_MODEL, JudgeSession, regrade, subscription_client,
+)
 from hermit.agent.acting.agent import load_agent
 from hermit.agent.base import login
 from hermit.environment.harbor import HarborEnvironments
@@ -148,7 +150,7 @@ def run(root, out):
         print("Harbor artifact transfer verified. Starting single subscription judge.",
               file=sys.stderr, flush=True)
         with subscription_client(MODEL, [directory / "tests", output], isolation="container") as client:
-            judge = PilotJudge(client, MODEL, max_calls=CRITERIA + 1, max_prompt_bytes=1_000_000)
+            judge = PilotJudge(client, MODEL, max_calls=CRITERIA + 1, max_prompt_bytes=(CRITERIA + 1) * PROMPT_BYTES)
             report["judge"] = regrade(directory / "tests/task.json", output, judge, simulated=False)
         save(out / "subscription-reward.json", report["judge"]["rewards"])
         report["status"] = "scored" if "reward" in report["judge"]["rewards"] else "unscored"

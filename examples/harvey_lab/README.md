@@ -10,6 +10,7 @@ Use Python 3.12+, Git, curl, packaging, Docker with BuildKit and Harbor 0.25.0
 on PATH. Run from the Hermit root in its activated environment.
 
 ```bash
+umask 022   # the containers' users read the checkout
 LAB="$HOME/harvey-lab-v1.4.0"
 u=examples/harvey_lab/utils
 git clone --filter=blob:none --no-checkout --depth 1 --branch v1.4.0 https://github.com/harveyai/harvey-labs.git "$LAB"
@@ -103,15 +104,18 @@ Use `--snapshot` only for independently verified exports and fresh output paths.
 
 Harbor gives the separate verifier the collected files and private
 `tests/task.json`. LAB handles matching, conversion and rubric scoring.
-The task requests 4,096 MiB, a 3,600-second agent phase and a 1,800-second
-verifier phase. Hermit reserves 60 seconds for agent delivery.
+The task requests 4,096 MiB, a 3,600-second agent phase and at least 1,800 seconds for the
+verifier. Larger rubrics get 10 seconds per judge call, up to 168 minutes for 504 criteria
+with two judges. Hermit reserves 60 seconds for agent delivery.
 
 - Single uses Claude Sonnet 4.6 and awards 1 only when every criterion passes.
 - Dual uses Claude Sonnet 4.6 and GPT-5.5 and averages their all-pass scores
   and criterion rates.
-- Missing deliverables can fail criteria. Invalid matching responses, grading
-  errors or unsafe artifacts leave the attempt unscored, including after a solver timeout. An explicit null match
-  is valid. Only aggregate rewards and counts leave the verifier.
+- Missing deliverables can fail criteria. Harbor drops links that point outside the output
+  directory, so such a file counts as missing. Other links, invalid matching responses,
+  grading errors or a submission Harbor could not collect leave the attempt unscored,
+  including after a solver timeout. An explicit null match is valid. Only aggregate
+  rewards and counts leave the verifier.
 
 Summarize one grading protocol at a time:
 
@@ -121,10 +125,11 @@ python -m examples.harvey_lab.utils.readiness --estimate "$LAB"
 ```
 
 Coverage is the scored fraction of recorded evaluation rows (one per task and repeat,
-including any internal retries). Macro criterion rate weights tasks
-equally and pooled rate weights criteria equally. Unscored attempts reduce coverage
-and are excluded from both score means. Hermit's mean includes recorded zeros for
-errors. Keep private rubrics, raw trials and provider logs outside learner access.
+including any internal retries). Macro criterion rate weights tasks equally and pooled
+rate weights criteria equally. Unscored attempts reduce coverage and are excluded from
+both score means. Hermit's mean includes recorded zeros for errors. An adapter that
+cannot be deployed scores 0. Keep private rubrics, raw trials and provider logs
+outside learner access.
 
 ## Experimental Codex subscription judge
 
@@ -155,7 +160,8 @@ LAB_SUBSCRIPTION_INCLUDED_USAGE=1 hermit eval \
 
 The empty verifier override removes SDK hosts and credentials. The per-task judge
 budget is the criterion count plus one possible filename match, capped by
-`LAB_SUBSCRIPTION_MAX_CALLS` if set. Incomplete grading is unscored. There is no
+`LAB_SUBSCRIPTION_MAX_CALLS` if set, with 1 MB of prompt text per call on average and a
+minute per call (at least 30 minutes in all). Incomplete grading is unscored. There is no
 automatic judge retry or API fallback. Provider-internal operations may add usage.
 
 ## Tests

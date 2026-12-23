@@ -31,6 +31,43 @@ def run(task, adapter, environment):
     return RunOutput(output=json.loads(result.output), cost_usd=0, tokens=0)
 
 
+@pytest.fixture(autouse=True)
+def documents_other_users_can_read():
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
+def small_matter(root, criteria=1):
+    source = root / "estate/review"
+    (source / "documents/leases").mkdir(parents=True)
+    (source / "documents/leases/lease.txt").write_text("input")
+    (source / "task.json").write_text(json.dumps({
+        "title": "Lease", "instructions": "Review", "deliverables": {"memo.md": "memo.md"},
+        "criteria": [{"id": str(i), "title": "Test", "match_criteria": "private"} for i in range(criteria)]}))
+    return source
+
+
+@pytest.mark.parametrize("hidden, mode", [("documents", 0o700), ("documents/leases", 0o700),
+                                          ("documents/leases/lease.txt", 0o600)])
+def test_documents_the_containers_agent_cannot_read_are_refused(tmp_path, hidden, mode):
+    """Bind mounts keep the checkout's modes: under umask 077 the agent would see nothing and be graded for it."""
+    source = small_matter(tmp_path / "lab")
+    (source / hidden).chmod(mode)
+    (tmp_path / "out").mkdir()
+    with pytest.raises(ValueError, match="chmod"):
+        convert(source, "estate/review", tmp_path / "out", profile="codex", judge="single")
+
+
+@pytest.mark.parametrize("criteria, judge, seconds", [(55, "dual", 1800), (504, "single", 5040), (504, "dual", 10080),
+                                                      (504, "subscription", 1800)])
+def test_a_large_rubric_gets_the_time_its_judge_calls_need(tmp_path, criteria, judge, seconds):
+    source = small_matter(tmp_path / "lab", criteria)
+    (tmp_path / "out").mkdir()
+    convert(source, "estate/review", tmp_path / "out", profile="codex", judge=judge)
+    assert task_config(tmp_path / "out" / task_id("estate/review"))["verifier"]["timeout_sec"] == seconds
+
+
 @pytest.mark.parametrize("profile", ["claude", "codex"])
 def test_cli_profiles_limit_model_hosts_and_share_only_the_read_only_dms(tmp_path, profile):
     baseline = Config.load(HERE.parent / f"baseline/{profile}.yaml")

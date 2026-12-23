@@ -124,6 +124,19 @@ def tree(directory: Path):
             yield from tree(child)
 
 
+def check_readable(path: Path) -> None:
+    """The container's agent is another user (10001): what a private umask checked out, it could not read, and its
+    attempt would be graded as if it had."""
+    needed = 0o005 if path.is_dir() else 0o004
+    if path.stat().st_mode & needed != needed:
+        raise ValueError(f"the container's agent cannot read {path}: run chmod -R o+rX on the checkout's tasks directory")
+
+
+def grading_seconds(calls: int, parallel: int) -> int:
+    """Half an hour, or a minute a judge call when a large rubric needs longer (up to 504 criteria)."""
+    return max(1800, 60 * calls // parallel)
+
+
 def runtime(directory: Path, documents: Path, profile: str, judge: str | None = None) -> dict:
     """Bind exactly one input tree, not its parent or any other task's data."""
     directory.mkdir()
@@ -159,8 +172,12 @@ def convert(source: Path, lab_id: str, stage: Path, *, index: dict[str, str] | N
     if not profile:
         public.mkdir(parents=True)
     if not profile or verified is None or documents not in verified:
+        if profile:
+            check_readable(documents)
         for document in tree(documents):
             dest = public / document.relative_to(documents)
+            if profile:
+                check_readable(document)
             if document.is_dir():
                 if not profile:
                     dest.mkdir()
@@ -182,6 +199,8 @@ def convert(source: Path, lab_id: str, stage: Path, *, index: dict[str, str] | N
         raise ValueError("grading requires a runtime profile and a supported judge mode")
     agent = runtime(target / "environment", documents, profile, judge) if profile else {}
     outputs = task.get("deliverables", {})
+    # LAB grades six criteria at a time, one judge after the other. A subscription capture makes no calls here.
+    calls = len(task["criteria"]) * {"single": 1, "dual": 2}.get(judge, 0)
     instruction = task["instructions"].strip() + "\n\nRead documents in /workspace/documents/. "
     if outputs:
         instruction += "Write the following files to /workspace/output/:\n"
@@ -192,7 +211,7 @@ def convert(source: Path, lab_id: str, stage: Path, *, index: dict[str, str] | N
                metadata={"lab_id": lab_id, "tags": task.get("tags", []), "deliverables": outputs},
                environment={"network_mode": "no-network", "memory_mb": 4096},
                agent={"timeout_sec": 3600, **agent},
-               verifier={"environment_mode": "separate", "timeout_sec": 1800})
+               verifier={"environment_mode": "separate", "timeout_sec": grading_seconds(calls, 6)})
     config = target / "task.toml"
     config.write_text('artifacts = ["/workspace/output"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
     private = target / "tests"

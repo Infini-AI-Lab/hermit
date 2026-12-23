@@ -66,6 +66,13 @@ def evaluate(root, private, output, *, subscription_judge=None):
         return aggregate(run_eval.evaluate_run("trial", "lab/matter", judge), False)
 
 
+def publish(rewards, path):
+    """Harbor reads this file from the host as its own user, before it takes ownership of root's files: the private
+    umask must not cover it. It holds aggregates only."""
+    path.write_text(json.dumps(rewards, allow_nan=False))
+    path.chmod(0o644)
+
+
 def main():
     # LAB writes per-criterion scores and prints filenames and exception messages.
     # Keep scores in a disposable private tree and silence even native subprocesses.
@@ -79,7 +86,7 @@ def main():
     except Exception:
         # Hermit Harbor requires the named reward. Omitting it signals Unscored.
         rewards = {"judge_error": 1}
-    Path("/logs/verifier/reward.json").write_text(json.dumps(rewards, allow_nan=False))
+    publish(rewards, Path("/logs/verifier/reward.json"))
 
 
 if __name__ == "__main__":

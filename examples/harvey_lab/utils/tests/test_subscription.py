@@ -115,6 +115,27 @@ def test_transport_exception_is_distinguished_without_exposing_details():
     assert failure_kind(RuntimeError("chat/completions failed: URLError: " + MARKER)) == "transport:URLError"
 
 
+def test_a_typical_rubric_fits_the_prompt_budget(tmp_path, monkeypatch):
+    """Each criterion's prompt repeats the deliverables: 55 prompts of 40 KB were past the former fixed 1 MB."""
+    from contextlib import nullcontext
+    from examples.harvey_lab.utils import subscription
+
+    spec = tmp_path / "task.json"
+    spec.write_text(json.dumps({"criteria": [{}] * 55}))
+    monkeypatch.setenv("LAB_SUBSCRIPTION_INCLUDED_USAGE", "1")
+    monkeypatch.delenv("LAB_SUBSCRIPTION_MAX_CALLS", raising=False)
+    monkeypatch.setattr(subscription, "captured_submission", lambda task, output: (spec, tmp_path))
+    monkeypatch.setattr(subscription, "subscription_client",
+                        lambda model, paths, *, isolation: nullcontext(MockClient(model=model)))
+
+    def regrade(task, output, session, *, simulated):
+        assert all("text" in session.answer(request("Hello" * 8000)) for _ in range(55))
+        return session.report({"reward": 1, "criterion_rate": 1, "criteria": 55, "judges": 1}, simulated=simulated)
+
+    monkeypatch.setattr(subscription, "regrade", regrade)
+    assert score({}, RunOutput(output={}, extra={})).score == 1
+
+
 def test_no_unconfined_cli_fallback(monkeypatch):
     monkeypatch.setattr("examples.harvey_lab.utils.subscription.shutil.which", lambda name: None)
     with pytest.raises(RuntimeError, match="strict Hermit CLI sandbox"):
@@ -245,7 +266,7 @@ def model(model, private_paths, *, isolation):
 
 subscription.subscription_client = model
 real_regrade = subscription.regrade
-def mock_regrade(task, output, session, *, simulated, timeout=1800):
+def mock_regrade(task, output, session, *, simulated, timeout=None):
     return real_regrade(task, output, session, simulated=True, timeout=timeout)
 subscription.regrade = mock_regrade
 runpy.run_module("hermit", run_name="__main__")

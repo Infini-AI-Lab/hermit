@@ -7,6 +7,22 @@ import sys
 LAB_REWARDS = {"reward", "criterion_rate", "criteria", "judges"}
 
 
+# An adapter that could not be deployed: the agent's 0 in Hermit's contract, with no verifier run.
+ADAPTER_FAILURES = {"adapter_failed", "context_over_limit"}
+
+
+def output_collected(trial_dir):
+    """Whether Harbor's record says the submission reached the verifier. Its transfer is best effort: after a failed
+    one the verifier sees an empty directory, which LAB would grade as missing work."""
+    try:
+        manifest = json.loads((Path(trial_dir) / "artifacts/manifest.json").read_text())
+        found = [entry for entry in manifest if entry.get("source") == "/workspace/output"]
+    except (OSError, ValueError, AttributeError):
+        return False
+    return (len(found) == 1 and found[0].get("status") == "ok"
+            and found[0].get("destination") == "artifacts/workspace/output")
+
+
 def complete_rewards(values):
     return isinstance(values, dict) and LAB_REWARDS <= values.keys() and "judge_error" not in values
 
@@ -16,8 +32,12 @@ def sdk_environment(task, output):
     from hermit.task.verify import Unscored, environment
 
     result = environment(task, output)
+    if result.extra.get("failure_cause") in ADAPTER_FAILURES:
+        return result
     if not complete_rewards(result.extra.get("rewards")):
         raise Unscored("LAB verifier did not return complete grading metrics")
+    if not output_collected(result.extra.get("trial_dir") or ""):
+        raise Unscored("Harbor did not collect the submission")
     return result
 
 
@@ -30,7 +50,11 @@ def summarize(rows):
         if row["status"] != "ok" or (row.get("outcome") or {}).get("unscored"):
             errors += row["status"] == "judge_error"
             continue
-        values = (row.get("judge") or {}).get("extra", {}).get("rewards")
+        extra = (row.get("judge") or {}).get("extra", {})
+        values = extra.get("rewards")
+        if extra.get("failure_cause") in ADAPTER_FAILURES:
+            scored += 1                 # 0 in both task means. No criterion was graded, so the pooled rate has none.
+            continue
         if not complete_rewards(values):
             # Older environment-judge runs could record a failed verifier as a timeout zero.
             errors += 1

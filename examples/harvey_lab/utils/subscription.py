@@ -20,6 +20,8 @@ import uuid
 import urllib.request
 
 from examples.harvey_lab.utils.image.build import tools_image
+from examples.harvey_lab.utils.metrics import output_collected
+from examples.harvey_lab.utils.prepare import grading_seconds
 from hermit.agent.model.direct import Direct
 from hermit.agent.model.llm import ChatHTTPError
 from hermit.task.data import JudgeResult
@@ -28,6 +30,7 @@ from hermit.task.verify import Unscored
 HERE = Path(__file__).resolve().parent
 MAX_MESSAGE = 8 * 1024 * 1024
 ERROR = {"judge_error": 1}
+PROMPT_BYTES = 1_000_000          # a request on average: each criterion's prompt repeats the deliverables' text
 SUBSCRIPTION_MODEL = "gpt-6-luna"
 WORKER_FAILURES = {"relay_error", "criterion_format_error", "filename_match_format_error",
                    "official_evaluation_error"}
@@ -193,20 +196,28 @@ def _valid_rewards(rewards, criteria):
             and rewards["reward"] == int(rewards["criterion_rate"] == 1))
 
 
-def regrade(task, output, session, *, simulated, timeout=1800):
-    """Score an already collected submission using the verified offline LAB image."""
+def regrade(task, output, session, *, simulated, timeout=None):
+    """Score an already collected submission using the verified offline LAB image, one request at a time."""
     with tempfile.TemporaryDirectory(prefix="lab-subscription-") as tmp:
         stage = Path(tmp) / "submission"
         stage.mkdir()
         copy_submission(task, output, stage)
         criteria = len(json.loads((stage / "task.json").read_text())["criteria"])
+        bridge = Path(tmp) / "bridge"         # the container's user reads it, whatever the checkout's umask
+        bridge.mkdir()
+        for script in ("grade.py", "subscription_worker.py"):
+            shutil.copyfile(HERE / "verifier" / script, bridge / script)
+            (bridge / script).chmod(0o444)
+        bridge.chmod(0o755)
+        if timeout is None:
+            timeout = grading_seconds(criteria + 1, 1)
         name = "hermit-lab-judge-" + uuid.uuid4().hex
         command = ["docker", "run", "--rm", "--pull=never", "-i", "--name", name,
                    "--network", "none", "--read-only", "--cap-drop", "ALL",
                    "--security-opt", "no-new-privileges", "--user", "65534:65534",
                    "--memory", "4g", "--pids-limit", "256", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
                    "-e", "HOME=/tmp", "--mount", f"type=bind,src={stage},dst=/submission,readonly",
-                   "--mount", f"type=bind,src={HERE / 'verifier'},dst=/bridge,readonly",
+                   "--mount", f"type=bind,src={bridge},dst=/bridge,readonly",
                    "hermit-harvey-lab:1.4.0",
                    "/opt/lab/bin/python", "-IB", "/bridge/subscription_worker.py", session.model]
         rewards = ERROR
@@ -265,10 +276,7 @@ def captured_submission(task, output):
     if (private / "mode").read_text().strip() != "subscription":
         raise JudgeFailure("wrong_judge_mode")
     artifacts = Path(verdict["trial_dir"]) / "artifacts"
-    manifest = json.loads((artifacts / "manifest.json").read_text())
-    matching = [entry for entry in manifest if entry.get("source") == "/workspace/output"]
-    if (len(matching) != 1 or matching[0].get("status") != "ok"
-            or matching[0].get("destination") != "artifacts/workspace/output"):
+    if not output_collected(verdict["trial_dir"]):
         raise JudgeFailure("artifact_manifest_mismatch")
     return private / "task.json", artifacts / "workspace/output"
 
@@ -291,7 +299,8 @@ def score(task, output):
         limit = min(count + 1, int(os.getenv("LAB_SUBSCRIPTION_MAX_CALLS", str(count + 1))))
         isolation = "sandbox" if shutil.which("bwrap") else "container"
         with subscription_client(SUBSCRIPTION_MODEL, [spec.parent, artifacts], isolation=isolation) as client:
-            session = JudgeSession(client, SUBSCRIPTION_MODEL, max_calls=limit, max_prompt_bytes=1_000_000)
+            session = JudgeSession(client, SUBSCRIPTION_MODEL, max_calls=limit,
+                                   max_prompt_bytes=limit * PROMPT_BYTES)
             report = regrade(spec, artifacts, session, simulated=False)
         rewards = report["rewards"]
         if "reward" not in rewards:

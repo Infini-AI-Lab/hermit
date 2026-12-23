@@ -215,13 +215,74 @@ def test_unsafe_artifact_is_not_graded(tmp_path, monkeypatch):
         grade.evaluate(tmp_path / "lab", tmp_path, output)
 
 
+def trial(tmp_path, status="ok"):
+    """Harbor's record of the submission's transfer (harbor.trial.artifact_handler, 0.25.0)."""
+    (tmp_path / "artifacts").mkdir()
+    (tmp_path / "artifacts/manifest.json").write_text(json.dumps([
+        {"source": "/workspace/output", "destination": "artifacts/workspace/output", "type": "directory",
+         "status": status}]))
+    return tmp_path
+
+
+@pytest.mark.parametrize("status", ["ok", "failed", None])
+def test_a_submission_lost_in_transfer_is_unscored_not_missing_work(tmp_path, status):
+    """After a failed copy the verifier gets an empty directory, and LAB returns a complete, false 0."""
+    rewards = {"reward": 0, "criterion_rate": 0, "criteria": 2, "judges": 1}
+    folder = trial(tmp_path, status) if status else tmp_path
+    output = RunOutput(output={}, extra={"verified": {"status": "ok", "reward": 0, "rewards": rewards, "passed": False,
+                                                      "trial_dir": str(folder)}})
+    if status == "ok":
+        assert sdk_environment({}, output).score == 0
+    else:
+        with pytest.raises(Unscored, match="collect"):
+            sdk_environment({}, output)
+
+
+def test_an_adapter_that_cannot_be_deployed_scores_zero(tmp_path):
+    """Unscored, it would leave the means and make a broken adapter look better than it is."""
+    from hermit.trainer.rollout import _read, run_one
+
+    out = _read(RunOutput(output=None, extra={"adapter_failed": "context_over_limit", "exception_message": "too long"}),
+                None, None, 0.0)
+    row = run_one({"id": "synthetic"}, None, lambda task, adapter: out, sdk_environment)
+    good = {"status": "ok", "judge": {"extra": {"rewards": dict(reward=1, criterion_rate=1, criteria=4, judges=1)}}}
+    result = summarize([row, good])
+    assert row["status"] == "ok" and row["judge"]["score"] == 0
+    assert (result["coverage"], result["all_pass"], result["criterion_macro"], result["criterion_pooled"]) == (1, .5, .5, 1)
+
+
+def test_the_reward_file_is_readable_by_harbor_under_the_private_umask(tmp_path):
+    """Harbor reads it on the host as its own user while the file is still root's. On macOS it always could."""
+    from examples.harvey_lab.utils.verifier.grade import publish
+
+    logs, tests = tmp_path / "logs", tmp_path / "tests"
+    for folder in (logs, tests, tmp_path / "output"):
+        folder.mkdir()
+    (tests / "task.json").write_text("{}")
+    script = (HERE / "verifier/test.sh").read_text().replace("/logs/verifier", str(logs)).replace("/tests", str(tests))
+    script = script.replace("/workspace/output", str(tmp_path / "output"))
+    env = {"PATH": os.environ["PATH"]}
+    for mode, reward in (("subscription", "artifact_capture"), ("single", "judge_error")):   # no /opt/lab here
+        (tests / "mode").write_text(mode + "\n")
+        subprocess.run(["sh", "-c", script], check=True, env=env)
+        assert reward in json.loads((logs / "reward.json").read_text())
+        assert (logs / "reward.json").stat().st_mode & 0o777 == 0o644
+        (logs / "reward.json").unlink()
+    before = os.umask(0o077)
+    try:
+        publish({"reward": 1}, logs / "reward.json")
+    finally:
+        os.umask(before)
+    assert (logs / "reward.json").stat().st_mode & 0o777 == 0o644
+
+
 @pytest.mark.parametrize("profile", ["codex", "claude"])
 @pytest.mark.parametrize("rewards,scored", [
     ({"judge_error": 1}, False),
     (None, False),
     ({"reward": 0, "criterion_rate": .5, "criteria": 2, "judges": 1}, True),
 ])
-def test_solver_timeout_requires_a_complete_lab_verdict(profile, rewards, scored):
+def test_solver_timeout_requires_a_complete_lab_verdict(tmp_path, profile, rewards, scored):
     from hermit.isolate import judge_for
     from hermit.trainer.rollout import run_one
 
@@ -230,6 +291,7 @@ def test_solver_timeout_requires_a_complete_lab_verdict(profile, rewards, scored
     owner.verifier_timeout, owner.redactions = "infra", []
     verdict = owner.verdict({"rewards": rewards, "exception": {"type": "AgentTimeoutError", "message": "timeout"}})
     assert verdict["status"] == "timeout"
+    verdict["trial_dir"] = str(trial(tmp_path))
     config = Config.load(HERE.parent / f"baseline/{profile}.yaml")
     judge = judge_for(config, None)
     row = run_one({"id": "synthetic"}, None,
