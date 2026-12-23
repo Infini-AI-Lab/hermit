@@ -10,7 +10,7 @@ agent:
   params:
     answer: ../../math_grading/utils/grade.py:answer   # the last \boxed{} of its final message
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}  # the plan, shared
-  codex: {web_search: false, timeout_s: 3600}  # the CLI's web search off; the task's own time
+  codex: {web_search: false, timeout_s: 3600}  # the CLI's web search off; an hour a session, waits for the plan not counted
 environment:
   read: [../../math_grading/utils]        # the answer hook (grade.py:answer), which runs in the task sandbox
 judge:
