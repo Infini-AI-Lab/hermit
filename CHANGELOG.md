@@ -199,6 +199,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
   all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
   with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
+- [BrowseComp, DeepSearchQA and WebShop](examples/web/README.md) for Codex, evaluation only: OpenAI's and Google's graders
+  with a model judge of your choice, and Princeton's simulator behind a socket with one session per rollout.
 - [AIME](examples/aime/README.md) for Codex and Claude Code. MathArena's 2025 and 2026 papers, scored by exact integer match.
   Each year runs separately with four attempts per problem.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the

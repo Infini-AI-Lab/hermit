@@ -1365,7 +1365,8 @@ class Codex(CliAgent):
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
                 *(["--dangerously-bypass-hook-trust"] if hooks else []),
                 *(["--enable", "multi_agent"] if roles else []), *(s.get("args") or []),
-                *(["resume", str(session)] if session else []), *(["-"] if s.get("stdin") else [prompt])]
+                *(["resume", str(session)] if session else []),
+                *(["-"] if s.get("stdin") else ["--", prompt])]      # a prompt may begin with a dash
 
     def outcome(self, raw, stream, last_file):
         notes, done = self.notices(raw), self.served(raw)

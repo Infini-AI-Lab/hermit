@@ -1,6 +1,6 @@
 # Examples
 
-Most folders contain one task. Three folders support other examples.
+Most folders contain one task. [`web/`](web/) holds three evaluation-only benchmarks. Three folders support other examples.
 [`cap_harness/`](cap_harness/) provides the execution engine for Robosuite and LIBERO and supports RoboDojo's
 simulator service. [`claude_subscription/`](claude_subscription/) contains the Claude subscription configs.
 [`math_grading/`](math_grading/) provides data checks, answer extraction and grading for the math benchmarks.
@@ -48,6 +48,7 @@ a `.hermit/CARD.md`.
 | [LiveMathBench](livemathbench/) | 100 English questions from 202505, four attempts each. Model-judged accuracy and G-Pass@k | Codex or Claude Code subscription, optional external judge | [No adapter](livemathbench/baseline/) |
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |
+| [`web/`](web/) | BrowseComp (1,266 questions), DeepSearchQA (900) and WebShop (500 goals): accuracy, F1 and fully correct rate, simulator reward | Codex with hosted web search, or the simulator's client | [No adapter](web/) |
 
 ## Harbor benchmarks
 
