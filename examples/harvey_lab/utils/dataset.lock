@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "repository": "https://github.com/harveyai/harvey-labs",
+  "release": "v1.4.0",
+  "commit": "580611b6af43152162546fffad8b0143938a397f",
+  "lab_core": "1.4.0",
+  "tasks": 2010,
+  "sample_size": 300,
+  "seed": 42,
+  "method": "area-largest-remainder-family-deficit-v1",
+  "split_sha256": {
+    "selected.txt": "0f026671862322978e49cc0acf925aeb0ee7dfe53e8055020ea9f8b0266a48f8",
+    "test.txt": "883e5730dd9cb05ef09347bc2fd65fab13b228731535db16320b01c831ae16f5",
+    "train.txt": "79c9816bc848edff3e6d6f20a9d2cdd414ded8761cac7224bd4c2abbaf0703f6",
+    "val.txt": "2384dba30451ec536dfd357d6b21632681caea56691d24e287a8a86f0034c38f"
+  }
+}

@@ -1,0 +1,25 @@
+# AIME with Claude Code. See ../README.md for setup and smoke commands.
+# Defaults to 2025. Run 2026 separately with its own test split and run name.
+data:
+  tasks: ../utils/benchmark/tasks
+  train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing
+  test: ../utils/benchmark/splits/test_2025.txt
+agent:
+  base: claude                     # Claude Code in each problem's own sandbox (Hermit's bubblewrap, no network but its model's)
+  concurrency: 8
+  params:
+    answer: ../../math_grading/utils/grade.py:answer   # the last \boxed{} of its final message
+  model: {name: claude-haiku-5-5, login: claude, effort: medium}  # the plan, shared
+  claude: {web_search: false, timeout_s: 3600}  # the CLI's web search off; an hour a session, waits for the plan not counted
+environment:
+  read: [../../math_grading/utils]        # the answer hook (grade.py:answer), which runs in the task sandbox
+judge:
+  path: ../utils/benchmark/judge.py    # on the host: exact integer comparison with the private reference
+template: prompt-only@1.0              # placeholder (see data.train)
+task_info: ../utils/benchmark/task-info  # what hermit check asks of a training config
+evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config
+trainer:
+  run_name: claude-baseline
+  output_dir: runs
+eval:
+  repeats: 4                           # each test problem four times, the mean its accuracy (MathArena's `--n 4`)
