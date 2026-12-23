@@ -92,7 +92,7 @@ def run(root, out):
     save(out / "report.json", report)
     params = {"login": "chatgpt", "model": MODEL, "effort": "low", "web_search": False,
               "usage_credits": False, "plan_max_wait_s": 0, "timeout_s": 570, "deadline_s": 600,
-              "workspaces": str(out / "agent"), "args": ["--disable", "multi_agent", "--disable", "multi_agent_v2"]}
+              "workspaces": str(out / "agent"), "args": ["-c", "agents.enabled=false"]}
     agent = load_agent("codex", params, out)
     drop = {name for name in os.environ if any(marker in name.upper() for marker in ("API_KEY", "TOKEN", "SECRET"))}
     drop.update(("CODEX_FORCE_AUTH_JSON", "CODEX_AUTH_JSON_PATH"))

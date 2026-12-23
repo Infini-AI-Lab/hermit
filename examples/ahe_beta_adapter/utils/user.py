@@ -4,7 +4,7 @@
       name: ../utils/user.py:UserCodexAgent
       base: codex                              # Hermit's Codex agent (hermit.agent.acting.workspace): every setting
       model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}   # of it applies as it is
-      codex: {web_search: false, bin: /opt/hermit-codex/bin/codex, version: 0.170.0}
+      codex: {web_search: false, bin: /opt/hermit-codex/bin/codex, version: 0.177.3}
       params:
         user:
           simulate: scripted_user:simulate     # module:function (importable from `pythonpath`) or file.py:function

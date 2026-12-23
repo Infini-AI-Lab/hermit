@@ -153,8 +153,8 @@ from hermit.agent.base.interface import BaseAgent, Limits, Mount, Result, Unsupp
 from hermit.agent.base.records import (parse_claude, parse_codex, parse_dsh, parse_hermes, parse_mini_swe_agent,
                                        parse_opencode, parse_pi, price_usage)
 from hermit.agent.base.tool import Tool
-from hermit.agent.base.trajectory import (claude_steps, codex_steps, dsh_steps, events, hermes_events, hermes_steps,
-                                          mini_swe_agent_steps, opencode_steps, pi_steps)
+from hermit.agent.base.trajectory import (claude_steps, codex_own_notice, codex_steps, dsh_steps, events, hermes_events,
+                                          hermes_steps, mini_swe_agent_steps, opencode_steps, pi_steps)
 from hermit.agent.model.backends import CLAUDE_ENV
 
 ISOLATIONS = ("none", "sandbox", "container", "remote")
@@ -174,6 +174,7 @@ UNAVAILABLE = re.compile(r"unexpected status (?:429|5\d\d)|exceeded retry limit|
                          r"error response from daemon|cannot connect to the docker daemon|"
                          + re.escape(container.MISSING), re.I | re.M)
 CODEX_HOME_SETTINGS = ["features.shell_snapshot = false",          # a snapshot would bring back the whole environment
+                       "features.omit_skill_descriptions = false",  # keep the adapter's skill descriptions in the prompt
                        "sandbox_workspace_write.network_access = false", 'approval_policy = "never"']
 # What would send a session on `login: claude` to another bill or host. The CLI takes any of these over the token, and
 # in print mode without asking. They are dropped from the session's environment; a workspace's or a session's own
@@ -379,7 +380,7 @@ def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url
     if settings.get("login") == "chatgpt":
         lines += ['forced_login_method = "chatgpt"', *codex_login.config_lines()]
     if roles:
-        lines.append("features.multi_agent = true")
+        lines.append("agents.enabled = true")
     lines += ["", "[shell_environment_policy]", f'inherit = "{settings.get("shell_env") or "core"}"',
               'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]']
     if tools_url:
@@ -1321,14 +1322,14 @@ class Codex(CliAgent):
 
     @classmethod
     def errors(cls, event):
-        """`error`, `turn.failed` and an `error` item."""
+        """`error`, `turn.failed` and an `error` item, less an older release's notice of a setting of Hermit's own."""
         kind, item = event.get("type"), event.get("item") if isinstance(event.get("item"), dict) else {}
         if kind == "error":
             return [str(event.get("message") or "")]
         if kind == "turn.failed":
             error = event.get("error")
             return [str(error.get("message") if isinstance(error, dict) else error or "")]
-        if kind == "item.completed" and item.get("type") == "error":
+        if kind == "item.completed" and item.get("type") == "error" and not codex_own_notice(item):
             return [str(item.get("message") or "")]
         return []
 
@@ -1364,7 +1365,7 @@ class Codex(CliAgent):
                 *(["-m", s["model"]] if s.get("model") else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
                 *(["--dangerously-bypass-hook-trust"] if hooks else []),
-                *(["--enable", "multi_agent"] if roles else []), *(s.get("args") or []),
+                *(["-c", "agents.enabled=true"] if roles else []), *(s.get("args") or []),
                 *(["resume", str(session)] if session else []),
                 *(["-"] if s.get("stdin") else ["--", prompt])]      # a prompt may begin with a dash
 

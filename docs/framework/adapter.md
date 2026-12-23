@@ -104,10 +104,11 @@ past a share of the model's context window unless `context_file_max_chars` is la
 part sets (1,000,000).
 A hook runs in the
 directory the session started in, so the deployment prefixes each command with `cd hermit/<id>` (its absolute path):
-a hook finds the files it names where it found them in training. Interactive Codex asks the user to trust the
-project's hooks before they run, and `codex exec` skips hooks nobody trusted, so the built-in Codex agent passes
-`--dangerously-bypass-hook-trust` when its task's deployment wrote hooks; `claude -p` runs a project's hooks as they
-are.
+a hook finds the files it names where it found them in training. Codex 0.177.3 requires both project trust and
+hook approval. The acting agent trusts the deployed workspace for that invocation
+(`projects."<workspace>".trust_level = "trusted"`) and passes `--dangerously-bypass-hook-trust` when it deployed
+hooks. After a manual `hermit deploy`, review and trust the project and its hooks in Codex before running them.
+`claude -p` runs the project's hooks as deployed.
 
 For the example above, the generated workspaces contain:
 

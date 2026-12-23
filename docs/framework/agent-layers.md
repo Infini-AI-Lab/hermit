@@ -261,7 +261,7 @@ agent:
     answer: ../utils/task.py:answer
   model: {name: gpt-6-luna, login: chatgpt, effort: medium}           # Layer 1
   codex: {web_search: false, timeout_s: 3600}         # Layer 2
-environment: {image: "officeqa-codex:0.164.0"}         # where it runs: a container of its own
+environment: {image: "officeqa-codex:0.177.3"}         # where it runs: a container of its own
 
 evolver:
   name: meta_harness_adapter                           # Layer 3

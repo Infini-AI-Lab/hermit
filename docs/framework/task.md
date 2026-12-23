@@ -122,7 +122,7 @@ agent:
     timeout_s: 3600
     workspaces: ~/.cache/hermit/officeqa-codex     # outside any checkout: Codex reads a repository's instructions
 environment:                              # the acting agent's sandbox: here a Docker container per session
-  image: "officeqa-codex:0.162.0"
+  image: "officeqa-codex:0.177.3"
   container: {network: oq-sandbox, proxy: "http://oq-egress:3128"}
 ```
 

@@ -109,6 +109,18 @@ def test_eval_grades_on_the_selected_subscription_in_a_separate_sandbox(tmp_path
     assert not any("private-marker" in f.read_text(errors="replace") for f in out.rglob("*") if f.is_file())
 
 
+def test_a_codex_judge_is_offered_no_subagents(monkeypatch):
+    """With `--disable multi_agent` a scripted GPT-5.6-Luna (the baseline's judge) still spawned a sub-agent on Codex
+    0.164.0 and 0.177.3, and a judge session that used a tool gives no verdict."""
+    from examples.math_grading import model_judge
+
+    monkeypatch.delenv("MATH500_JUDGE", raising=False)
+    config = Config.load(EXAMPLES / "math500/baseline/codex.yaml")
+    spec, _ = model_judge.bind(dict, "MATH500_JUDGE", config, None).keywords["model"]
+    args = spec["args"]
+    assert args[args.index("agents.enabled=false") - 1] == "-c" and "multi_agent" not in args
+
+
 def test_missing_subscription_never_selects_a_paid_backend(monkeypatch):
     from examples.math_grading import model_judge
     from hermit.agent.base.interface import LoginFailed

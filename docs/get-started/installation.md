@@ -87,6 +87,34 @@ PyPI's torch for Linux is the CUDA build; for the CPU one, install torch first f
 is shown to the sandboxes too (`sandbox.hide` covers a benchmark's scoring module; an editable install's checkout is
 never shown).
 
+## Install Codex CLI
+
+Hermit's default Codex image and pinned Harbor examples use [Codex CLI 0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3).
+Local sessions use `codex` on `PATH` or the executable a launcher specifies. The Harbor setting
+`agent.codex.version` controls provisioning inside the task environment. To select the same CLI for a local
+shell with npm, install it into a separate directory and check the version before starting a run.
+
+```bash
+npm install -g --prefix "$HOME/.local/hermit-codex/0.177.3" @openai/codex@0.177.3
+export PATH="$HOME/.local/hermit-codex/0.177.3/bin:$PATH"
+codex --version  # codex-cli 0.177.3
+```
+
+Launchers that copy or mount a standalone release need its whole directory, including `bin/`, `codex-path/`
+and `codex-resources/`. For a standalone install, put the release's `bin/` first on `PATH`.
+For container sessions, [build the image](../recipes/officeqa.md#run-in-the-codex-harness)
+on each Docker host or distribute it through your own registry. Hermit defaults to `hermit-codex:0.177.3`
+(`HERMIT_CODEX_IMAGE` overrides the default). OfficeQA names its historical images explicitly in `environment.image`.
+
+For native roles or profiles that disable subagents, use 0.177.3. The oldest CLI tested here that accepts
+`agents.enabled` is 0.162.0. Codex 0.134.0 treats `enabled` as a role name and fails at startup with
+`expected struct AgentRoleToml` for either boolean. Check the CLI **inside** the selected image too.
+Avoid naming a Codex role `enabled`. Both 0.164.0 and 0.177.3 expect a boolean at `agents.enabled`,
+so a role table there prevents startup.
+
+Hermit sets `features.omit_skill_descriptions = false` in the Codex homes it writes so the model can still
+choose skills by description on 0.177.3. For manual deployments set this in your own Codex home.
+
 ## Install Freehand
 
 The `freehand` acting agent runs the bundled Freehand runtime in each Harbor task's environment.

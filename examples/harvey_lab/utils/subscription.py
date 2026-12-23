@@ -439,7 +439,7 @@ def subscription_client(model, private_paths, *, isolation="sandbox"):
     spec = {"cli": "codex", "login": "chatgpt", "model": model, "effort": "low",
             "isolation": isolation, "web_search": False, "usage_credits": False,
             "plan_rerun": False, "plan_max_wait_s": 0, "timeout_s": 90, "timeout": 120,
-            "args": ["--disable", "shell_tool", "--disable", "multi_agent", "--disable", "multi_agent_v2"]}
+            "args": ["--disable", "shell_tool", "-c", "agents.enabled=false"]}
     with ExitStack() as stack:
         box = None
         if isolation == "container":

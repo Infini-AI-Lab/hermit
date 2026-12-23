@@ -1023,6 +1023,36 @@ def test_claude_role_reports_refusal_and_failure(tmp_path, monkeypatch, event, e
     assert response is None and error.startswith(expected)
 
 
+@pytest.mark.parametrize("profile", [
+    "agentdyn/evosafe/run_nemotron_codex.yaml",
+    "agentdyn/she/run_nemotron_codex.yaml",
+    "agentdyn/she/run_nemotron_codex_daybreak.yaml",
+    "agentdojo/evosafe/run_nemotron_codex.yaml",
+    "agentdojo/she/run_nemotron_codex.yaml",
+])
+def test_read_only_codex_roles_disable_model_selected_subagents(profile):
+    """On 0.177.3, --disable multi_agent still advertises spawn_agent to gpt-6-sol."""
+    import argparse
+
+    from hermit.config import Config
+
+    path = Path(__file__).resolve().parents[3] / "examples" / profile
+    assert path.is_file(), path
+    params = Config.load(path)["evolver"]["params"]
+    assert params["codex_sandbox"] == "read-only", path
+
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("-c", "--config", action="append", default=[])
+    options, _ = parser.parse_known_args(params["args"])
+    overrides = {}
+    for setting in options.config:
+        key, value = setting.split("=", 1)
+        overrides[key.strip()] = value.strip()
+    # A whole-table override such as agents={enabled=true} can replace the dotted setting.
+    assert "agents" not in overrides, path
+    assert overrides.get("agents.enabled") == "false", path
+
+
 def test_codex_proposal_command_schema_and_usage(tmp_path, monkeypatch):
     from hermit.agent.evolver.methods.evosafe import codex
     scratch, output = tmp_path / "scratch", tmp_path / "output"

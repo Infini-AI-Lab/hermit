@@ -71,7 +71,7 @@ def bind(score, variable, config, pipeline):
     spec.update(cli=cli, web_search=False, strict_reply=True)
     if cli == "codex":
         spec["codex_sandbox"] = "read-only"
-        spec["args"] = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent"]
+        spec["args"] = ["--disable", "shell_tool", "--disable", "unified_exec", "-c", "agents.enabled=false"]
         if spec.get("login_root"):
             spec["login_root"] = os.path.expanduser(spec["login_root"])
     sandbox = config.data["sandbox"]
