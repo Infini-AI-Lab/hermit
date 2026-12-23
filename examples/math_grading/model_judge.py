@@ -37,7 +37,8 @@ def _check_proxy(url):
 
 def _sampling(binding):
     """Temperature 0 and 8,192 output tokens. OpenAI's reasoning models refuse both `max_tokens` and a temperature."""
-    if binding.backend.name == "openai" and re.match(r"gpt-[5-9]|o\d", binding.model):
+    # `litellm`, not the name: a relay declared with `from: openai` keeps it under a name of its own.
+    if binding.backend.litellm == "openai" and re.match(r"gpt-[5-9]|o\d", binding.model):
         return {"request": {"max_completion_tokens": 8192}}
     return {"temperature": 0.0, "max_tokens": 8192}
 
