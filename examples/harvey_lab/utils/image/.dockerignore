@@ -1,0 +1,5 @@
+*
+!cache/
+cache/*
+!cache/*.tgz.verified
+!cache/*.whl
