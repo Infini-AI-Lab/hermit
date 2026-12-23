@@ -1,6 +1,6 @@
 """LiveMathBench's protocol, read from its committed files alone (no download; the dataset is gated): the 202505
 release's 100 English questions are tested, and 202412 English questions are for a method that learns, none shared;
-each baseline config names its profile's CLI, model, login and effort, with no web search, the task's own time, the
+each baseline config names its profile's CLI, model, login and effort, with no web search, a time limit a session, the
 answer hook granted to the task sandbox, LiveMathBench's judge, four attempts a question, and is `hermit eval`'s
 alone."""
 from __future__ import annotations
@@ -39,7 +39,7 @@ def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_al
     agent = config["agent"]
     assert (agent["base"], agent["model"]) == (cli, {"name": model, "login": login, "effort": "medium"})
     assert agent[cli]["web_search"] is False
-    assert agent[cli]["timeout_s"] == prepare().TIMEOUT_SEC             # the session ends on the task's own time
+    assert agent[cli]["timeout_s"] == 3600 and "timeout_min" not in agent    # the session's, not the worker's
     assert config["environment"]["read"] == ["../utils/agent"]          # the answer hook, in the task sandbox
     assert agent["params"]["answer"] == "../utils/agent/answer.py:answer"
     assert config["judge"]["path"] == "../utils/benchmark/judge.py"

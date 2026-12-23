@@ -6,7 +6,7 @@
 The dataset (huggingface.co/datasets/opencompass/LiveMathBench) is gated: accept its terms on Hugging Face with your
 account, then sign in on this machine (`hf auth login`, or HF_TOKEN). Writes here (utils/benchmark/): tasks/ (one task
 directory per question in Harbor's format: instruction.md, OpenCompass's English prompt and the question; task.toml,
-its release, set, question type (202412) and subject (202505), no network but the model's, an hour; no tests/: the judge runs on the host), and
+its release, set, question type (202412) and subject (202505), no network but the model's; no tests/: the judge runs on the host), and
 the references with each question and its type to .private/answers.jsonl, which no sandbox is granted.
 The judge sends the question, reference and extracted answer to the model. The committed splits are
 test.txt, the release's English questions (202505 `all_en`); train.txt (40), val.txt (20) and smoke.txt (2), drawn with seed 42 from the 202412 release's English
@@ -32,7 +32,6 @@ LEARN = [("202412", name) for name in ("AMC", "CCEE", "CNMO", "WLPMC")]
 # OpenCompass's PROMPT_EN (opencompass/datasets/livemathbench/prompts.py, commit 4f3812d), the question in its place
 PROMPT = "Here is a math question, please reasoning step by step, and put your answer in \\boxed{}.\n"
 SIZES = {"train": 40, "val": 20, "smoke": 2}
-TIMEOUT_SEC = 3600.0
 
 
 def token() -> str | None:
@@ -80,7 +79,7 @@ def main() -> None:
         drawn[name], at = pool[at:at + n], at + n
     kept = test + [q for part in drawn.values() for q in part]
     splits = {"test": [q["id"] for q in test], **{name: sorted(q["id"] for q in part) for name, part in drawn.items()}}
-    prepare(HERE, kept, splits, prompt=lambda question: PROMPT + question, question=True, timeout=TIMEOUT_SEC,
+    prepare(HERE, kept, splits, prompt=lambda question: PROMPT + question, question=True,
             metadata=lambda q: {"release": q["release"], "set": q["set"], "question_type": q["question_type"],
                                 "subject": q["subject"], "source": f"{REPO}@{REVISION}"})
 
