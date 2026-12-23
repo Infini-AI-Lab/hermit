@@ -68,6 +68,15 @@ def test_the_old_sandbox_keys_are_refused_with_where_they_went(tmp_path):
     assert "environment" in load_error(clean, "sandbox={enabled: true, profiles: {rollout: {network: open}}}")
 
 
+def test_a_judge_factory_is_called_once_with_the_run_and_only_on_the_host(tmp_path):
+    path = make_task(tmp_path)
+    (tmp_path / "factory.py").write_text("def build(config, pipeline):\n"
+                                         "    return lambda task, output: {'score': 1.0, 'feedback': pipeline}\n")
+    chosen = [f"judge.path={tmp_path}/factory.py", "judge.name=build", "judge.factory=true"]
+    assert judge_for(Config.load(path, chosen), "the pipeline")({}, None)["feedback"] == "the pipeline"
+    assert "judge.factory requires judge.mode: host" in load_error(path, *chosen, "judge.mode=separate")
+
+
 def test_the_sections_are_checked(tmp_path):
     (tmp_path / "t").mkdir()
     path = make_task(tmp_path / "t")

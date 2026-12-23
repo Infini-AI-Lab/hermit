@@ -5,7 +5,7 @@ revisions.
     python examples/math500/utils/benchmark/prepare.py
 
 Writes here (utils/benchmark/): tasks/ (one task directory per problem in Harbor's format: instruction.md, MATH-500's
-own prompt and the problem; task.toml, its subject and level, no network but the model's, half an hour; no tests/: the
+own prompt and the problem; task.toml, its subject and level, no network but the model's; no tests/: the
 judge runs on the host), and the references to .private/answers.jsonl, which no sandbox is granted. The splits under
 splits/ are committed: test.txt, MATH-500's 500 problems (HuggingFaceH4/MATH-500, from MATH's test split); train.txt
 (100), val.txt (50) and smoke.txt (2), drawn with seed 42 from MATH's training split (EleutherAI/hendrycks_math), whose
@@ -38,7 +38,6 @@ TEMPLATE = ("Solve the following math problem efficiently and clearly.  The last
             "quotes) where ANSWER is just the final number or expression that solves the problem. Think step by step "
             "before answering.\n{prompt}\n")
 SIZES = {"train": 100, "val": 50, "smoke": 2}
-TIMEOUT_SEC = 1800.0
 
 
 def fetch(repo: str, revision: str, path: str) -> bytes:
@@ -78,7 +77,7 @@ def main() -> None:
     kept = test + [p for part in drawn.values() for p in part]
     splits = {"test": [p["id"] for p in test], **{name: sorted(p["id"] for p in part) for name, part in drawn.items()}}
     prepare(HERE, kept, splits, prompt=lambda problem: TEMPLATE.replace("{prompt}", problem).strip(),
-            metadata=lambda p: {k: p[k] for k in ("subject", "level", "source")}, timeout=TIMEOUT_SEC)
+            metadata=lambda p: {k: p[k] for k in ("subject", "level", "source")})
 
 
 if __name__ == "__main__":

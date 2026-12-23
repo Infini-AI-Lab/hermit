@@ -43,7 +43,8 @@ guarantee that their consumer supports arbitrary fields.
 | `pipeline.concurrency` | integer / null | Legacy concurrency override when the legacy pipeline alias is used |
 | `pipeline.params` | mapping / {} | Legacy parameters merged into `agent.params` when the pipeline alias is used |
 | `judge.path` | file/module / null; required | Module containing the scoring callable |
-| `judge.name` | string / `score` | Callable accepting `(task, RunOutput)` |
+| `judge.name` | string / `score` | Callable accepting `(task, RunOutput)`; with `judge.factory`, one that builds it |
+| `judge.factory` | boolean / `false` | Host judges only: call `judge.name` once with `(config, pipeline)` to obtain the judge |
 
 Split ids must exist in the task data. Use disjoint train/validation/test splits; `check` reports overlaps.
 Task row fields become training material, so private labels require judge-owned storage.
