@@ -49,7 +49,7 @@ def small_matter(root, criteria=1):
 
 
 @pytest.mark.parametrize("hidden, mode", [("documents", 0o700), ("documents/leases", 0o700),
-                                          ("documents/leases/lease.txt", 0o600)])
+                                          ("documents/leases/lease.txt", 0o600), ("documents", 0o705)])
 def test_documents_the_containers_agent_cannot_read_are_refused(tmp_path, hidden, mode):
     """Bind mounts keep the checkout's modes: under umask 077 the agent would see nothing and be graded for it."""
     source = small_matter(tmp_path / "lab")

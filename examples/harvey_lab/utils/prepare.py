@@ -127,9 +127,9 @@ def tree(directory: Path):
 def check_readable(path: Path) -> None:
     """The container's agent is another user (10001): what a private umask checked out, it could not read, and its
     attempt would be graded as if it had."""
-    needed = 0o005 if path.is_dir() else 0o004
+    needed = 0o055 if path.is_dir() else 0o044      # its group may be the file's
     if path.stat().st_mode & needed != needed:
-        raise ValueError(f"the container's agent cannot read {path}: run chmod -R o+rX on the checkout's tasks directory")
+        raise ValueError(f"the container's agent cannot read {path}: run chmod -R a+rX on the checkout's tasks directory")
 
 
 def grading_seconds(calls: int, parallel: int) -> int:
