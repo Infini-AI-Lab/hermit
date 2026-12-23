@@ -219,14 +219,16 @@ def test_a_proxy_never_reads_a_reference_sent_to_a_remote_http_judge(monkeypatch
 
 @pytest.mark.parametrize("ref, sent", [
     ("openai/gpt-5.6", {"max_completion_tokens": 8192}), ("openai/o4-mini", {"max_completion_tokens": 8192}),
+    ("metered/gpt-5.6", {"max_completion_tokens": 8192}),
     ("openai/gpt-4o-mini", {"temperature": 0.0, "max_tokens": 8192}),
     ("vllm/gpt-5-like", {"temperature": 0.0, "max_tokens": 8192})])
 def test_openai_reasoning_judges_are_sent_only_the_fields_they_accept(monkeypatch, ref, sent):
     from examples.math_grading import model_judge
 
     monkeypatch.setenv("MATH500_JUDGE", ref)
-    model = model_judge.bind(dict, "MATH500_JUDGE", Config.load(EXAMPLES / "math500/baseline/codex.yaml"), None)\
-        .keywords["model"]
+    config = Config.load(EXAMPLES / "math500/baseline/codex.yaml")
+    config.data["backends"] = {"metered": {"from": "openai", "base_url": "https://relay.example/v1"}}
+    model = model_judge.bind(dict, "MATH500_JUDGE", config, None).keywords["model"]
     seen = {}
     monkeypatch.setattr(model[1], "chat", lambda messages, **kwargs: (seen.update(kwargs), (
         {"content": "GRADE: C"}, Usage(model="test")))[1])
