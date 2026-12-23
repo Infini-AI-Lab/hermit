@@ -213,7 +213,7 @@ def test_subscription_eval_overrides_remove_sdk_credentials_and_network():
         "environment.harbor.verifier={}",
         "environment.harbor.reward_key=artifact_capture",
         "environment.harbor.pass_reward=null",
-        "judge.path=examples.harvey_lab.utils.subscription", "judge.name=score", "judge.mode=host",
+        "judge.path=../utils/subscription.py", "judge.name=score", "judge.mode=host",
         "agent.model.name=gpt-6-luna", "agent.model.effort=low", "agent.codex.usage_credits=false",
     ])
     settings, _ = settings_of(config["environment"]["harbor"], config.base)

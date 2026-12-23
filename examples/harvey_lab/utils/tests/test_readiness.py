@@ -20,6 +20,8 @@ def test_only_train_aggregate_scores_leave_private_results():
         {"id": row["id"], "reward": .5, "criterion_rate": .8}]
     incomplete = dict(row, judge={"score": 0, "extra": {"rewards": {"judge_error": 1}}})
     assert training_scores([incomplete]) == []
+    broken = dict(row, judge={"score": 0, "extra": {"rewards": None, "failure_cause": "context_over_limit"}})
+    assert training_scores([broken]) == [{"id": row["id"], "reward": 0, "criterion_rate": 0}]    # as summarize counts it
     row["judge"]["extra"]["rewards"]["private"] = 1
     with pytest.raises(ValueError, match="unexpected reward"):
         training_scores([row])

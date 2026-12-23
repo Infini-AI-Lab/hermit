@@ -13,19 +13,21 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 import urllib.request
 
-from examples.harvey_lab.utils.image.build import tools_image
-from examples.harvey_lab.utils.metrics import output_collected
-from examples.harvey_lab.utils.prepare import grading_seconds
-from hermit.agent.model.direct import Direct
-from hermit.agent.model.llm import ChatHTTPError
-from hermit.task.data import JudgeResult
-from hermit.task.verify import Unscored
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))    # `hermit eval` has no repository root on its path
+from examples.harvey_lab.utils.image.build import tools_image  # noqa: E402
+from examples.harvey_lab.utils.metrics import output_collected  # noqa: E402
+from examples.harvey_lab.utils.prepare import grading_seconds  # noqa: E402
+from hermit.agent.model.direct import Direct  # noqa: E402
+from hermit.agent.model.llm import ChatHTTPError  # noqa: E402
+from hermit.task.data import JudgeResult  # noqa: E402
+from hermit.task.verify import Unscored  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 MAX_MESSAGE = 8 * 1024 * 1024

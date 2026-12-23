@@ -157,6 +157,19 @@ def test_eval_checks_runtime_access_and_counts_an_unscored_task_as_an_error(tmp_
 
 
 @pytest.mark.parametrize("profile", ["codex", "claude"])
+@pytest.mark.parametrize("overrides", [[], ["judge.path=../utils/subscription.py", "judge.name=score"]])
+def test_the_hermit_command_loads_the_judge(tmp_path, profile, overrides):
+    """An installed `hermit` has its own folder on the import path, not the repository root: `examples` is no module."""
+    import hermit
+
+    script = ("import sys; from hermit.config import Config; from hermit.isolate import judge_for; "
+              "judge_for(Config.load(sys.argv[1], sys.argv[2:]), None)")
+    (tmp_path / "hermit").symlink_to(Path(hermit.__file__).parent)
+    subprocess.run([sys.executable, "-P", "-c", script, HERE.parent / f"baseline/{profile}.yaml", *overrides],
+                   check=True, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)})
+
+
+@pytest.mark.parametrize("profile", ["codex", "claude"])
 def test_sdk_grading_failure_does_not_repeat_the_solver(profile):
     config = Config.load(HERE.parent / f"baseline/{profile}.yaml")
     assert config["environment"]["harbor"]["infra_retries"] == 0

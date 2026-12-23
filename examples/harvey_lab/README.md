@@ -153,7 +153,7 @@ LAB_SUBSCRIPTION_INCLUDED_USAGE=1 hermit eval \
   data.test=../utils/runtime/smoke-test.txt \
   'environment.harbor.verifier={}' environment.harbor.reward_key=artifact_capture \
   environment.harbor.pass_reward=null environment.harbor.infra_retries=0 environment.harbor.busy_retries=0 \
-  judge.path=examples.harvey_lab.utils.subscription judge.name=score judge.mode=host \
+  judge.path=../utils/subscription.py judge.name=score judge.mode=host \
   agent.model.name=gpt-6-luna agent.model.effort=low agent.codex.usage_credits=false \
   trainer.run_name=harvey-lab-subscription
 ```
