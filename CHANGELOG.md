@@ -10,6 +10,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   [Rebuild it](docs/recipes/officeqa.md#run-in-the-codex-harness) on each Docker host or set
   `HERMIT_CODEX_IMAGE` to a compatible build. Explicit `environment.image` settings still take precedence.
   Codex roles now use `agents.enabled`. Older CLIs such as 0.134.0 reject this setting.
+  The MATH-500, LiveMathBench and Harvey LAB subscription judges on Codex use it too: with `--disable multi_agent` their
+  model could still start a sub-agent. A MATH-500 or LiveMathBench judge session that used one gave no verdict, and a
+  Harvey LAB one gave its verdict without saying so.
 - The robot benchmarks and ASPIRE no longer share code: a benchmark holds nothing of a method, and ASPIRE nothing of
   a benchmark. The engine Robosuite and LIBERO run on (the simulator service, `bin/sim`, the neutral task functions,
   the judge, the task writer, the row view) is `examples/cap_harness/`, which RoboDojo's service also builds on;

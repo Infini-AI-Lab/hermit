@@ -1,6 +1,7 @@
 # The Codex harness's container: Ubuntu 24.04, python3 (for the session's scripts) and Codex 0.177.3 for Linux arm64
 # (its npm package: the codex binary, ripgrep and the bubblewrap its sandbox uses), unpacked into ./codex first:
 #
+#   umask 022        # the session's user, not root, runs what is unpacked
 #   npm pack @openai/codex@0.177.3-linux-arm64 && mkdir -p codex && tar -xzf openai-codex-0.177.3-linux-arm64.tgz \
 #     --strip-components 1 -C codex
 #   docker build -t hermit-codex:0.177.3 -t officeqa-codex:0.177.3 .

@@ -4,6 +4,7 @@ logs, with the views the Evolvers build from it."""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -511,6 +512,41 @@ def test_codex_exec_and_resume_keep_the_reply_and_count_each_token_once(tmp_path
         assert handle == "th"
         [usage] = agent.adjust_usage(tmp_path, handle, reported, resumed=log == resumed)
         assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == expected
+
+
+def test_no_codex_launch_turns_subagents_off_by_the_flag_that_leaves_them_on():
+    """`--disable multi_agent` (and `multi_agent_v2`) takes sub-agents from some models only: on Codex 0.164.0 and
+    0.177.3 GPT-5.6-Luna still calls them from its scripts and GPT-6 is still offered them. `agents.enabled=false`
+    removes them for all."""
+    old = re.compile(r"""--disable\b.*\bmulti_agent|^\s*-\s*["']?multi_agent""")
+    skipped = {"tests", "runs"}                                 # the tests' own words; what a run wrote here
+    files = [p for top in ("examples", "hermit") for p in (ROOT / top).rglob("*")
+             if p.suffix in (".py", ".sh", ".yaml") and not skipped & set(p.relative_to(ROOT).parts)]
+    found = [f"{p.relative_to(ROOT)}:{n}" for p in files if p.is_file()
+             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+             if old.search(line.split("#")[0])]
+    assert len(files) > 100 and not found
+
+
+def test_an_older_codex_ignoring_hermits_own_setting_is_no_error_of_the_session(tmp_path):
+    """Codex CLI 0.164.0 on a scripted Responses server, its thread id and home shortened (0.162.0 says the same). The
+    images behind the published OfficeQA rows run these releases: without the filter every trajectory a learner reads
+    opens with two errors. A setting of the user's that Codex ignores is still reported."""
+    def notice(*settings):
+        several = "s" if len(settings) > 1 else ""
+        text = (f"Codex is ignoring {len(settings)} unrecognized configuration setting{several}. Check for typos or "
+                "deprecated settings.\n  user (/home/codex/config.toml): "
+                + "\n  user (/home/codex/config.toml): ".join(f"`{s}` is ignored." for s in settings))
+        return {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": text}}
+    own, users = notice("features.omit_skill_descriptions"), notice("features.typo")
+    both = notice("features.omit_skill_descriptions", "features.typo")
+    reply = {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": "42"}}
+    failed = ["error", "message"]
+    for ignored, kinds in (([own, own], ["message"]), ([users], failed), ([both], failed)):
+        stream = [{"type": "thread.started", "thread_id": "th"}, *ignored, {"type": "turn.started"}, reply,
+                  {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}]
+        assert [s.kind for s in make("codex").steps(stream)] == kinds
+        assert bool(base_cli.notices("codex", "\n".join(map(json.dumps, stream)))) is ("error" in kinds)
 
 
 def test_the_hosts_streams_as_steps(tmp_path):

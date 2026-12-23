@@ -153,8 +153,8 @@ from hermit.agent.base.interface import BaseAgent, Limits, Mount, Result, Unsupp
 from hermit.agent.base.records import (parse_claude, parse_codex, parse_dsh, parse_hermes, parse_mini_swe_agent,
                                        parse_opencode, parse_pi, price_usage)
 from hermit.agent.base.tool import Tool
-from hermit.agent.base.trajectory import (claude_steps, codex_steps, dsh_steps, events, hermes_events, hermes_steps,
-                                          mini_swe_agent_steps, opencode_steps, pi_steps)
+from hermit.agent.base.trajectory import (claude_steps, codex_own_notice, codex_steps, dsh_steps, events, hermes_events,
+                                          hermes_steps, mini_swe_agent_steps, opencode_steps, pi_steps)
 from hermit.agent.model.backends import CLAUDE_ENV
 
 ISOLATIONS = ("none", "sandbox", "container", "remote")
@@ -1322,14 +1322,14 @@ class Codex(CliAgent):
 
     @classmethod
     def errors(cls, event):
-        """`error`, `turn.failed` and an `error` item."""
+        """`error`, `turn.failed` and an `error` item, less an older release's notice of a setting of Hermit's own."""
         kind, item = event.get("type"), event.get("item") if isinstance(event.get("item"), dict) else {}
         if kind == "error":
             return [str(event.get("message") or "")]
         if kind == "turn.failed":
             error = event.get("error")
             return [str(error.get("message") if isinstance(error, dict) else error or "")]
-        if kind == "item.completed" and item.get("type") == "error":
+        if kind == "item.completed" and item.get("type") == "error" and not codex_own_notice(item):
             return [str(item.get("message") or "")]
         return []
 

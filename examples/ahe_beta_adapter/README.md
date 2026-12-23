@@ -362,7 +362,8 @@ has no question answering).
 Run on 2026-11-24 to 2026-11-26 with Hermit at this branch, Harbor 0.25.0 (local Docker), Codex 0.170.0 (the static
 release, mounted), AHE-Beta at `43b165f`, every model GPT-5.6-Luna on a ChatGPT login unless said (the learner
 GPT-6-Sol, medium effort; the actor medium, the user low). These check that the route runs end to end on real models;
-they are not the paper's experiment and measure no effect.
+they are not the paper's experiment and measure no effect. The configs have since moved to Codex 0.177.3, which these
+runs did not use.
 
 | Run | What it checked | Result |
 |---|---|---|
