@@ -609,8 +609,18 @@ def bindings_of(data: dict, evolver_params: dict | None = None) -> list[tuple[st
 # ---- checks -----------------------------------------------------------------------------------------------------
 
 def problems_of(binding: Binding, api: str) -> list[str]:
-    """What stops a consumer before any request: a dialect the backend does not serve, a key that is not set."""
+    """Check the selected endpoint, dialect and credentials without making a request."""
     out = []
+    url = binding.backend.messages_root if api == "messages" else binding.base_url
+    try:
+        target = urlsplit(url)
+        # Clients append paths to this root. Even an empty query or fragment swallows the suffix.
+        valid = (target.scheme in ("http", "https") and target.hostname and target.port != 0
+                 and "?" not in url and "#" not in url and not any(c.isspace() for c in url))
+    except ValueError:  # malformed IPv6 or port, whose text may contain private settings
+        valid = False
+    if not valid:
+        out.append(f"backend {binding.backend.name!r} needs an HTTP or HTTPS URL without a query or fragment")
     if not binding.serves(api):
         hint = {"responses": "Codex speaks the OpenAI Responses API only (wire_api=\"chat\" was removed): serve the model "
                              "from a backend with `responses` among its apis (vLLM and SGLang serve /v1/responses) "
