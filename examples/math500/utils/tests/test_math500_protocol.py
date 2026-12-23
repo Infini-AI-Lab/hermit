@@ -1,10 +1,9 @@
 """MATH-500's protocol, read from its committed files alone (no download): MATH-500's 500 problems are tested, and
 100 training, 50 validation and 2 smoke problems of MATH's training split are for a method that learns, none a test
-problem; each baseline config names its profile's CLI, model, login and effort, with no web search, the task's own time,
+problem; each baseline config names its profile's CLI, model, login and effort, with no web search, a time limit a session,
 the full final reply for the host judge, four attempts a problem, and is `hermit eval`'s alone."""
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -22,14 +21,6 @@ def lines(name: str) -> list[str]:
     return (SPLITS / f"{name}.txt").read_text().split()
 
 
-def prepare():
-    path = FOLDER / "utils" / "benchmark" / "prepare.py"
-    spec = importlib.util.spec_from_file_location(f"{FOLDER.name}_prepare", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.mark.parametrize("p", PROFILES)
 def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_alone(p):
     cli, model, login = PROFILES[p]
@@ -38,7 +29,7 @@ def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_al
     agent = config["agent"]
     assert (agent["base"], agent["model"]) == (cli, {"name": model, "login": login, "effort": "medium"})
     assert agent[cli]["web_search"] is False
-    assert agent[cli]["timeout_s"] == prepare().TIMEOUT_SEC             # the session ends on the task's own time
+    assert agent[cli]["timeout_s"] == 1800 and "timeout_min" not in agent    # the session's, not the worker's
     assert not config.get("environment", {}).get("read")
     assert not agent.get("params", {}).get("answer")
     assert config["judge"]["path"] == "../utils/benchmark/judge.py"

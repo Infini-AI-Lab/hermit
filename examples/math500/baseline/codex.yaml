@@ -8,7 +8,7 @@ agent:
   base: codex                      # Codex in each problem's own sandbox (Hermit's bubblewrap, no network but its model's)
   concurrency: 8
   model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}  # the plan, shared
-  codex: {web_search: false, timeout_s: 1800}  # the CLI's web search off; the task's own time
+  codex: {web_search: false, timeout_s: 1800}  # the CLI's web search off; half an hour a session, waits for the plan not counted
 judge:
   path: ../utils/benchmark/judge.py
   name: build

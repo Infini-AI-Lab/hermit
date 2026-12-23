@@ -8,7 +8,7 @@ agent:
   base: claude                     # Claude Code in each problem's own sandbox (Hermit's bubblewrap, no network but its model's)
   concurrency: 8
   model: {name: claude-haiku-5-5, login: claude, effort: medium}  # the plan, shared
-  claude: {web_search: false, timeout_s: 1800}  # the CLI's web search off; the task's own time
+  claude: {web_search: false, timeout_s: 1800}  # the CLI's web search off; half an hour a session, waits for the plan not counted
 judge:
   path: ../utils/benchmark/judge.py
   name: build
