@@ -1,0 +1,23 @@
+# MATH-500 with Codex. See ../README.md for setup and smoke commands.
+# Grade on the same subscription in a fresh session. Optional override: MATH500_JUDGE=<backend>/<model>.
+data:
+  tasks: ../utils/benchmark/tasks
+  train: ../utils/benchmark/splits/smoke.txt   # placeholder, as template and evolver are: hermit eval trains nothing
+  test: ../utils/benchmark/splits/test.txt   # MATH-500's 500 problems
+agent:
+  base: codex                      # Codex in each problem's own sandbox (Hermit's bubblewrap, no network but its model's)
+  concurrency: 8
+  model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}  # the plan, shared
+  codex: {web_search: false, timeout_s: 1800}  # the CLI's web search off; half an hour a session, waits for the plan not counted
+judge:
+  path: ../utils/benchmark/judge.py
+  name: build
+  factory: true
+template: prompt-only@1.0              # placeholder (see data.train)
+task_info: ../utils/benchmark/task-info  # what hermit check asks of a training config
+evolver: {name: eval-only}             # placeholder: no Evolver of this name, so hermit train refuses this config
+trainer:
+  run_name: codex-baseline
+  output_dir: runs
+eval:
+  repeats: 4                           # each test problem four times, the mean its accuracy (MATH-500's eval.yaml: epochs 4, pass@1)

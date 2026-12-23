@@ -201,11 +201,15 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
 - [BrowseComp, DeepSearchQA and WebShop](examples/web/README.md) for Codex, evaluation only: OpenAI's and Google's graders
   with a model judge of your choice, and Princeton's simulator behind a socket with one session per rollout.
+- [AIME](examples/aime/README.md) for Codex and Claude Code. MathArena's 2025 and 2026 papers, scored by exact integer match.
+  Each year runs separately with four attempts per problem.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A fresh session grades
+  the full final message on the same subscription by default.
 - `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
   release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
   release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
