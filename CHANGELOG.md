@@ -215,6 +215,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
   no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
   No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
+- [LiveMathBench](examples/livemathbench/README.md) for Codex and Claude Code. 100 English questions from the 202505 release.
+  A fresh session uses the OpenCompass prompt on the same subscription by default. Complete runs support G-Pass@k.
 - `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
   pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
