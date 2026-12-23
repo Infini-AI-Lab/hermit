@@ -81,7 +81,7 @@ Each launch regenerates the splits with the defaults in [`rows.py`](rows.py). Fo
 pass `--train-seeds`, `--val-seeds`, `--test-seeds` or `--sample-seeds` to the `rows.py` invocation
 in `tasks.sh`. Running the generator manually affects only the files until the next launch.
 The generator checks for overlap between training, validation and test. `ASPIRE_SEEDS` and
-`ASPIRE_EVAL_SEEDS` affect the shared benchmark rows only. The [engine](../README.md#the-engine-and-the-protocol) samples
+`ASPIRE_EVAL_SEEDS` affect the shared benchmark rows only. The [engine](../README.md#initial-states) samples
 a seeded scene, whereas Table 2 uses saved initial states.
 
 ## Outputs
