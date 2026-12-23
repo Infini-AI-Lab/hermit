@@ -312,6 +312,15 @@ def test_web_search_is_set_explicitly_either_way(fake, tmp_path):
     assert "--disallowedTools" in base_cli.Claude({"web_search": False}).command("p", fake, fake / "last")
 
 
+@pytest.mark.parametrize("cli_class", [base_cli.Codex, base_cli.Claude])
+@pytest.mark.parametrize("session", [None, "thread"])
+def test_a_prompt_that_begins_with_a_dash_is_no_option(tmp_path, cli_class, session):
+    """Ten BrowseComp questions are lists. Without `--` Codex 0.164.0 exits 2: unexpected argument '- ' found."""
+    prompt = "- was born in 1950\n- wrote a book"
+    command = cli_class({}).command(prompt, tmp_path, tmp_path / "last", session=session)
+    assert prompt not in command or command[-2:] == ["--", prompt]
+
+
 def test_what_does_not_combine_is_refused(tmp_path):
     for params, match in [({"login": "chatgpt"}, "Codex model name"),
                           ({"login": "chatgpt", "model": "m", "binding": {"ref": "fw/m"}}, "Codex model name"),
