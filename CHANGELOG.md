@@ -177,6 +177,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   baselines and the AHE Adapter in Terminal-Bench 2.0's protocol (ten iterations over every task's rollouts #1 and #2,
   every adapter tested on #3 and #4) cover Codex and Claude Code. Nothing outside `examples/` changes but the
   benchmark's place in the example tests and the docs' lists.
+- [LIBERO-Pro comparison](examples/libero/README.md#results) on 600 saved episodes, with the protocol, model costs,
+  simulator counts and a script to check the episode records.
 - The Freehand acting agent runs its released bash harness and editable transcript in a Harbor task environment.
   The [Terminal-Bench 4.0 example](examples/terminal_bench_4_0/README.md) pins the dataset and includes a five-round DeepSeek V4.1 Flash baseline.
 - The AHE-Beta Adapter (AHE-Beta, arXiv:2611.24924, `examples/ahe_beta_adapter/`, `docs/methods/ahe_beta_adapter.md`):

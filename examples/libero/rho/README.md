@@ -94,7 +94,7 @@ Simulator runs live under `$ASPIRE_OUT/actor-logs/rho-mutator/`.
 
 The two-run comparison against `--adapter root` on all 3,000 LIBERO-Pro episodes is pending.
 The paper uses saved initial states. Here different seeds can produce the same layout, so the
-[scene protocol](../README.md#the-engine-and-the-protocol) limits direct comparisons.
+[scene protocol](../README.md#initial-states) limits direct comparisons.
 
 The [600-instance benchmark](https://github.com/Infini-AI-Lab/hermit/pull/149) reports **500/600**
 for a separate RHO run with a different mutator setup and saved initial states.
