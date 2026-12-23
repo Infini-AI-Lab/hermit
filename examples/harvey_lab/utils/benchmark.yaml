@@ -1,0 +1,6 @@
+harbor: harbor
+agent_timeout_sec: 3600
+environment: {type: docker, delete: true}
+docker_cleanup: images_keep
+verifier_timeout: infra
+disk_gate_wait_s: 60

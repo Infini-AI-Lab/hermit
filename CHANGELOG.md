@@ -147,6 +147,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
+  Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
+
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
   `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and

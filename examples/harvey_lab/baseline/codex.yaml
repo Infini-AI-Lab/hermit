@@ -1,0 +1,32 @@
+data:
+  tasks: ../utils/runtime/codex
+  train: ../utils/splits/train.txt
+  val: ../utils/splits/val.txt
+  test: ../utils/splits/test.txt
+agent:
+  base: codex
+  concurrency: 1
+  model: {name: gpt-5.6-luna, login: chatgpt, effort: medium}
+  codex: {web_search: false}
+environment:
+  harbor:
+    infra_retries: 0
+    benchmark: ../utils/benchmark.yaml
+    tasks_dir: runtime/codex
+    jobs_dir: ~/.cache/hermit/harbor/jobs/harvey-lab-codex
+    verifier:
+      extra_allowed_hosts: [api.anthropic.com, api.openai.com]
+      env:
+        ANTHROPIC_API_KEY: "${LAB_ANTHROPIC_API_KEY:-}"
+        OPENAI_API_KEY: "${LAB_OPENAI_API_KEY:-}"
+judge:
+  path: ../utils/metrics.py
+  name: sdk_environment
+template: prompt-only@1.0
+task_info: ../utils/task-info
+evolver: {name: eval-only}
+trainer:
+  run_name: harvey-lab-codex
+  output_dir: runs
+eval:
+  repeats: 1

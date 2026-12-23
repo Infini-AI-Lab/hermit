@@ -76,6 +76,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | [`deepswe/`](deepswe/) | 113 long-horizon engineering tasks of DeepSWE v1.1 (Python, TypeScript, Go, JavaScript, Rust), 90 min each; the agent's commits graded in a verifier container of their own | pass@1 | no adapter, each task once | nothing trains (held-out evaluation data): Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed, as for SWE-bench Verified |
 | [`labbench/`](labbench/) | 181 FigQA figure questions | accuracy | no adapter, the 127 test questions | [`skillopt`](labbench/skillopt/), as for AlgoTune |
 | [`officeqa_harbor/`](officeqa_harbor/) | 246 questions about U.S. Treasury Bulletins, in the OfficeQA paper's evaluation | the OfficeQA scorer at a 0.0% relative error | Codex with no adapter (50 train, 24 validation, 172 test): the 2026-11-25 run scored 58.1% on all 172 test questions and 43.0% on its 93 OfficeQA Pro questions, before the verifier update for interrupted turns | none yet |
+| [`harvey_lab/`](harvey_lab/) | 300 of Harvey LAB v1.4.0's 2,010 legal matters (60 train, 30 validation, 210 test), up to an hour each; documents delivered as files | LAB's rubric: all criteria passed, by one judge or the mean of two | Codex or Claude Code with no adapter | none yet |
 
 **What a machine needs.**
 
@@ -121,7 +122,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 
 ```bash
 python -m hermit.harbor.dataset prepare examples/<folder>/utils/benchmark.yaml   # once: download, check the lock
-                                                                   # (officeqa_harbor: utils/prepare.py)
+                                                                   # (officeqa_harbor, harvey_lab: utils/prepare.py)
 hermit eval  --config examples/<folder>/baseline/codex.yaml --adapter none      # the baseline
 hermit train --config examples/<folder>/<method>/smoke_codex.yaml               # the method on two tasks
 hermit eval  --config examples/<folder>/<method>/smoke_codex.yaml --adapter final
@@ -173,6 +174,7 @@ table. An AHE run also sends back its best iteration's in-sample pass@1, numbers
 | `swebench_pro_v2` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 642 | 50 min |
 | | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 642 | |
 | | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 642 | |
+| `harvey_lab` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 210 | 1 h, and the grading |
 | `deepswe` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 113 | 90 min |
 | | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 113 | |
 | | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 113 | |
