@@ -4,7 +4,7 @@
     python examples/aime/utils/benchmark/prepare.py
 
 Writes here (utils/benchmark/): tasks/ (one task directory per problem in Harbor's format: instruction.md, MathArena's
-AIME prompt and the problem; task.toml, its year and number, no network but the model's, an hour; no tests/: the judge
+AIME prompt and the problem; task.toml, its year and number, no network but the model's; no tests/: the judge
 runs on the host), and the references to .private/answers.jsonl, which no sandbox is granted. The splits under splits/
 are committed: AIME 2024's 30 problems for learning (train 20, validation 10, seed 42), AIME 2025's and AIME 2026's 30
 each for testing, and two AIME 2023 problems for smoke runs.
@@ -36,7 +36,6 @@ SOURCES = {
 # followed by the problem as its runner does (src/matharena/runner.py: the instruction, a blank line, the problem)
 INSTRUCTION = "Put your final answer within \\boxed{}.\nThe answer is an integer between 0 and 999 inclusive."
 SMOKE = ["aime2023-01", "aime2023-02"]
-TIMEOUT_SEC = 3600.0
 
 
 def rows(name: str, revision: str) -> list[dict]:
@@ -68,7 +67,7 @@ def main() -> None:
     splits = {"train": sorted(learn[:20]), "val": sorted(learn[20:]), "smoke": SMOKE,
               "test_2025": [p["id"] for p in years[2025]], "test_2026": [p["id"] for p in years[2026]]}
     prepare(HERE, kept, splits, prompt=lambda problem: f"{INSTRUCTION}\n\n{problem}",
-            metadata=lambda p: {k: p[k] for k in ("year", "paper", "number", "source")}, timeout=TIMEOUT_SEC)
+            metadata=lambda p: {k: p[k] for k in ("year", "paper", "number", "source")})
 
 
 if __name__ == "__main__":

@@ -1,11 +1,10 @@
 """AIME's protocol, read from its committed files alone (no download): AIME 2025 and AIME 2026 are tested whole, AIME
 2024 is split for a method that learns (20 training and 10 validation problems, prepare.py's seed-42 shuffle), and the
 smoke's two AIME 2023 problems are no run's; each baseline config names its profile's CLI, model, login and effort,
-with no web search, the task's own time, the answer hook granted to the task sandbox, four attempts a problem, and is
+with no web search, an hour a session, the answer hook granted to the task sandbox, four attempts a problem, and is
 `hermit eval`'s alone."""
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 import random
 
@@ -24,14 +23,6 @@ def lines(name: str) -> list[str]:
     return (SPLITS / f"{name}.txt").read_text().split()
 
 
-def prepare():
-    path = FOLDER / "utils" / "benchmark" / "prepare.py"
-    spec = importlib.util.spec_from_file_location(f"{FOLDER.name}_prepare", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.mark.parametrize("p", PROFILES)
 def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_alone(p):
     cli, model, login = PROFILES[p]
@@ -40,7 +31,7 @@ def test_a_baseline_names_its_profile_and_the_tasks_needs_and_is_hermit_evals_al
     agent = config["agent"]
     assert (agent["base"], agent["model"]) == (cli, {"name": model, "login": login, "effort": "medium"})
     assert agent[cli]["web_search"] is False
-    assert agent[cli]["timeout_s"] == prepare().TIMEOUT_SEC             # the session ends on the task's own time
+    assert agent[cli]["timeout_s"] == 3600 and "timeout_min" not in agent    # the session's hour, not the worker's
     assert config["environment"]["read"] == ["../../math_grading/utils"]      # the answer hook, in the task sandbox
     assert agent["params"]["answer"] == "../../math_grading/utils/grade.py:answer"
     assert config["judge"]["path"] == "../utils/benchmark/judge.py"

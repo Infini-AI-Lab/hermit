@@ -41,8 +41,11 @@ def references(root: Path, *, question=False):
     return {r["id"]: r for r in rows}, set(splits["train"])
 
 
-def prepare(root, rows, splits, *, prompt, metadata, timeout, question=False):
-    """Validate the pinned selection before replacing any local files. Never regenerate the tracked splits."""
+def prepare(root, rows, splits, *, prompt, metadata, question=False):
+    """Validate the pinned selection before replacing any local files. Never regenerate the tracked splits.
+
+    A task sets no time limit: it would end the whole worker, a wait for the plan's window included, as an error
+    scored 0. The configs' `timeout_s` limits the CLI session itself and starts after that wait."""
     if splits != splits_at(root):
         raise ValueError("Generated selection differs from the committed splits. Check dataset revisions.")
     field = "question" if question else "problem"
@@ -55,7 +58,7 @@ def prepare(root, rows, splits, *, prompt, metadata, timeout, question=False):
         tasks = Path(tmp) / "tasks"
         for row in rows:
             write_task(tasks / row["id"], prompt(row[field]), metadata=metadata(row),
-                       environment={"network_mode": "no-network"}, agent={"timeout_sec": timeout})
+                       environment={"network_mode": "no-network"})
         answers = Path(tmp) / "answers.jsonl"
         with answers.open("w") as f:
             for row in rows:

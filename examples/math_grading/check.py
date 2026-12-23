@@ -32,8 +32,8 @@ def check(folder: Path) -> None:
             row = task.public
             if not row["instruction"] or row["network"]["agent"] != "no-network":
                 raise ValueError("Missing instruction or unexpected network policy")
-            if row["agent_timeout_sec"] != params["timeout_s"]:
-                raise ValueError("Task and CLI timeouts disagree")
+            if row["agent_timeout_sec"]:
+                raise ValueError("A task's own time limit counts waits for the plan. Run prepare.py again.")
         print(f"{folder.name}/{profile}: {len(expected)} tasks, {len(bench.split('test'))} default test tasks")
     print("Splits:", {name: len(ids) for name, ids in sorted(splits.items())})
 
