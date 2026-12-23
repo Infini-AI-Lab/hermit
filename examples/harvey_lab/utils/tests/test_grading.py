@@ -88,8 +88,9 @@ def test_sdk_credentials_and_network_are_verifier_only_through_formal_eval(tmp_p
         monkeypatch.setenv(name, value)
     verifier = {**verifier, "env": {**verifier["env"], "LAB_MOCK_KEY": "synthetic-verifier-marker",
                                     "LAB_EXPECT_SDK_KEYS": "1", "LAB_CASE": "success"}}
-    path = formal_config(tmp_path, task_id(MATTER), Config.load(HERE.parent / "baseline/codex.yaml")["judge"],
-                         verifier=verifier)
+    judge = Config.load(HERE.parent / "baseline/codex.yaml")["judge"]
+    judge["path"] = str(HERE.parent / "baseline" / judge["path"])          # this config lies elsewhere
+    path = formal_config(tmp_path, task_id(MATTER), judge, verifier=verifier)
     subprocess.run([sys.executable, "-m", "hermit", "eval", "--config", path, "--adapter", "none"],
                    check=True, timeout=300)
     out = tmp_path / "runs/formal/eval/none"
