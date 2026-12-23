@@ -445,6 +445,7 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
     from hermit.environment.harbor import EnvironmentUnavailable
     from hermit.environment.harbor_errors import AGENT_PHASE_OVER, pipeline_cause
     outs: dict[str, RunOutput] = {}
+    session: dict[str, RunOutput] = {}                   # a step's session output, before its verdict
     stopping = getattr(environments, "stopping", None)
     admission = getattr(environments, "admission", None)
     installs = getattr(environments, "installs_for", None)
@@ -503,9 +504,10 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                         read = pipeline_cause(f"{type(exc).__name__}: {exc}")
                         if read is None:
                             failed = {task.id: _failed_record(task, given, started, exc, "the pipeline failed")}
-                            for later in rest:
-                                failed[later.id] = _failed_record(later, later.given(), started, exc,
-                                                                  f"not reached: {label} pipeline failed")
+                            for later in rest:               # never ran: the spend `exc` carries is this step's
+                                failed[later.id] = {**_failed_record(later, later.given(), started, exc,
+                                                                     f"not reached: {label} pipeline failed"),
+                                                    "cost_usd": 0.0, "tokens": 0, "api_speed": {"model_calls": 0}}
                             return "failed", (outs, failed)
                         cause, again = read
                         out = _infra_output(task, cause, f"{type(exc).__name__}: {exc}", begun, ran=True,
@@ -534,6 +536,7 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                                              f"not reached: {label} failed adapter deployment", environments)
                         return outs, None, False, False
                     logs = Path(out.log) if out.log and Path(out.log).is_dir() else None
+                    session[task.id] = out                   # its spend, should this machine fail before its verdict
                     advance = env.advance(agent_logs=logs)
                     out = _read(out, env, task, begun, verdict=advance["verdict"])
                     outs[task.id] = out
@@ -562,7 +565,8 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
         first_missing = None
         for row in rows:
             if row.id not in outs:
-                outs[row.id] = _infra_output(row, "host_failed", f"{type(exc).__name__}: {exc}", started, ran=False)
+                outs[row.id] = _infra_output(row, "host_failed", f"{type(exc).__name__}: {exc}", started,
+                                             ran=row.id in session, spent=session.get(row.id))
                 if first_missing is None:
                     first_missing = outs[row.id]
         print(f"WARNING hermit {rows[0].public.get('harbor_task')}: this machine failed after the task's verdict: {exc}",
@@ -597,10 +601,15 @@ def _run_stream(rows: list[Task], adapter: Path | None, pipeline, judge, environ
                     records.append(_judged(row, row.given(), attempts[row.id].output(), verify, started))
                 else:
                     rec = failed[row.id]
-                    if attempts[row.id].runs:
-                        prior = attempts[row.id].output()
-                        rec = {**rec, "pipeline_extra": {**(rec.get("pipeline_extra") or {}),
-                                                         "attempts": prior.extra.get("attempts")}}
+                    if attempts[row.id].runs:            # what the runs before it spent, and this one's (as
+                        attempts[row.id].add(RunOutput(  # environment_rollout's failed record)
+                            output=None, cost_usd=rec.get("cost_usd"), tokens=rec.get("tokens"),
+                            api_speed={"model_calls": (rec.get("api_speed") or {}).get("model_calls")}))
+                        total = attempts[row.id].output()
+                        rec = {**rec, "tokens": total.tokens, "cost_usd": total.cost_usd,
+                               "api_speed": {"model_calls": (total.api_speed or {}).get("model_calls")},
+                               "pipeline_extra": {**(rec.get("pipeline_extra") or {}),
+                                                  "attempts": total.extra["attempts"]}}
                     records.append(rec)
             return records
         outs, retry_out, final, said_by_agent = attempt

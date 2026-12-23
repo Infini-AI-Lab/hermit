@@ -73,11 +73,13 @@ FAKE_DRIVER = textwrap.dedent('''
                 (logs / "test-stdout.txt").write_text("first step" if first else "second step")
                 if first:
                     state.write_text("1")
+                    budget = None if os.environ.get("FAKE_NEXT_BUDGET") == "none" else 600.0
                     reply.update(rewards={"reward": 0.4}, exception=None, verifier_dir=str(logs),
                                  step="first", step_index=1, steps=2, steps_run=1,
-                                 next={"workdir": "/app", "user": None, "agent_timeout_sec": 600.0,
+                                 next={"workdir": "/app", "user": None, "agent_timeout_sec": budget,
                                        "setup_timeout_sec": 1200.0, "verifier_timeout_sec": 60.0,
-                                       "build_timeout_sec": 600.0, "deadline_epoch": time.time() + 600.0,
+                                       "build_timeout_sec": 600.0,
+                                       "deadline_epoch": time.time() + budget if budget else None,
                                        "trial_dir": str(root.parent / "trial"), "os": "linux",
                                        "verifier_mode": "shared", "instruction": "second step",
                                        "agent_network": "public", "step": "second", "step_index": 2,
@@ -179,6 +181,19 @@ def test_a_multi_step_environment_advances_through_its_steps_in_one_trial(harbor
     with pytest.raises(Unsupported, match="advance"):
         with environments.session(environments.task_dir({"harbor_task": "demo"}), "demo") as env:
             env.verify()
+
+
+def test_a_step_harbor_gives_no_budget_has_the_runs_own_limit_not_the_last_steps(harbor, monkeypatch):
+    """Harbor gives a step no agent timeout when neither it nor the task names one: that step runs under the run's own
+    limit, not the 840 s the step before it had."""
+    environments, root, calls = harbor
+    monkeypatch.setenv("FAKE_MULTI", "1")
+    monkeypatch.setenv("FAKE_NEXT_BUDGET", "none")
+    with environments.session(environments.task_dir({"harbor_task": "demo"}), "demo") as env:
+        assert env.limits.timeout_s == 840.0
+        assert env.advance()["final"] is False
+        assert env.step_name == "second" and env.limits.timeout_s is None and env.deadline_at is None
+        assert env.advance()["final"] is True
 
 
 def test_a_multi_step_stream_runs_its_steps_in_one_environment_and_scores_each(tmp_path):
@@ -564,6 +579,68 @@ def test_a_multi_step_stream_sets_plan_admitted_forwards_retries_and_preserves_p
     bad_dir = run_tasks(rows, None, lambda *a, **k: RunOutput(output="x"), judge, concurrency=1,
                         environments=BadDirEnvs())
     assert [r["status"] for r in bad_dir] == ["error", "error"]
+
+
+def test_a_multi_step_streams_spend_is_counted_once_for_each_step_that_ran(tmp_path, monkeypatch):
+    """What each step's sessions spent reaches its record and the run's budget exactly once: a step whose session ran
+    before this machine failed keeps its spend, a step that fails in the pipeline after an infra attempt adds that
+    attempt's, and the steps after it, which never ran, spend nothing (not the failing step's spend again)."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer import rollout as rollout_mod
+    from hermit.trainer.rollout import run_tasks
+    monkeypatch.setattr(rollout_mod, "_sleep", lambda _: None)
+    rows = [Task(id=f"demo:s{i}", public={"id": f"demo:s{i}", "harbor_task": "demo", "step": f"s{i}",
+                                          "step_index": i, "steps": 3, "rollout": 1}) for i in (1, 2, 3)]
+    ok = {"reward": 0.5, "rewards": {"reward": 0.5}, "status": "ok", "passed": None, "feedback": "", "exception": None}
+
+    def environments(env, retries=0):
+        class Envs:
+            infra_retries, infra_wait_s, stopping = retries, 0.0, None
+
+            def task_dir(self, task):
+                return tmp_path / task.public["harbor_task"]
+
+            def session(self, task_dir, name=None, installs=None):
+                return contextlib.nullcontext(env())
+        return Envs()
+
+    class PipeBroken:                                   # the driver's pipe breaks as step 2 is verified
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 2:
+                raise BrokenPipeError("the driver is gone")
+            return {"verdict": ok, "final": False}
+
+    records = run_tasks(rows, None, lambda *a, **k: RunOutput(output="x", tokens=42, cost_usd=0.12), judge,
+                        concurrency=1, environments=environments(PipeBroken))
+    assert [(r["cost_usd"], r["tokens"]) for r in records] == [(0.12, 42), (0.12, 42), (0.0, 0)]
+
+    class Steady:
+        def __init__(self):
+            self.workspace = tmp_path
+
+        def advance(self, agent_logs=None):
+            return {"verdict": ok, "final": False}
+
+    runs = []
+
+    def infra_then_bug(task, adapter, environment=None):
+        runs.append(task["id"])
+        if len(runs) == 1:                              # attempt 1: the provider could not serve step 1
+            return RunOutput(output=None, tokens=100, cost_usd=1.0,
+                             extra={"infra": "model_provider_failed", "exception_message": "HTTP 503"})
+        bug = RuntimeError("an unclassified failure")   # attempt 2: step 1's pipeline fails, saying what it spent
+        bug.spent = RunOutput(output=None, tokens=7, cost_usd=0.07)
+        raise bug
+
+    records = run_tasks(rows, None, infra_then_bug, judge, concurrency=1, environments=environments(Steady, 2))
+    assert runs == ["demo:s1", "demo:s1"] and [r["status"] for r in records] == ["error"] * 3
+    assert [(r["cost_usd"], r["tokens"]) for r in records] == [(1.07, 107), (0.0, 0), (0.0, 0)]
 
 
 def test_an_environment_that_does_not_start_is_unavailable_and_taken_down(harbor, monkeypatch):

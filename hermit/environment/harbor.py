@@ -556,6 +556,7 @@ class HarborEnvironment(Environment):
     def __init__(self, task_dir: Path, *, owner: HarborEnvironments, name: str | None = None,
                  limits: Limits | None = None, installs=None):
         super().__init__(PurePosixPath("/"), limits)
+        self.own_timeout_s = self.limits.timeout_s    # the limit of a phase Harbor gives no budget (_apply_phase)
         self.task_dir = Path(task_dir)
         self.installs = list(installs or [])
         self.owner = owner
@@ -651,7 +652,7 @@ class HarborEnvironment(Environment):
             deadline_at = (float(epoch) - margin) if epoch else time.time() + budget
         self.deadline_at = deadline_at
         self.limits = Limits(readable=self.limits.readable, hidden=self.limits.hidden, network=self.limits.network,
-                             timeout_s=float(budget) if budget else self.limits.timeout_s)
+                             timeout_s=float(budget) if budget else self.own_timeout_s)   # never the last step's
 
     def stop(self) -> None:
         """The trial's result written and the environment down; the room its pull held given back, its image
