@@ -289,7 +289,7 @@ def test_webshop_ends_at_the_action_limit_without_a_purchase(tmp_path):
 
 def test_only_an_idle_shop_session_expires(tmp_path, monkeypatch):
     """A session keeps its browser through the longest wait for the plan, and one that acts never expires."""
-    from hermit.agent.base.codex_login import MAX_WAIT_S
+    from hermit.agent.base.login import MAX_WAIT_S
     clock = [0.0]
     monkeypatch.setattr(shop_server.time, "monotonic", lambda: clock[0])
     (tmp_path / "results").mkdir()
