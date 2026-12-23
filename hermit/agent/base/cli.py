@@ -63,6 +63,8 @@ Settings (given once; `configured(...)` for a call's own):
                     memory files, `@` mentions left as text, and a session that reports otherwise has failed. Pi: no
                     tools, no MCP, no extensions, skills, prompt templates or context files, and a session that runs a
                     tool has failed
+  strict_reply      a chat endpoint over this agent refuses the reply of a session that failed or used tools; Claude
+                    Code: also one that stopped before its turn ended; Codex on a login: a lost sign-in is reported
   Claude Code only: output_format (stream-json, or json: one result object), allowed_tools (its --tools; empty: none),
   persist_session (false: --no-session-persistence), system_prompt (in place of its own; written to a file in the
   home), append_system_prompt (a long one goes the same way), effort, permission_mode, usage_credits (true: sessions on

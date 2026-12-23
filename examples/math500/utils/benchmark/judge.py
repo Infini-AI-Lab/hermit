@@ -42,9 +42,12 @@ def score(task: dict, output, *, model) -> dict:
         {"role": "system", "content": GRADING},
         {"role": "user", "content": content},
     ])
-    grade = re.fullmatch(r"GRADE:\s*([CI])", reply.rstrip().rpartition("\n")[2].strip())
+    # Models often set the line in Markdown (**GRADE: C**) or end it with a period: the same grade.
+    last = re.sub(r"[*_`]", "", reply.rstrip().rpartition("\n")[2]).strip()
+    grade = re.fullmatch(r"GRADE:\s*([CI])\.?", last, re.IGNORECASE)
     if not grade:
         raise RuntimeError("MATH-500 judge returned no valid final grade")
-    right = grade[1] == "C"
-    return {"score": float(right), "answered": True, "judge_verdict": grade[1],
+    verdict = grade[1].upper()
+    right = verdict == "C"
+    return {"score": float(right), "answered": True, "judge_verdict": verdict,
             **usage, "feedback": "correct" if right else "incorrect" + hint}

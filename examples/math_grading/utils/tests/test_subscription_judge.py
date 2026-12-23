@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from examples.math_grading.benchmark import prepare
+from hermit.agent.model.usage import Usage
 from hermit.cli import main
 from hermit.config import Config
 
@@ -198,6 +199,74 @@ def test_judge_refuses_proxied_local_addresses_before_solving(monkeypatch, host)
         model_judge.bind(dict, "MATH500_JUDGE", config, object())
     monkeypatch.setenv("no_proxy", "*")
     assert callable(model_judge.bind(dict, "MATH500_JUDGE", config, object()))
+
+
+def test_a_proxy_never_reads_a_reference_sent_to_a_remote_http_judge(monkeypatch):
+    """http:// through a proxy shows it the whole request; https:// only opens a tunnel."""
+    from examples.math_grading import model_judge
+
+    config = Config.load(EXAMPLES / "math500/baseline/codex.yaml")
+    monkeypatch.setenv("MATH500_JUDGE", "vllm/remote")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    for scheme in ("http", "https"):
+        monkeypatch.setenv(f"{scheme}_proxy", "http://proxy.invalid")
+    monkeypatch.setenv("VLLM_BASE_URL", "http://gpu-box:8000/v1")
+    with pytest.raises(ValueError, match="NO_PROXY"):
+        model_judge.bind(dict, "MATH500_JUDGE", config, object())
+    monkeypatch.setenv("VLLM_BASE_URL", "https://gpu-box:8000/v1")
+    assert callable(model_judge.bind(dict, "MATH500_JUDGE", config, object()))
+
+
+@pytest.mark.parametrize("ref, sent", [
+    ("openai/gpt-5.6", {"max_completion_tokens": 8192}), ("openai/o4-mini", {"max_completion_tokens": 8192}),
+    ("openai/gpt-4o-mini", {"temperature": 0.0, "max_tokens": 8192}),
+    ("vllm/gpt-5-like", {"temperature": 0.0, "max_tokens": 8192})])
+def test_openai_reasoning_judges_are_sent_only_the_fields_they_accept(monkeypatch, ref, sent):
+    from examples.math_grading import model_judge
+
+    monkeypatch.setenv("MATH500_JUDGE", ref)
+    model = model_judge.bind(dict, "MATH500_JUDGE", Config.load(EXAMPLES / "math500/baseline/codex.yaml"), None)\
+        .keywords["model"]
+    seen = {}
+    monkeypatch.setattr(model[1], "chat", lambda messages, **kwargs: (seen.update(kwargs), (
+        {"content": "GRADE: C"}, Usage(model="test")))[1])
+    model_judge.ask(model, "test")
+    assert seen == sent
+
+
+def test_a_judge_session_the_provider_could_not_serve_runs_again(monkeypatch, tmp_path):
+    """The solver's attempt is finished and paid for: one busy moment of the provider must not cost it. The judge also
+    runs the CLI the config names."""
+    from examples.math_grading import model_judge
+    from hermit.agent.base import login
+    from hermit.agent.base.cli import Codex
+    from hermit.agent.base.interface import Result
+    from hermit.isolate import SandboxedAgent
+    from hermit.sandbox import Sandbox
+
+    monkeypatch.delenv("MATH500_JUDGE", raising=False)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setattr(login, "problems_of", lambda *args, **kwargs: [])
+    monkeypatch.setattr(model_judge, "cli_sandbox", lambda *args, **kwargs: (Sandbox(enabled=False), None))
+    runs = []
+
+    def run(self, prompt, *, environment):
+        runs.append(self.settings["bin"])
+        busy = len(runs) == 1
+        return Result(reply="" if busy else "GRADE: C", extra={"served": not busy, "unavailable": busy})
+
+    monkeypatch.setattr(Codex, "run", run)
+    pipeline = object.__new__(SandboxedAgent)
+    pipeline.others, pipeline.records = [], None
+    config = Config.load(EXAMPLES / "math500/baseline/codex.yaml", ["agent.codex.bin=/opt/chosen/codex"])
+    spec, client = model_judge.bind(dict, "MATH500_JUDGE", config, pipeline).keywords["model"]
+    try:
+        client.retry_wait = 0
+        assert model_judge.ask((spec, client), "test")[0] == "GRADE: C"
+        assert runs == ["/opt/chosen/codex"] * 2
+    finally:
+        for resource in pipeline.others:
+            resource.close()
 
 
 def test_judge_rejects_encoded_hosts_before_solving(monkeypatch):

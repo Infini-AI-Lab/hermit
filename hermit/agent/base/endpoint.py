@@ -340,6 +340,11 @@ def _usage_of(result) -> dict:
                       "prompt_tokens_details": {"cached_tokens": u.cached_input_tokens if u else 0}}}
 
 
+def _acted(step) -> bool:
+    """Whether a session's step used a tool. Codex's to-do list is its own plan and reaches nothing."""
+    return step.kind in ("command", "file_change", "tool_call") and not step.text.startswith('{"tool": "todo_list"')
+
+
 def cli_answer(agent: BaseAgent, request: dict, abort: threading.Event | None = None, *, place=None):
     """A chat-completions request answered by one session of a CLI Base Agent (`codex`, `claude`, `pi`): a model reached
     through the CLI (a subscription, or the Evolver's own agent) for code that calls a chat API (an Evolver's `llm`, an
@@ -348,7 +353,8 @@ def cli_answer(agent: BaseAgent, request: dict, abort: threading.Event | None = 
     Pi session has no tools; a Codex session's commands are held by its sandbox or container), and its reply is the content, with its
     token usage. `reasoning_effort` is the session's effort; max_tokens is not applied and the reply says so
     (`unapplied`); what else a session cannot do is refused (contract_problems). A session that gave no reply is never
-    an answer (_no_reply). The session sees no files: a caller that wants a session to read files runs one itself
+    an answer (_no_reply), nor, with the agent's `strict_reply`, one from a session that failed or used tools (400). The
+    session sees no files: a caller that wants a session to read files runs one itself
     (`make(...).run`). Its event stream is kept under the agent's `log_dir` setting when there is one (the Trainer
     gives the run's `llm_sessions/`), and is removed after the call otherwise. `place` gives the session's environment
     from its empty workspace (cli_endpoint's: the run's sandbox, or a container); without it, a Local environment
@@ -395,7 +401,7 @@ def cli_answer(agent: BaseAgent, request: dict, abort: threading.Event | None = 
     # A caller requiring an unaided reply must check before the chat envelope drops the CLI trajectory.
     if agent.settings.get("strict_reply") and (
         result.timed_out or result.exit_code or result.extra.get("failed") or result.extra.get("model_refusal")
-        or result.tool_calls or any(s.kind in ("command", "file_change", "tool_call") for s in result.trajectory)
+        or result.tool_calls or any(_acted(s) for s in result.trajectory)
     ):
         return 400, b'{"error":{"message":"session failed or used tools"}}', {}
     body = {"id": f"chatcmpl-{secrets.token_hex(6)}", "object": "chat.completion", "created": int(time.time()),

@@ -71,6 +71,14 @@ def test_an_invalid_grade_is_a_judge_failure(judge, monkeypatch, reply):
     assert "private-marker" not in str(error.value)
 
 
+@pytest.mark.parametrize("line, verdict", [("**GRADE: C**", "C"), ("GRADE: I.", "I"), ("Grade: C", "C"),
+                                           ("`GRADE: I`", "I")])
+def test_a_grade_set_in_markdown_is_still_a_grade(judge, monkeypatch, line, verdict):
+    monkeypatch.setattr(judge.model_judge, "ask", lambda *_: (f"They agree.\n{line}\n", {}))
+    result = judge.score(TASK, RunOutput(output="submission"))
+    assert result["judge_verdict"] == verdict and result["score"] == (verdict == "C")
+
+
 def test_no_model_call_for_an_empty_reply_and_only_training_gets_a_hint(judge, monkeypatch):
     monkeypatch.setattr(judge.model_judge, "ask", lambda *_: pytest.fail("unexpected model call"))
     result = judge.score(TASK, RunOutput(output="  "))

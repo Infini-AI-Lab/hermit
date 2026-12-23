@@ -666,6 +666,23 @@ def test_a_cli_chat_calls_stream_is_kept_with_the_run_or_removed(fake, monkeypat
     assert mine.is_file()
 
 
+@pytest.mark.parametrize("steps, extra, strict, status", [
+    ([], {}, True, 200), ([{"type": "todo_list", "items": []}], {}, True, 200),
+    ([{"type": "command_execution", "command": "ls"}], {}, True, 400), ([{"type": "web_search"}], {}, True, 400),
+    ([], {"failed": "the session broke"}, True, 400), ([{"type": "command_execution", "command": "ls"}], {}, False, 200)])
+def test_a_strict_reply_comes_only_from_a_session_that_finished_without_tools(monkeypatch, steps, extra, strict, status):
+    """`strict_reply` holds a judge to its own answer; Codex's to-do list is a plan, not a tool that reaches anything.
+    Every other caller keeps the reply of a session that ran commands."""
+    from hermit.agent.base.endpoint import cli_answer
+    from hermit.agent.base.interface import Result
+    from hermit.agent.base.trajectory import codex_steps
+    trajectory = codex_steps([{"type": "item.completed", "item": item} for item in steps])
+    monkeypatch.setattr(base_cli.Codex, "run", lambda self, prompt, *, environment: Result(
+        reply="GRADE: C", trajectory=trajectory, extra={"served": True, **extra}))
+    agent = make("codex", {"model": "gpt-x", "web_search": False, **({"strict_reply": True} if strict else {})})
+    assert cli_answer(agent, {"messages": [{"role": "user", "content": "Grade it."}]})[0] == status
+
+
 def test_a_cli_llm_is_left_to_the_trainer_and_bound_when_its_model_is_a_reference():
     from hermit.agent.model.backends import normalize_config
     data = {"llm": {"cli": "codex", "model": "gpt-5.6-luna", "login": "chatgpt", "web_search": False}, "agent": {}}
