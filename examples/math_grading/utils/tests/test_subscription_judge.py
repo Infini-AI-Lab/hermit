@@ -87,7 +87,7 @@ def test_eval_grades_on_the_selected_subscription_in_a_separate_sandbox(tmp_path
         (tmp_path / f"splits/{part}.txt").write_text(ids[0] + "\n")
     rows = [dict(id=k, problem="synthetic", question="synthetic", question_type="test", answer="private-marker")
             for k in ("trial", "other")]
-    prepare(tmp_path, rows, splits, prompt=str, metadata=lambda _: {}, timeout=60, question=benchmark != "math500")
+    prepare(tmp_path, rows, splits, prompt=str, metadata=lambda _: {}, question=benchmark != "math500")
     assert main(["eval", "--config", str(folder / f"baseline/{profile}.yaml"), "--adapter", "none",
                  f"data.tasks={tmp_path}/tasks", f"data.test={tmp_path}/splits/test.txt",
                  f"data.train={tmp_path}/splits/train.txt", f"judge.path={tmp_path}/judge.py",
