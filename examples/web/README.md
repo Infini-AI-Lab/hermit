@@ -77,8 +77,9 @@ sandbox because Codex's own workspace sandbox blocks Unix socket connections.
 Keep bubblewrap enabled when using this config. The service
 serializes requests and uses one browser per random session. Each session ends
 at the first purchase or 100 actions. The judge consumes the matching simulator
-reward once. An unfinished episode earns zero. Sessions idle for 20 minutes
-expire on the next request. Stop the server with Ctrl-C after evaluation.
+reward once. An unfinished episode earns zero. Sessions idle for 13 hours
+expire on the next request. That outlasts Hermit's 12-hour wait for a used-up plan.
+Stop the server with Ctrl-C after evaluation.
 The host's `data.view` issues a random single-use session ID for each rollout.
 The worker receives only its own ID and cannot issue tickets. CLI retries resume
 the same action budget. Keep eval.repeats at 1 and use a fresh eval invocation
@@ -91,8 +92,8 @@ field only satisfies the eval config schema. No training split is defined. Pass
 `--limit 1` at preparation for a small local fixture. Preparation refuses to
 overwrite data. Move an old data/<name> out of the way before rebuilding. The actor
 gets 900 seconds and a 16 GiB per-process address space limit. A session stopped at
-900 seconds is still graded on what it left. Hermit ends the worker a minute later,
-and time spent waiting for a used-up plan counts. Codex CLI 0.165.0 can reserve more
+900 seconds is still graded on what it left. Time spent waiting for a used-up plan does
+not count. Rebuild data prepared before this change. Codex CLI 0.165.0 can reserve more
 than 8 GiB of virtual memory for its tool process, even when resident memory is low.
 The search judge uses a 120-second HTTP timeout and retries a busy endpoint up to
 four times. Evaluation refuses to start without `WEB_JUDGE_MODEL` and its key. The

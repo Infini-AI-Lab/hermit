@@ -49,7 +49,9 @@ def prepare(name, source, root=ROOT / "data", limit=None):
             task = write_task(stage / "tasks" / key, problem.strip(), metadata=metadata,
                               environment={"network_mode": "no-network" if shopping else "public",
                                            "memory_mb": 16384},
-                              agent={"timeout_sec": 900}, verifier={"timeout_sec": 120})
+                              # No [agent] limit: it would end the worker while it waits for the plan's window, as
+                              # an error scored 0. The configs' timeout_s limits the Codex session itself.
+                              verifier={"timeout_sec": 120})
             if not shopping:
                 (task / "tests").mkdir()
                 (task / "tests/answer.json").write_text(json.dumps(answer), encoding="utf-8")

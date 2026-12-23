@@ -8,6 +8,8 @@ import socketserver
 import time
 
 ROOT = Path(__file__).resolve().parent / "runtime"
+# A session opens before Codex waits for the plan, at most 12 hours by default. The judge closes the finished ones.
+IDLE_S = 13 * 3600
 
 
 class Shop:
@@ -29,8 +31,8 @@ class Shop:
 
     def handle(self, message):
         now = time.monotonic()
-        for key, (_, used, _, _) in list(self.sessions.items()):     # the last request, not the first: only idle ones
-            if now - used > 1200:
+        for key, (_, used, _, _) in list(self.sessions.items()):     # since the last request, not the first
+            if now - used > IDLE_S:
                 self.close(key)
         token = message["token"]
         if not re.fullmatch("[0-9a-f]{32}", token):

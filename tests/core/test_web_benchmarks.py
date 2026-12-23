@@ -103,12 +103,12 @@ def test_search_answers_reach_only_the_host_judge(tmp_path, monkeypatch, name):
 
 @pytest.mark.parametrize("name", ["browsecomp", "deepsearchqa", "webshop"])
 def test_a_session_that_uses_up_its_time_is_stopped_by_its_own_clock_and_judged(tmp_path, name):
-    """The worker's deadline ends a call as an error, its answer or purchase lost: it must come after Codex's."""
+    """The worker's deadline ends a call as an error, its answer or purchase lost, waits for the plan included."""
     from hermit.isolate import _deadline
     task = build(tmp_path, name)
     agent = Config.load(WEB / f"{name}.yaml")["agent"]
-    outer = _deadline(agent["timeout_min"] and agent["timeout_min"] * 60, task.public)
-    assert outer > agent["params"]["timeout_s"] == task.public["agent_timeout_sec"]
+    assert agent["params"]["timeout_s"] == 900
+    assert _deadline(agent["timeout_min"] and agent["timeout_min"] * 60, task.public) is None
 
 
 @pytest.mark.parametrize("model, key, problem", [(None, "k", "WEB_JUDGE_MODEL"), ("nowhere/m", "k", "WEB_JUDGE_MODEL"),
@@ -288,7 +288,8 @@ def test_webshop_ends_at_the_action_limit_without_a_purchase(tmp_path):
 
 
 def test_only_an_idle_shop_session_expires(tmp_path, monkeypatch):
-    """A slow shopper still acting after 20 minutes keeps its session."""
+    """A session keeps its browser through the longest wait for the plan, and one that acts never expires."""
+    from hermit.agent.base.codex_login import MAX_WAIT_S
     clock = [0.0]
     monkeypatch.setattr(shop_server.time, "monotonic", lambda: clock[0])
     (tmp_path / "results").mkdir()
@@ -298,9 +299,9 @@ def test_only_an_idle_shop_session_expires(tmp_path, monkeypatch):
     (tmp_path / "tickets" / token).write_text("0")
     shop.handle({"token": token, "open": True})
     for _ in range(3):
-        clock[0] += 900
+        clock[0] += MAX_WAIT_S
         assert "observation" in shop.handle({"token": token, "action": "search[shirt]"})
-    clock[0] += 1300
+    clock[0] += shop_server.IDLE_S + 1
     with pytest.raises(KeyError):
         shop.handle({"token": token, "action": "search[shirt]"})
     assert not shop.shared.user_sessions
