@@ -1,0 +1,122 @@
+# Settings of the reported comparison. Read by report.py, not a hermit train config.
+model:
+  agent: Claude Code
+  name: claude-opus-5-5
+  effort: high
+training:
+  suites: [libero_object, libero_spatial, libero_goal, libero_10]
+  model_budget_usd: 400
+  finish_current_unit: true
+  starts_with_learned_skills: false
+  repetitions: 1
+evaluation:
+  suites: [libero_object, libero_spatial, libero_goal]
+  perturbations: [swap, task]
+  tasks_per_suite: 10
+  init_mode: saved
+  state_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  order: state_first
+  attempts_per_instance: 1
+  score: bddl_success
+  freeze_before_test: true
+
+# Every key names one input CSV. Limits are the effective settings, including
+# overrides made by the experiment launchers. Amounts are API list prices.
+runs:
+  baseline-no-training:
+    label: opus 5.5 high+claudecode
+    training: false
+    evaluation: {library: empty, runtime_rules: true, writers_per_task: 1, max_steps: 1000}
+  rax-with-perception-tool:
+    label: RAX with perception
+    training:
+      include_long: false
+      hours_limit: 72
+      adapter: none
+      first_episodes_per_task: 20
+      extra_episodes_per_round: 5
+      sessions_in_parallel: 3
+      environments_per_session: 2
+      perception: claude-opus-5-5
+    evaluation:
+      swap: replay
+      task: rewrite
+      perception: claude-opus-5-5
+      max_steps: {libero_object: 280, libero_spatial: 220, libero_goal: 300}
+  rax-no-perception-tool:
+    label: RAX without perception
+    training:
+      include_long: false
+      hours_limit: 72
+      adapter: none
+      first_episodes_per_task: 20
+      extra_episodes_per_round: 5
+      sessions_in_parallel: 3
+      environments_per_session: 2
+      perception: false
+    evaluation:
+      swap: replay
+      task: rewrite
+      perception: false
+      max_steps: {libero_object: 280, libero_spatial: 220, libero_goal: 300}
+  rho:
+    label: RHO
+    training:
+      include_long: false
+      hours_limit: 144
+      train_seeds: [51, 93]  # closed interval
+      validation_seeds: [94, 100]
+      mutation_turn_limit: 150
+      skip_perfect_parent: true
+      lanes:
+        - {batch_size: 2, seed: 0, allow_tie: false, validation_gate: 0}
+        - {batch_size: 8, seed: 1, allow_tie: true, validation_gate: 45}
+    evaluation: {policy: frozen, model_calls: 0, max_steps: 1000}
+  aspire:
+    label: ASPIRE
+    training:
+      include_long: true
+      hours_limit: 144
+      phases: [[libero_object, libero_spatial, libero_goal], [libero_10]]
+      init_mode: seeded
+      development_seeds: [51, 65]  # closed intervals
+      unseen_seeds: [66, 80]
+      original_score_seeds: [1, 50]
+      verifier_seeds: [51, 55]
+      verifier_min_successes: 4
+      evosearch_below: 0.9
+      tasks_in_parallel: 1
+    evaluation: {swap: replay, task: rewrite, max_steps: 1000}
+  cap-agent0-60-dollar:
+    label: CaP-Agent0
+    training:
+      include_long: true
+      hours_limit: 144
+      collection_seeds_used: [51, 130]  # closed interval
+      trials_per_wave: 200
+      multi_turn: false
+      vdm: false
+      ensemble: none
+      synthesis_reserve_usd: 10
+    evaluation:
+      model_budget_usd: 60
+      candidates: 4
+      syntheses_per_task: 1
+      first_frame_state: 0
+      execution_feedback: false
+      max_steps: 8000
+  rats-60-dollar:
+    label: RATs
+    training:
+      hours_limit: 120
+      play_iterations_limit: 50
+      max_attempts_per_round: 5
+      max_steps: 4000
+    evaluation:
+      model_budget_usd: 60
+      first_frame_state: 0
+      static_rewrites: 2
+      execution_feedback: false
+      rejection_counts_as_failure: true
+      execution_timeout_seconds: 1980
+      max_steps: 8000
