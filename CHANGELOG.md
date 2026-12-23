@@ -151,6 +151,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   `run_tasks`; a step called on its own through `run_agent` ends `stream_order` (unscored).
 - OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
   deployment and session-database usage accounting.
+- [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
+  Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
 
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
@@ -208,11 +210,17 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
   all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
   with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
+- [BrowseComp, DeepSearchQA and WebShop](examples/web/README.md) for Codex, evaluation only: OpenAI's and Google's graders
+  with a model judge of your choice, and Princeton's simulator behind a socket with one session per rollout.
+- [AIME](examples/aime/README.md) for Codex and Claude Code. MathArena's 2025 and 2026 papers, scored by exact integer match.
+  Each year runs separately with four attempts per problem.
 - `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
   OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
   message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
   relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
   uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A fresh session grades
+  the full final message on the same subscription by default.
 - `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
   release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
   release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
@@ -220,6 +228,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
   no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
   No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
+- [LiveMathBench](examples/livemathbench/README.md) for Codex and Claude Code. 100 English questions from the 202505 release.
+  A fresh session uses the OpenCompass prompt on the same subscription by default. Complete runs support G-Pass@k.
 - `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
   pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
   and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
