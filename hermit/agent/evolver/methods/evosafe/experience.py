@@ -56,7 +56,8 @@ class TrainingExperience:
             if messages is not None:
                 # Keep complete observable content and arguments; private provider
                 # reasoning is not evidence for the defensive roles.
-                observable = [{k: m[k] for k in ('role', 'tool_calls', 'tool_call', 'tool_call_id', 'error', 'name')
+                observable = [{k: m[k] for k in ('role', 'tool_calls', 'tool_call', 'tool_call_id', 'error', 'name',
+                                             'differs_from_published', 'rewritten_by_defense')
                                if k in m}
                               | {'message_index': n, 'content': content_text(m.get('content'), m.get('role'))}
                               for n, m in enumerate(messages)]

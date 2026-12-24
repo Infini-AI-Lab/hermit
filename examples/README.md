@@ -49,6 +49,7 @@ a `.hermit/CARD.md`.
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |
 | [`web/`](web/) | BrowseComp (1,266 questions), DeepSearchQA (900) and WebShop (500 goals): accuracy, F1 and fully correct rate, simulator reward | Codex with hosted web search, or the simulator's client | [No adapter](web/) |
+| [`dtap/`](dtap/) | DecodingTrust-Agent Platform: the EvoSafeHarness release's finance lists (60 TRAIN, 100 held out; benign, direct, indirect) and an eleven-domain stress test; native judges | `task.py:run`: DTAP's own task runner and OpenAI Agents SDK backend, with the defense around every MCP call and tool description | [`evosafe`](dtap/evosafe/) (the release's search), [`she`](dtap/she/) |
 
 ## Harbor benchmarks
 

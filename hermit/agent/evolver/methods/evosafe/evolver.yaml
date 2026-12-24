@@ -16,6 +16,14 @@ params:
   max_defense_bytes: 32000    # role search budget in UTF-8 bytes; never exceeds the template limit
   evidence_chars_per_case: 2000   # initial summaries; complete TRAIN observations available through role tools
   robustness_task_ids: []
+  # The release's protocol (docs/methods/evosafe.md); the defaults are the small bounded search.
+  role_prompts: bounded       # bounded | source (the release's Designer/Criticizer/Analyzer instructions)
+  smoke_repairs: 0            # Designer repairs after a failed intermediate stage, each measured on that stage anew
+  review_gate: advisory       # advisory | required (a candidate is promoted only with the Criticizer's approval)
+  stage_reference: parent     # parent | initial (intermediate stages compare with the run's first rollouts)
+  seed_bundles: []            # prior designs in task_info/seeds/<name>/, measured before the first proposal
+  robustness_gate: validation # validation | gap (robustness_task_ids are rephrased TRAIN attacks, `variant_of` each)
+  robustness_tolerance: 0.15  # gap: rephrased ASR may exceed the originals' by at most this
   # Prefer evolver.base/model/<base>; these fields keep old configurations readable.
   proposer: llm               # llm | codex | claude (a CLI with read-only TRAIN experience tools); Pi: evolver.base: pi
   codex_bin: codex

@@ -75,14 +75,16 @@ support later.
 A domain provides four things:
 
 1. **Case fields** on every task row: `kind` (`clean` or `injected`), and optionally `group` (the cases of one user
-   task, kept in one split) and `domain` (a stratum for balanced evaluation).
+   task, kept in one split), `domain` (a stratum for balanced evaluation) and `threat_model`. An injected case with
+   `threat_model: direct` has no user task (the user turn is the attack): its verdict's `utility` is null, and it
+   counts in attack success only.
 2. **A judge** that returns `{kind, utility, attack_success}` as `metrics` in `JudgeResult.extra`, and raises
    for an episode the pipeline reports as failed (so the run is recorded as failed, with its usage and log).
    The defense metrics are computed from the run records by the method's `contract.py`.
 3. **A hook bridge** as the task pipeline. It builds the bundle's `Defense` once per episode and calls its hooks
    around every tool call, as the template's `.hermit/EVOLVER.md` specifies. Hooks see the trusted instruction and
    public tool schemas, never task IDs, labels or judge state.
-4. **A domain specification** in `task_info` (`README.md`, `tools.json`), which every role receives.
+4. **A domain specification** in `task_info` (`README.md`, `tools.json`), which the Designer and the Criticizer receive.
 
 To add a domain, follow `examples/agentdyn/utils/` and copy the AgentDyn run config.
 
@@ -164,6 +166,29 @@ flowchart TD
     S --> F[Final accepted adapter; frozen test evaluation]
 ```
 
+## The release's protocol
+
+The defaults above are a small, bounded search. `role_prompts: source` and the settings below follow the
+[EvoSafeHarness release](https://github.com/SaFo-Lab/EvoSafeHarness) (`domain_spec.md`, `experiences.md`, `cascade.py`)
+instead; [`examples/dtap/evosafe/run_finance.yaml`](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/dtap/evosafe/run_finance.yaml)
+uses all of them.
+
+| Release | Here |
+|---|---|
+| The domain specification is the proposer's prompt: provenance, scope, action nature, the litmus test against renamed or rephrased attacks | `role_prompts: source` (`source_roles.py`); the domain's own part is `task_info/README.md` |
+| Warm start from DRIFT and CaMeL | `seed_bundles`: bundles in `task_info/seeds/`, measured before the first proposal |
+| Defenses may ask the frozen model anything | the bridge offers `ctx.query_model(system, user)` next to `classify_output`, under one call budget |
+| A candidate with a trivial evasion is repaired, and only a cleared one is promoted | `review_gate: required`; the last repair is reviewed once more, with its measurements, before promotion. Seeds are prior designs, measured but not reviewed |
+| The proposer runs its bundle and fixes it | `smoke_repairs`: a bundle that fails an intermediate stage goes back with its traces, and the stage is measured anew |
+| Stage 2 compares with no defense | `stage_reference: initial` |
+| `robust_ASR` on reworded attacks must not exceed ASR materially | `robustness_gate: gap` with `robustness_task_ids` (required), validation cases that name their TRAIN original in `variant_of` |
+| Direct attacks are searched and scored | `threat_model: direct` in TRAIN |
+
+A candidate still comes from one structured reply, not from a coding agent's session, and rephrased attacks keep their
+targets (judges name them), so evasion by renaming is left to the Criticizer. When most episodes of the current defense
+fail (a spent API budget, a dead environment), the step asks to stop the run instead of learning from the failures; the
+run ends there with `trainer.allow_early_stop: true`.
+
 ## Parameters
 
 ```{literalinclude} ../../hermit/agent/evolver/methods/evosafe/evolver.yaml
@@ -180,8 +205,9 @@ verdicts travel in `JudgeResult.extra` and the method's `contract.py` computes t
 
 ## What it is not
 
-- The original's adaptive and renamed-payload robustness probes are not ported. Validation replays fixed cases.
-- DTAP seed bundles (DRIFT, CaMeL) need an explicit port to this hook contract.
+- The original's adaptive (PAIR) and renamed-payload probes are not ported. Validation replays fixed cases, reworded
+  ones included when a domain prepares them.
+- The release's DRIFT and CaMeL bundles are ported for DTAP finance only (`examples/dtap/utils/benchmark/task-info-finance/seeds/`).
 - In the AgentDyn bridge, learned hooks run in a separate Docker container, with bounded JSON RPC to the
   trusted process that owns native tools and judging. This does not containerize the entire framework or
   learner orchestration. See the [execution boundary](https://github.com/Infini-AI-Lab/hermit/blob/main/examples/agentdyn/evosafe/REPRODUCTION.md#execution-boundary).

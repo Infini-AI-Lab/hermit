@@ -4,9 +4,13 @@ needs: []
 params:
   proposer: llm
   debugger: llm
+  patch_retries: 0            # ask again for a patch that is malformed JSON or fails SHE's validation
   debugger_batch_size: 1
   max_tokens: 10000
   evidence_chars_per_case: 8000
+  evolve_request_max_chars: null   # clip each event's text until the request fits a CLI's input limit
+  stop_on_outage: false       # end the run when most TRAIN episodes of a round failed, instead of selecting on it
+  use_task_info: false        # the learner reads the task's README.md, as EvoSafe's roles do
   gate_mode: initial_ua_floor
   codex_bin: codex
   codex_model: null

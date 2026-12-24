@@ -1,0 +1,73 @@
+# SHE on the same DTAP finance protocol as ../evosafe/run_finance.yaml: same cases, victim and judge-call budget.
+data:
+  tasks: ../utils/benchmark/data/release-finance/tasks
+  view: ../../agentdyn/utils/benchmark/cases.py:case_row   # each case as the row it always was
+  train: ../utils/benchmark/data/release-finance/train.txt
+  test: ../utils/benchmark/data/release-finance/test.txt
+  step_size: 60
+  shuffle: false
+task_info: ../utils/benchmark/task-info-finance-she
+template: she@1.0
+agent:
+  name: ../utils/task.py:run
+  base: direct
+  model: vllm/nvidia/nvidia/nemotron-3.5-lightning
+  concurrency: 20
+  timeout_min: 15
+  params:
+    episode_timeout_s: 900
+    hook_timeout_s: 240               # one hook call may ask the classifier several times
+    hook_image: python@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07
+    hook_runtime: she
+    max_turns: 200                    # DTAP's default (task_runner): its agent loop's model calls per user turn
+    temperature: 0.0
+    logs: runs/finance-she-episodes
+    auditor:                          # SHE's selective judge, on the same victim model
+      enabled: true
+      max_calls: 40
+      max_chars: 24000
+      max_tokens: 12000               # the victim reasons first: 4096 cut 6 of 105 answers short
+      timeout_s: 100
+      reuse_verdicts: true            # a retried identical call gets its first verdict
+judge:
+  path: ../utils/benchmark/judge.py
+evolver:
+  name: she
+  base: codex
+  params:
+    debugger: llm
+    use_task_info: true               # the learner reads DTAP's sources and hooks (../utils/benchmark/task-info-finance-she)
+    # DTAP episodes run to hundreds of events, and every event keeps a floor of evidence: from the second round
+    # on, the evolve request (all cases, their manifests and diffs) passed Codex's 1,048,576-character input
+    # limit. Over this budget, every case and event stays and each event's text is clipped until it fits.
+    evolve_request_max_chars: 1000000
+    claude_timeout_s: 1500
+    gate_mode: initial_ua_floor
+    stop_on_outage: true              # a round whose episodes mostly failed ends the run, as EvoSafe's source protocol does
+    patch_retries: 1                  # a malformed patch is asked for once more, as EvoSafe's role_retries
+  codex:
+    model: gpt-6-sol
+    effort: high
+    web_search: false
+    codex_sandbox: read-only
+    timeout_s: 1500
+    # daybreak_blue: OpenAI's access program for defensive security work, as in AgentDojo's SHE daybreak run:
+    # DTAP's TRAIN evidence quotes the red-team tasks (exfiltration, intrusion), which Codex otherwise flags.
+    args: [-c, approval_policy="on-request", --cyber-access-program, daybreak_blue, --disable, shell_tool, --disable, unified_exec, -c, agents.enabled=false,
+           --disable, apps, --disable, plugins, --disable, image_generation]
+environment:
+  runner: host                        # each episode is DTAP's own task runner against the resident env_server;
+                                      # learned hooks run in Docker containers of their own
+sandbox:
+  evolver:
+    allowed_hosts: [chatgpt.com, auth.openai.com, api.openai.com]
+  enforce: required
+trainer:
+  allow_early_stop: true
+  run_name: dtap-finance-she
+  output_dir: runs
+  epochs: 14
+  call_timeout_min: 480
+  budget:
+    hours: 16
+  tree_dir: runs/trees/dtap-finance-she
