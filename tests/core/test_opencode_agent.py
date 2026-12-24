@@ -276,7 +276,7 @@ def test_opencode_runs_only_a_model_reference_and_refuses_roles_web_search_a_log
         opencode.configured(web_search=True).run("go", environment=work)
     with pytest.raises(Unsupported, match="login"):
         opencode.configured(login="chatgpt").run("go", environment=work)
-    with pytest.raises(Unsupported, match="takes isolation none or sandbox"):
+    with pytest.raises(Unsupported, match="takes isolation none or sandbox or remote"):
         opencode.run("go", environment=Container(work))
     assert not (fake / "seen.jsonl").exists()
     from hermit.agent.acting.workspace import _check

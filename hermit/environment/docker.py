@@ -38,7 +38,7 @@ import time
 
 from hermit.environment.base import Mount   # noqa: F401 (re-exported)
 
-DEFAULTS = {"image": ("HERMIT_CODEX_IMAGE", "hermit-codex:0.162.0"),
+DEFAULTS = {"image": ("HERMIT_CODEX_IMAGE", "hermit-codex:0.177.3"),
             "network": ("HERMIT_CODEX_NETWORK", "hermit-sandbox"),
             "proxy": ("HERMIT_CODEX_PROXY", "http://hermit-egress:3128")}
 CLAUDE_DEFAULTS = {"image": ("HERMIT_CLAUDE_IMAGE", "hermit-claude:2.1.318"),

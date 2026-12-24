@@ -44,6 +44,10 @@ each recipe's search/promotion settings are unchanged. The repeated `nvidia/` is
 
 ## Results
 
+The scores below predate the subagent restriction. On Codex 0.177.3, `--disable multi_agent`
+still exposes `spawn_agent` and `wait_agent` to GPT-6 Sol. The current
+[`run_nemotron_codex.yaml`](run_nemotron_codex.yaml) uses `-c agents.enabled=false` to remove both tools.
+
 For reference only, not a reported result: the learner ran without Hermit's sandbox (see below), which a reported
 result requires. Lightning with Codex roles on 186 TEST cases (18 clean, 168 injected), `max_iters: 25`, one
 evaluation repeat:

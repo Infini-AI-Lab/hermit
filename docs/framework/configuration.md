@@ -53,7 +53,7 @@ Use the same run name for training and evaluation. Unknown configuration keys ar
 | `agent.name` | A built-in agent (`react`, `codex`, `claude-code`, `pi`, `mini-swe-agent`, `opencode`, `dsh`, `hermes`, `answer`), `file.py:Class` for the task's own `Agent` subclass, or `file.py:function` for a plain `run(task, adapter)`. `pipeline.run` is the older spelling. |
 | `agent.concurrency` | Maximum concurrent task executions during rollout and evaluation. |
 | `agent.params` | The agent's settings: for a built-in agent its model, prompt and tools; for the task's own agent whatever it reads. |
-| `judge.path`, `judge.name` | Scoring module/file and function name; the default name is `score`. |
+| `judge.path`, `judge.name`, `judge.factory` | Scoring module/file and function name; the default name is `score`. With `factory: true` (host judges) the function is called once with `(config, pipeline)` and returns the judge. |
 | `template` | Built-in template such as `prompt-only@1.0`, or a directory with `.hermit/adapter.yaml`. |
 | `start_from` | Optional tag, commit, or adapter directory from the same template; defaults to the root. |
 | `evolver.name` | Built-in name or a path to an Evolver definition. |

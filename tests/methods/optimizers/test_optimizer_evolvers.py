@@ -141,6 +141,26 @@ def test_skillopt_learns_the_rules(tmp_path):
     assert evaluate(config, "final", log=lambda *_: None)["mean_score"] == 1.0
 
 
+def test_skillopt_reports_a_failed_validation_instead_of_rejecting_a_candidate_as_zero(tmp_path):
+    """Exercise the Trainer/tool/gate path: a judge exception is no evidence against the proposed skill."""
+    pytest.importorskip("skillopt")
+    config = make_run(tmp_path, "skillopt", {"analyst_workers": 1, "minibatch_size": 8,
+        "use_slow_update": False, "use_meta_skill": False, "promote_final": False, "total_steps": 1})
+    config.data["trainer"]["epochs"] = 1
+    config.data["data"]["step_size"] = 8
+    (tmp_path / "judge.py").write_text(JUDGE.replace(
+        'ok = output.output == "done"',
+        'ok = output.output == "done"\n    if ok: raise RuntimeError("temporary verifier failure")'))
+    _, model = train(config)
+    run = tmp_path / "runs/skillopt-toy"
+    [step] = [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines()]
+    assert model.calls > 0 and step["status"] == "failed" and step["changed"] is False
+    result = json.loads((run / "step_0001/step_result.json").read_text())
+    assert "validation" in result["summary"] and "judge_error" in result["summary"]
+    assert (run / "step_0001/output/candidate_skill.md").is_file()
+    assert "RULE_" not in (run / "checkout/ADAPTER.md").read_text()
+
+
 def test_optimizer_evolvers_need_validation_data(tmp_path):
     config = make_run(tmp_path, "gepa", {})
     config.data["data"]["val"] = None

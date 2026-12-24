@@ -7,6 +7,7 @@ Pick a recipe by the task and evaluation protocol. Recipes specify actual integr
 |---|---|---|---|
 | [OfficeQA](officeqa.md) | Gated dataset, parsed source pages, SkillOpt acting dependencies, model access | GEPA, SkillOpt, Harness², Continual Harness, ReHarness, Meta-Harness Adapter, ACE, AHE Adapter, RRSI Adapter, OPRO; direct chat or Codex harness | Skill optimization for a document agent in the SkillOpt paper's split, seed skill, and scoring |
 | [OfficeQA_harbor](officeqa_harbor.md) | Docker, Harbor, a ChatGPT login or a Claude subscription | No adapter (a baseline for methods) | The OfficeQA paper's prompt, scorer and full corpus in Harbor, with an explicit network allowlist |
+| [Harvey LAB](harvey_lab.md) | Docker, Harbor, LAB documents, solver login and judge API access | No adapter | Legal document delivery with a separate rubric verifier and scoring coverage |
 | [LIBERO to LIBERO-Pro](libero.md) | Python and episode records for analysis, a simulator for a new run | ASPIRE, RATs, RAX, RHO, CaP-Agent0 | Test robot programs after objects move or goals change |
 | [MuSiQue](musique.md) | Prepared MuSiQue-Ans data, model access | GEPA | Answer two- to four-hop questions with isolated single-hop questions across splits |
 | [AgentDojo](agentdojo.md) | Pinned official checkout, frozen payload logs, Docker, model access | SHE, EvoSafeHarness | Matched victim and grouped frozen TEST comparison; native utility/ASR and explicit error denominators |
@@ -17,6 +18,12 @@ Pick a recipe by the task and evaluation protocol. Recipes specify actual integr
 
 Before a recipe, the offline [Quick Start](../get-started/quickstart.md) and
 [First real-model training](../get-started/first-model.md) run the same loop without benchmark assets.
+
+```{toctree}
+:hidden:
+
+harvey_lab
+```
 
 ## Where the files are
 

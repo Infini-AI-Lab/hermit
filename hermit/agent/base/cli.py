@@ -63,6 +63,8 @@ Settings (given once; `configured(...)` for a call's own):
                     memory files, `@` mentions left as text, and a session that reports otherwise has failed. Pi: no
                     tools, no MCP, no extensions, skills, prompt templates or context files, and a session that runs a
                     tool has failed
+  strict_reply      a chat endpoint over this agent refuses the reply of a session that failed or used tools; Claude
+                    Code: also one that stopped before its turn ended; Codex on a login: a lost sign-in is reported
   Claude Code only: output_format (stream-json, or json: one result object), allowed_tools (its --tools; empty: none),
   persist_session (false: --no-session-persistence), system_prompt (in place of its own; written to a file in the
   home), append_system_prompt (a long one goes the same way), effort, permission_mode, usage_credits (true: sessions on
@@ -80,7 +82,9 @@ Settings (given once; `configured(...)` for a call's own):
   OpenCode only: provider (its config's provider for the bound model, from the binding: Binding.opencode_provider;
   required: OpenCode runs a model reference and takes no login), append_system_prompt (an instructions file in the
   home), effort (the model's reasoningEffort), skills (the only skills the session may load: the deployment's; none
-  by default). OpenCode takes no roles, has no web search and runs under isolation none or sandbox.
+  by default). OpenCode takes no roles, has no web search and runs under isolation none, sandbox or remote.
+  Remote OpenCode needs a provisioned 2.2 release binary (bin, or on the image's PATH); Harbor's npm installer
+  targets 1.x. A version pin is checked before the session starts.
   DeepSeek Harness (dsh) only: provider (its pi-ai route for a bound model, from the binding: Binding.dsh_provider),
   image_input (as Pi's), effort (the default model's reasoningEffort; YAML's bare `off`, a boolean, is `off`: dsh
   then asks a bound model for no reasoning level, which leaves its server's default, and turns thinking off on its
@@ -104,7 +108,7 @@ this machine), sandbox (Sandboxed: inside the run's hermit.sandbox.Sandbox), con
 of its own, its settings image, network, proxy: hermit.environment.docker, where the CLI's own sandbox holds the
 session's commands: Codex's `codex_sandbox`, Claude Code's CLAUDE_SANDBOX) or remote (an environment that runs the
 CLI where it runs its commands, through its `exec`: a task's Harbor environment, hermit.environment.harbor). In a
-remote environment (Codex and Claude Code) the
+remote environment (Codex, Claude Code and OpenCode) the
 session's home is rendered here and uploaded to `remote_home` there, the CLI is the environment's (`bin`, else
 installed by the environment's own installer when it has none), the command runs from the workspace with the prompt
 on its stdin where the CLI reads it there, and the stream is its output. A secret the CLI reads from a descriptor
@@ -151,8 +155,8 @@ from hermit.agent.base.interface import BaseAgent, Limits, Mount, Result, Unsupp
 from hermit.agent.base.records import (parse_claude, parse_codex, parse_dsh, parse_hermes, parse_mini_swe_agent,
                                        parse_opencode, parse_pi, price_usage)
 from hermit.agent.base.tool import Tool
-from hermit.agent.base.trajectory import (claude_steps, codex_steps, dsh_steps, events, hermes_events, hermes_steps,
-                                          mini_swe_agent_steps, opencode_steps, pi_steps)
+from hermit.agent.base.trajectory import (claude_steps, codex_own_notice, codex_steps, dsh_steps, events, hermes_events,
+                                          hermes_steps, mini_swe_agent_steps, opencode_steps, pi_steps)
 from hermit.agent.model.backends import CLAUDE_ENV
 
 ISOLATIONS = ("none", "sandbox", "container", "remote")
@@ -172,6 +176,7 @@ UNAVAILABLE = re.compile(r"unexpected status (?:429|5\d\d)|exceeded retry limit|
                          r"error response from daemon|cannot connect to the docker daemon|"
                          + re.escape(container.MISSING), re.I | re.M)
 CODEX_HOME_SETTINGS = ["features.shell_snapshot = false",          # a snapshot would bring back the whole environment
+                       "features.omit_skill_descriptions = false",  # keep the adapter's skill descriptions in the prompt
                        "sandbox_workspace_write.network_access = false", 'approval_policy = "never"']
 # What would send a session on `login: claude` to another bill or host. The CLI takes any of these over the token, and
 # in print mode without asking. They are dropped from the session's environment; a workspace's or a session's own
@@ -377,7 +382,7 @@ def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url
     if settings.get("login") == "chatgpt":
         lines += ['forced_login_method = "chatgpt"', *codex_login.config_lines()]
     if roles:
-        lines.append("features.multi_agent = true")
+        lines.append("agents.enabled = true")
     lines += ["", "[shell_environment_policy]", f'inherit = "{settings.get("shell_env") or "core"}"',
               'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]']
     if tools_url:
@@ -618,6 +623,9 @@ class CliAgent(BaseAgent):
     def adjust_usage(self, home: Path, handle, usage: list, resumed: bool) -> list:
         """This call's usage from what the stream reported (unchanged, for a CLI that reports each call's own)."""
         return usage
+
+    # Session files needed by adjust_usage in addition to the event stream, relative to the CLI home.
+    remote_usage_files: tuple[str, ...] = ()
 
     # Without isolation, a mount inside the workspace is a link to its source (`_link`); a CLI whose searches do not
     # follow links (Claude Code's Glob and Grep and dsh's glob and grep run ripgrep without --follow; `grep -r` and
@@ -1194,6 +1202,7 @@ class CliAgent(BaseAgent):
                 raise RuntimeError(f"{self.name}: the sign-in could not be removed from the environment: "
                                    f"{gone.output[-300:]}")
 
+        prior_settings = self.settings
         try:
             with held(lambda: self._sign_in(home), take_back, remove) as copied:
                 env = {k: os.path.expandvars(str(v)) for k, v in (s.get("env") or {}).items()}   # $KEY_VAR -> the key
@@ -1236,7 +1245,15 @@ class CliAgent(BaseAgent):
                 stream.write_text(raw, encoding="utf-8")
                 with contextlib.suppress(Exception):         # a session that wrote none: the stream's last message
                     environment.download(str(remote_home / "last_message.txt"), last_file)
+                for relative in self.remote_usage_files:
+                    target = home / relative
+                    _session_output(target, (home,))       # no link a previous session left in the local home
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.unlink(missing_ok=True)          # a failed download must never reuse older totals
+                    with contextlib.suppress(Exception):   # a cut-off session may have only stream usage
+                        environment.download(str(remote_home / relative), target)
         finally:
+            self.settings = prior_settings
             self._remote_home = None
         said = self.outcome(raw, stream, last_file)
         said["failed"] = said.get("failed", False) and not timed_out
@@ -1319,14 +1336,14 @@ class Codex(CliAgent):
 
     @classmethod
     def errors(cls, event):
-        """`error`, `turn.failed` and an `error` item."""
+        """`error`, `turn.failed` and an `error` item, less an older release's notice of a setting of Hermit's own."""
         kind, item = event.get("type"), event.get("item") if isinstance(event.get("item"), dict) else {}
         if kind == "error":
             return [str(event.get("message") or "")]
         if kind == "turn.failed":
             error = event.get("error")
             return [str(error.get("message") if isinstance(error, dict) else error or "")]
-        if kind == "item.completed" and item.get("type") == "error":
+        if kind == "item.completed" and item.get("type") == "error" and not codex_own_notice(item):
             return [str(item.get("message") or "")]
         return []
 
@@ -1362,8 +1379,9 @@ class Codex(CliAgent):
                 *(["-m", s["model"]] if s.get("model") else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
                 *(["--dangerously-bypass-hook-trust"] if hooks else []),
-                *(["--enable", "multi_agent"] if roles else []), *(s.get("args") or []),
-                *(["resume", str(session)] if session else []), *(["-"] if s.get("stdin") else [prompt])]
+                *(["-c", "agents.enabled=true"] if roles else []), *(s.get("args") or []),
+                *(["resume", str(session)] if session else []),
+                *(["-"] if s.get("stdin") else ["--", prompt])]      # a prompt may begin with a dash
 
     def outcome(self, raw, stream, last_file):
         notes, done = self.notices(raw), self.served(raw)
@@ -1380,6 +1398,9 @@ class Codex(CliAgent):
                         rejected=bool(rejected))
             if rejected:                                 # what session_verdict reads: Codex's own failure
                 said["failure"] = rejected[:600]         # what refused it, its status first (the runner's head)
+        elif not done and self.settings.get("strict_reply") and self.settings.get("login") == "chatgpt":
+            from hermit.agent.base.codex_stream import codex_signin_lost
+            said["login_failed"] = codex_signin_lost(raw)
         return said
 
 
@@ -1544,6 +1565,8 @@ class Claude(CliAgent):
         elif s.get("text_only") and (init.get("tools") or init.get("mcp_servers")):
             problem = "the session was to have no tools, and it reported some"
             done = False
+        elif done and s.get("strict_reply") and result_.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+            problem, done = "the session did not finish with a text reply", False
         limit = not done and (api_error == "usage_limit_reached" or (bool(CLAUDE_LIMIT.search(said))
                                                                      and "not your usage limit" not in said.lower()))
         auth = not done and not limit and (kind in CLAUDE_LOGIN_LOST or bool(CLAUDE_AUTH.search(said)))
@@ -2071,9 +2094,28 @@ class OpenCode(CliAgent):
     provider could not serve, is read from its own error event (`outcome`)."""
     name = backend = program = "opencode"
     label = "OpenCode"
+    isolations = ("none", "sandbox", "remote")
+    remote_usage_files = ("data/opencode/opencode.db",)
     home_var, user_folder = "XDG_DATA_HOME", ".local/share"
     home_files = ("auth.json",)        # its sign-in (under XDG_DATA_HOME/opencode), never copied: _sign_in
     turn_done = "step_finish"
+
+    def _remote_program(self, environment):
+        # Harbor 0.25's npm installer targets OpenCode 1.x, not the 2.2 release binary used by this Base Agent.
+        # Use a binary already in the image or mounted by the caller, rather than silently installing another CLI.
+        program = self.settings.get("bin")
+        if not program:
+            found = environment.exec(["bash", "-c", REMOTE_PATH + "command -v opencode"], timeout=60)
+            program = found.output.strip()
+            if found.code != 0 or not program.startswith("/") or "\n" in program:
+                raise Unsupported("OpenCode 2.2 must be installed in the remote image or mounted as `bin`")
+        version = environment.exec([str(program), "--version"], timeout=60)
+        found = re.search(r"\bv?(\d+\.\d+\.\d+)\b", version.output)
+        pinned = self.settings.get("version")
+        if version.code != 0 or not found or not found[1].startswith("2.2.") or (pinned and found[1] != str(pinned)):
+            raise Unsupported(f"remote OpenCode requires {pinned or '2.2.x'}; install or mount that release as `bin`")
+        # Resolve before changing HOME: the session's empty HOME has no installer's .nvm/nvm.sh.
+        self.settings = {**self.settings, "bin": program}
 
     def home_env(self, home):
         """Every variable OpenCode reads goes here, so that it passes the sandbox's filter: its HOME and XDG folders,

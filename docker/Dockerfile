@@ -14,7 +14,7 @@ ARG BASE=ubuntu:24.04
 FROM ${BASE}
 ARG UID=1000
 ARG GID=1000
-ARG CODEX_VERSION=0.164.0
+ARG CODEX_VERSION=0.177.3
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv python3-pip git bubblewrap curl \
@@ -43,7 +43,10 @@ RUN if [ -n "$CODEX_VERSION" ]; then \
         && curl -fsSL "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-x64.tgz" \
             | tar -xz --strip-components 1 -C /usr/local/lib/codex \
         && ln -s /usr/local/lib/codex/vendor/x86_64-unknown-linux-musl/bin/codex /usr/local/bin/codex \
-        && codex --version; \
+        && test -x /usr/local/lib/codex/vendor/x86_64-unknown-linux-musl/codex-path/rg \
+        && test -x /usr/local/lib/codex/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap \
+        && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}" \
+        && rm -rf /root/.codex; \
     fi
 
 # The containers' user, with the host user's ids (offline.sh passes --user too): the base image's `ubuntu` goes

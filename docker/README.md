@@ -93,8 +93,8 @@ the bind mounts. The containers are not privileged, have no Docker socket and ar
 The container's Python is `/opt/venv/bin/python` (Ubuntu's 3.12 with `pyproject.toml`'s pinned dependencies, its
 `test` and `skillopt` extras, openai, huggingface_hub and uv; `/opt/venv/pip-freeze.txt` records the versions);
 `run` sets `MW_FRAMEWORK_PYTHON` to it, so the launchers use it instead of the checkout's `.venv`. `hermit` is on
-`PATH`. The Codex CLI (the learner of the `prompt_only` and `mwm` examples) is in the image, release `CODEX_VERSION`
-of the Dockerfile (`CODEX_VERSION= docker/offline.sh build` leaves it out). hermit itself is not installed in the
+`PATH`. The image includes the Linux x64 Codex CLI for the `prompt_only` and `mwm` learners.
+The Dockerfile defaults to `CODEX_VERSION=0.177.3` (`CODEX_VERSION= docker/offline.sh build` leaves it out). hermit itself is not installed in the
 image; `hermit_dist.py` registers the distribution's metadata (pip finds it). Every sandbox shows `/opt/venv` as
 installed: what it holds is what sandboxed code can import.
 

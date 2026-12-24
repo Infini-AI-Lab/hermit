@@ -609,8 +609,18 @@ def bindings_of(data: dict, evolver_params: dict | None = None) -> list[tuple[st
 # ---- checks -----------------------------------------------------------------------------------------------------
 
 def problems_of(binding: Binding, api: str) -> list[str]:
-    """What stops a consumer before any request: a dialect the backend does not serve, a key that is not set."""
+    """Check the selected endpoint, dialect and credentials without making a request."""
     out = []
+    url = binding.backend.messages_root if api == "messages" else binding.base_url
+    try:
+        target = urlsplit(url)
+        # Clients append paths to this root. Even an empty query or fragment swallows the suffix.
+        valid = (target.scheme in ("http", "https") and target.hostname and target.port != 0
+                 and "?" not in url and "#" not in url and not any(c.isspace() for c in url))
+    except ValueError:  # malformed IPv6 or port, whose text may contain private settings
+        valid = False
+    if not valid:
+        out.append(f"backend {binding.backend.name!r} needs an HTTP or HTTPS URL without a query or fragment")
     if not binding.serves(api):
         hint = {"responses": "Codex speaks the OpenAI Responses API only (wire_api=\"chat\" was removed): serve the model "
                              "from a backend with `responses` among its apis (vLLM and SGLang serve /v1/responses) "
@@ -634,8 +644,8 @@ def warnings_of(binding: Binding, api: str) -> list[str]:
     return out
 
 
-# Codex (0.162 and later) groups its sub-agent tools and every MCP server's tools as `namespace` tools in each
-# Responses request; a server that rejects the type fails every Codex session (vLLM 0.31's gpt-oss path does).
+# Probe the namespace in the Responses tools list used by Codex for MCP servers. Codex 0.177.3 can also
+# send namespaces in an additional_tools input item in code mode, which this probe doesn't exercise.
 CODEX_NAMESPACE_TOOL = {"type": "namespace", "name": "mcp__probe", "description": "Tools of the probe's MCP server.",
                         "tools": [{"type": "function", "name": "noop", "description": "Does nothing.", "strict": False,
                                    "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}]}

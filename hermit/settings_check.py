@@ -160,7 +160,7 @@ def run_check(config: Config, *, probe: bool = True, log=print) -> bool:
             probe_pipeline, close = agent_pipeline(config, "check", records=None)
             judge = judge_for(config, probe_pipeline)
             environments = task_environments(config)
-        except Exception as exc:
+        except (Exception, LoginFailed) as exc:     # a judge on a login may miss its sign-in (a SystemExit)
             close()                  # what was started before the error
             probe_pipeline, close = None, (lambda: None)
             record = {"status": "error", "error": f"the check sandbox: {exc}", "judge": {"score": 0.0},

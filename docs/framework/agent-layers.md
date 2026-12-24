@@ -261,7 +261,7 @@ agent:
     answer: ../utils/task.py:answer
   model: {name: gpt-6-luna, login: chatgpt, effort: medium}           # Layer 1
   codex: {web_search: false, timeout_s: 3600}         # Layer 2
-environment: {image: "officeqa-codex:0.164.0"}         # where it runs: a container of its own
+environment: {image: "officeqa-codex:0.177.3"}         # where it runs: a container of its own
 
 evolver:
   name: meta_harness_adapter                           # Layer 3
@@ -338,7 +338,7 @@ Configurations that name an agent, an Evolver or a template (`agent.name: codex`
 | `isolation`, `sandbox`, `container` in a Base Agent's settings | the environment: `Sandboxed(path, sandbox=box)`, `Container(path, settings={...})`; given as settings, refused |
 | `make("direct", settings, model)`, `hermit.agent.base.direct` | `Direct(settings, model)`, `hermit.agent.model.direct` (Layer 1); `make("direct")` is refused |
 | `hermit.agent.base.container` | `hermit.environment.docker` |
-| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, OpenCode, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
+| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, OpenCode, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
 | `Mount`, `Limits` from `hermit.agent.base.interface` | `hermit.environment` (still importable from the interface) |
 | a benchmark's own copy of the tool loop | a `ReactAgent` subclass with `@tool` methods and hooks |
 | `@tool(description, parameters)` | also `@tool` alone: the description from the docstring, the schema from the signature |

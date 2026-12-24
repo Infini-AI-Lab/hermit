@@ -33,8 +33,8 @@ task through its benchmark seam. Each step hands the step's task to `harness2.co
 1. the reference execution is the Trainer's rollout of the starting adapter H0 on this task;
 2. an INV editor session (how the agent works: tool use, procedure, completion) and a DOM editor session (what a
    practitioner knows) each edit a copy of H0; each candidate is executed on the same task through `run_agent` (on a
-   step of a multi-step Harbor task that run is out of its turn in the Trainer's own stream and ends `stream_order`,
-   score 0: a stream of them trains with a method that learns from the Trainer's own rollouts,
+   step of a multi-step Harbor task that run has no turn in that task's stream and ends `stream_order`, unscored: a
+   stream of them trains with a method that learns from the Trainer's own rollouts,
    [Known limitations](../reference/compatibility.md#known-limitations));
 3. a composer session reads the reference and both probes and writes one harness; its execution on the same task
    is the task's deliverable (at `k > 1`, k compositions and a blind selection among their deliverables);
@@ -64,8 +64,9 @@ An acting agent deploys the tree as `hermit deploy` does: the template's `export
 subagents and the hooks, so they are connected to Codex's own places (`.codex/skills/`, `.codex/agents/`,
 `.codex/hooks.json`, each hook's command run from the workspace's copy of the tree under `hermit/harness2-codex/`),
 `AGENTS.md` holds `ADAPTER.md` (the tree's `AGENTS.md`) and names the rest of the copy, `scripts/` included, and the
-session runs with `--dangerously-bypass-hook-trust` so the hooks fire (a user of `hermit deploy` trusts them before
-they run). Upstream's `codex_root` install put the tree at the workspace root instead; the paths in `AGENTS.md` are
+acting agent trusts the deployed workspace for the session and passes `--dangerously-bypass-hook-trust`.
+Codex 0.177.3 skips hooks in an untrusted project even with this flag. After `hermit deploy`, review and trust both
+the project and its hooks. Upstream's `codex_root` install put the tree at the workspace root instead; the paths in `AGENTS.md` are
 now relative to `hermit/harness2-codex/`, which it says. The OfficeQA agent does this in a Docker
 container per session ([example](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/officeqa/harness2_stream)); the trajectory is the `codex exec
 --json` event stream, rendered by upstream's own Codex renderer. On OfficeQA's 172 test questions as one stream, with
