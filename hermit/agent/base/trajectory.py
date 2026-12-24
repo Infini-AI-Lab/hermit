@@ -65,6 +65,18 @@ def events(path: Path) -> list[dict]:
     return out
 
 
+# What Codex 0.162 to 0.165 say, twice a session, of the one setting Hermit writes that they do not know
+# (cli.CODEX_HOME_SETTINGS): no error of the session's, nor of the user's configuration. A notice that names another
+# setting, alone or beside that one, is kept.
+CODEX_OWN_SETTING = re.compile(r"Codex is ignoring 1 unrecognized configuration setting\b[^`]*"
+                               r"`features\.omit_skill_descriptions` is ignored\.\s*")
+
+
+def codex_own_notice(item: dict) -> bool:
+    """Whether an `error` item is an older Codex's notice of a setting of Hermit's own (CODEX_OWN_SETTING)."""
+    return item.get("type") == "error" and bool(CODEX_OWN_SETTING.fullmatch(str(item.get("message") or "")))
+
+
 def codex_steps(stream: list[dict]) -> list[Step]:
     """Codex's events: completed items (reasoning, messages, commands, file changes, MCP tool calls with their
     arguments, and their result as the step's `output`, which `text` does not print, web searches, to-do lists,
@@ -112,7 +124,7 @@ def codex_steps(stream: list[dict]) -> list[Step]:
                                                        "prompt": item.get("prompt"), "status": item.get("status")},
                                                       ensure_ascii=False),
                               output=json.dumps(item.get("agents_states") or {}, ensure_ascii=False, default=str)))
-        elif t == "error":
+        elif t == "error" and not codex_own_notice(item):
             steps.append(Step("error", str(item.get("message") or "")))
     return steps
 

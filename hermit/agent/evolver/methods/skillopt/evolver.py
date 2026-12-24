@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -487,17 +488,40 @@ class SkillOptEvolver(Evolver):
 
     # ---------- helpers ----------
     def _validate(self, ctx, skill: str, st: dict) -> tuple[float, float]:
-        """(hard, soft) of a skill on the validation tasks, cached by the skill's hash."""
+        """(hard, soft) on the complete validation set; cache only fully scored batches.
+
+        run_agent retains a placeholder score on judge/infrastructure failures. Such a batch has no candidate
+        score: fail the step without caching it, so a later call can retry. A benchmark-scored actor error or
+        timeout still counts (status ok, outcome agent_error/timeout); dropping it would shrink the denominator.
+        """
         from skillopt.utils import compute_score, skill_hash
 
         key = skill_hash(skill)
         if key not in st["cache"]:
             p = ctx.params
             ids = [json.loads(l)["id"] for l in (ctx.access.validation / "tasks.jsonl").read_text().splitlines() if l]
+            if not ids or len(set(ids)) != len(ids):
+                raise RuntimeError("SkillOpt validation requires nonempty, distinct task IDs")
             adapter = self._write(ctx.workspace.scratch / "validation", ctx, {p.get("file", "ADAPTER.md"): skill})
             rows = ctx.tools["run_agent"](task_ids=ids, adapter=str(adapter))["results"]
-            st["cache"][key] = list(compute_score([rollout_result(r, {}, float(p.get("success_score", 1.0)))
-                                                   for r in rows]))
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or \
+                    len(rows) != len(ids) or {r.get("id") for r in rows} != set(ids):
+                raise RuntimeError("SkillOpt validation did not return exactly one result per requested task; "
+                                   "no score was cached")
+            for row in rows:
+                outcome = row.get("outcome") or {}
+                if row.get("status") != "ok" or outcome.get("status") == "infra":
+                    raise RuntimeError(f"SkillOpt validation task {row['id']!r} was not scored "
+                                       f"(status={row.get('status')}, outcome={outcome.get('status')}, "
+                                       f"cause={outcome.get('failure_cause')}); no score was cached")
+            try:
+                results = [rollout_result(r, {}, float(p.get("success_score", 1.0))) for r in rows]
+                scores = [float(r["judge"]["score"]) for r in rows] + [r["soft"] for r in results]
+                if not all(math.isfinite(score) for score in scores):
+                    raise ValueError("a score is not finite")
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise RuntimeError(f"SkillOpt validation has an invalid score ({exc}); no score was cached") from exc
+            st["cache"][key] = list(compute_score(results))
         return tuple(st["cache"][key])
 
     @staticmethod

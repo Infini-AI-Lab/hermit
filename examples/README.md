@@ -1,9 +1,11 @@
 # Examples
 
-Each folder is one task, except [`cap_harness/`](cap_harness/), the engine that Robosuite and LIBERO run on (RoboDojo's
-simulator service builds on it too), and [`claude_subscription/`](claude_subscription/), the configs of the Claude
-subscription guide. Inside a task's folder the three things a task owner provides are kept apart, and the configs of
-every method that has been run on the task sit beside them:
+Most folders contain one task. [`web/`](web/) holds three evaluation-only benchmarks. Three folders support other examples.
+[`cap_harness/`](cap_harness/) provides the execution engine for Robosuite and LIBERO and supports RoboDojo's
+simulator service. [`claude_subscription/`](claude_subscription/) contains the Claude subscription configs.
+[`math_grading/`](math_grading/) provides data checks, answer extraction and grading for the math benchmarks.
+
+Each task keeps its benchmark, agent and tests alongside the configs for the methods that use them.
 
 ```text
 examples/<task>/
@@ -33,16 +35,20 @@ reports them. Included trained adapters have a `.hermit/CARD.md`.
 
 | Folder | Task | Agent | Methods |
 |---|---|---|---|
+| [AIME](aime/) | 2025 or 2026, 30 problems per year, four attempts each. Exact integer accuracy | Codex or Claude Code | [No adapter](aime/baseline/) |
 | [`officeqa/`](officeqa/) | OfficeQA Full in the SkillOpt paper's setting: questions about U.S. Treasury Bulletins, its 50 / 24 / 172 split, exact match | `OfficeQAAgent`: SkillOpt's own rollout, GLM 5.3 Flash, in direct chat or SkillOpt's Codex harness; a second results column with Codex + GPT-5.6-Luna acting and learning on a ChatGPT login (`*_luna.yaml`) | [`gepa`](officeqa/gepa/), [`skillopt`](officeqa/skillopt/), [`harness2_stream`](officeqa/harness2_stream/) (Harness², the paper's per-question protocol, with Codex as the acting agent), [`continual_harness`](officeqa/continual_harness/) (Continual Harness, Codex as the acting agent), [`reharness`](officeqa/reharness/) (ReHarness, Codex as the acting agent), [`meta_harness_adapter`](officeqa/meta_harness_adapter/) (Meta-Harness Adapter, Codex as the acting agent), [`ace`](officeqa/ace/) (ACE, Codex + GPT-5.6-Luna), [`ahe_adapter`](officeqa/ahe_adapter/) (AHE Adapter, Codex as the acting agent), [`rrsi_adapter`](officeqa/rrsi_adapter/) (RRSI Adapter, Codex + GPT-5.6-Luna acting and learning) |
 | [`clbench_database/`](clbench_database/) | The CL-Bench database exploration stream (accuracy) | `CLBenchDatabaseAgent`: metaworld's host seat in CL-Bench's loop | [`prompt_only`](clbench_database/prompt_only/), [`mwm`](clbench_database/mwm/), [`reharness`](clbench_database/reharness/) |
 | [`hotpotqa/`](hotpotqa/) | HotpotQA's distractor setting on the GEPA paper's questions: ten paragraphs and a two-hop question, 150 / 300 / 300 split, exact match | `react` with no tools, GLM 5.3 Flash, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`) | [`gepa`](hotpotqa/gepa/) |
 | [`clbench_poker/`](clbench_poker/) | The CL-Bench exploitable-poker stream (bb/hand) | `CLBenchPokerAgent` | [`prompt_only`](clbench_poker/prompt_only/), [`mwm`](clbench_poker/mwm/), [`reharness`](clbench_poker/reharness/) |
+| [MATH-500](math500/) | 500 problems, four attempts each. Model-graded accuracy | Codex or Claude Code subscription, optional external judge | [No adapter](math500/baseline/) |
 | [`servelearnbench/`](servelearnbench/) | A ServeLearnBench scenario: serving stream, per-window tests | `ServeLearnBenchAgent`: the benchmark's own loop | [`prompt_only`](servelearnbench/prompt_only/), [`mwm`](servelearnbench/mwm/) |
 | [`robosuite/`](robosuite/) | The Robosuite tasks of ASPIRE's Code-as-Policy harness: development and held-out seeds, task success | Codex writing the program, GLM 5.3 Flash, on the [`cap_harness/`](cap_harness/) engine (ASPIRE's robot execution engine in its own venv through `bin/sim`), with a method's own session (ASPIRE's fix-loop subagent and verifier) | [`aspire`](robosuite/aspire/) |
 | [`libero/`](libero/) · [Pro results](libero/#results) | Train on LIBERO and test robot programs after objects move or goals change | Claude Code with Opus 5.5 for the seven reported runs | [Untrained baseline](libero/#success-rates), [RAX with and without perception](libero/rax/), [RHO](libero/rho/), [ASPIRE](libero/aspire/), [CaP-Agent0](libero/cap_agent0/), [RATs](libero/rats/) |
 | [`robodojo_sim/`](robodojo_sim/) | RoboDojo-Sim's forty-two bimanual manipulation tasks: a program that controls the robot, developed on one layout set and scored on two others, task success (a first implementation: its smoke run on the real simulator, no training run yet) | Codex writing `policy.py` (`utils/agent/task.py`), GLM 5.3 Flash, RoboDojo evaluating it as an XPolicyLab policy whose program runs in a sandbox of its own | [`prompt_only`](robodojo_sim/prompt_only/) |
+| [LiveMathBench](livemathbench/) | 100 English questions from 202505, four attempts each. Model-judged accuracy and G-Pass@k | Codex or Claude Code subscription, optional external judge | [No adapter](livemathbench/baseline/) |
 | [`agentdyn/`](agentdyn/) | AgentDyn's frozen benign and injected cases (Shopping, GitHub, DailyLife), clean utility and attack success rate | `bridge.py:run`: AgentDyn's native agent loop, with the defense bundle's hooks around every tool call | [`evosafe`](agentdyn/evosafe/) (EvoSafeHarness) |
 | [`agentdojo/`](agentdojo/) | Official banking, Slack, travel and workspace suites; frozen 57/54/406 local protocol, native utility/ASR and errors | `task.py:run`: native AgentDojo loop through the shared AgentDyn supervised runtime | [`evosafe`](agentdojo/evosafe/), [`she`](agentdojo/she/), completed Lightning/Codex reference comparisons |
+| [`web/`](web/) | BrowseComp (1,266 questions), DeepSearchQA (900) and WebShop (500 goals): accuracy, F1 and fully correct rate, simulator reward | Codex with hosted web search, or the simulator's client | [No adapter](web/) |
 
 ## Harbor benchmarks
 
@@ -70,6 +76,8 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | [`deepswe/`](deepswe/) | 113 long-horizon engineering tasks of DeepSWE v1.1 (Python, TypeScript, Go, JavaScript, Rust), 90 min each; the agent's commits graded in a verifier container of their own | pass@1 | no adapter, each task once | nothing trains (held-out evaluation data): Terminal-Bench 2.0's final AHE adapter, frozen, against AHE's seed, as for SWE-bench Verified |
 | [`labbench/`](labbench/) | 181 FigQA figure questions | accuracy | no adapter, the 127 test questions | [`skillopt`](labbench/skillopt/), as for AlgoTune |
 | [`officeqa_harbor/`](officeqa_harbor/) | 246 questions about U.S. Treasury Bulletins, in the OfficeQA paper's evaluation | the OfficeQA scorer at a 0.0% relative error | Codex with no adapter (50 train, 24 validation, 172 test): the 2026-11-25 run scored 58.1% on all 172 test questions and 43.0% on its 93 OfficeQA Pro questions, before the verifier update for interrupted turns | none yet |
+| [`harvey_lab/`](harvey_lab/) | 300 of Harvey LAB v1.4.0's 2,010 legal matters (60 train, 30 validation, 210 test), up to an hour each; documents delivered as files | LAB's rubric: all criteria passed, by one judge or the mean of two | Codex or Claude Code with no adapter | none yet |
+| [`workbuddy_bench/`](workbuddy_bench/) | WorkBuddy v1.0 Code 80, Office 50, Web 70, Security 60 (51 single-step and 9 two-step tasks) | Tencent CompositeVerifier for Code/Office/Web; task-native deterministic Security scorers | Codex with GPT-6-Luna on Code/Office/Web; real OpenCode smoke; [validation and limitations](workbuddy_bench/VALIDATION.md) | Code [`skillopt`](workbuddy_bench/code/skillopt/run.yaml), custom seed-42 split; frozen one-task validation recheck after fixing invalid-score caching, no efficacy claim |
 
 **What a machine needs.**
 
@@ -115,7 +123,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 
 ```bash
 python -m hermit.harbor.dataset prepare examples/<folder>/utils/benchmark.yaml   # once: download, check the lock
-                                                                   # (officeqa_harbor: utils/prepare.py)
+                                                                   # (officeqa_harbor, harvey_lab: utils/prepare.py)
 hermit eval  --config examples/<folder>/baseline/codex.yaml --adapter none      # the baseline
 hermit train --config examples/<folder>/<method>/smoke_codex.yaml               # the method on two tasks
 hermit eval  --config examples/<folder>/<method>/smoke_codex.yaml --adapter final
@@ -167,6 +175,7 @@ table. An AHE run also sends back its best iteration's in-sample pass@1, numbers
 | `swebench_pro_v2` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 642 | 50 min |
 | | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 642 | |
 | | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 642 | |
+| `harvey_lab` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 210 | 1 h, and the grading |
 | `deepswe` | baseline | `hermit eval --config baseline/<p>.yaml --adapter none` | 113 | 90 min |
 | | AHE's seed | `... --adapter "$PWD/hermit/adapter/templates/ahe"` | 113 | |
 | | transfer | `... --adapter "$PWD/<export>"`, after Terminal-Bench 2.0's AHE run | 113 | |

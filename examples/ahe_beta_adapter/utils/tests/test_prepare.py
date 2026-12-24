@@ -110,6 +110,9 @@ def test_rows_hold_no_persona_and_one_step_is_one_round(tmp_path):
     assert data["step_size"] == 2 and data["shuffle"] is False and data["test"] == "rows-final-round.txt"
     assert (root / "rows-train.txt").read_text().split() == ["r01-s00-t0", "r01-s01-t1"]
     assert agent["name"].endswith("utils/user.py:UserCodexAgent") and agent["params"]["base"] == "codex"
+    smoke = Config.load(EXAMPLE / "smoke/run.yaml")["agent"]["params"]
+    assert agent["params"]["version"] == smoke["version"]
+    assert agent["params"]["bin"] == smoke["bin"] == "/opt/hermit-codex/bin/codex"
     user = agent["params"]["user"]
     assert user["simulate"] == "ahe_user:simulate" and user["assignments"] == "assignments.json"
     assert user["params"]["model"] == {"cli": "codex", "model": "gpt-5.6-luna", "login": "chatgpt", "effort": "low",

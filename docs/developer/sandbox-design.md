@@ -153,8 +153,8 @@ the run's sandbox is on.
 
 A model only a CLI reaches (`llm: {cli: codex}` or `{cli: claude}`, the run's `llm` tool for GEPA, SkillOpt, ACE and
 the like; an acting pipeline's `agent.params.model: {cli: ...}`) runs each call as one session in a sandbox of its own
-(`isolation: sandbox`, the default; role `llm`, an acting pipeline's `agent-model`; `cli_sandbox` in
-`hermit/isolate.py` builds both): its empty workspace and home writable, its model's hosts (a ChatGPT login's,
+(`isolation: sandbox`, the default; role `llm`, an acting pipeline's `agent-model`, a math benchmark's judge
+`math-judge`; `cli_sandbox` in `hermit/isolate.py` builds them): its empty workspace and home writable, its model's hosts (a ChatGPT login's,
 `api.anthropic.com` for a Claude login) through a proxy of its own, its key or the login's token, nothing of the run. A
 Codex session is an agent that can run commands; a Claude Code session has no tools and can only reply.
 `isolation: container` gives it a container instead.

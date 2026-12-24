@@ -155,6 +155,8 @@ def validate(config) -> None:
     mode = judge.get("mode") or "host"
     if mode not in JUDGE_MODES:
         raise ValueError(f"judge.mode must be one of {list(JUDGE_MODES)}, not {mode!r}")
+    if judge.get("factory") and mode != "host":
+        raise ValueError("judge.factory requires judge.mode: host")
     for key in ("tests", "collect"):
         if judge.get(key) is not None and not isinstance(judge[key], list):
             raise ValueError(f"judge.{key} must be a list")
@@ -742,14 +744,15 @@ class ContainerAgent:
 
 def cli_sandbox(spec: dict, *, records: Path | None = None, enabled: bool = True, enforce: str = "required",
                 probe_absent=(), role: str = "llm") -> tuple[Sandbox | None, AllowlistProxy | None]:
-    """(the sandbox every session of a model only a CLI reaches runs in, its allowlist proxy or None): the run's `llm:
-    {cli: ...}` (role llm, the Trainer's) and an acting pipeline's `agent.params.model: {cli: ...}` (role agent-model,
-    agent_pipeline's). Each session sees its empty workspace and home (granted per call) and nothing of the run, holds
-    its model's key variable, and reaches only its model: its provider's hosts or its login's, through a proxy of its
-    own, and a model server or meter on the loopback. A Claude login's token is not among the sandbox's variables: the
-    Base Agent passes it by name with each session. The login's plan stays outside (the Base Agent waits for it and
-    reports to it from this process); the isolation check proves it absent, and the user's own Claude Code sign-in.
-    Its callers give it the run's `enabled`, `enforce` and secrets to probe (`run_secrets`, HOME_SECRETS). (None, None)
+    """(the sandbox every session of a model only a CLI reaches runs in, its allowlist proxy or None): the run's
+    `llm: {cli: ...}` (role llm, the Trainer's), an acting pipeline's `agent.params.model: {cli: ...}` (role
+    agent-model, agent_pipeline's), and a judge that grades through the CLI (examples/math_grading, role
+    math-judge). Each session sees its empty workspace and home (granted per call) and nothing of the run, holds its
+    model's key variable, and reaches only its model: its provider's hosts or its login's, through a proxy of its
+    own, and a model server or meter on the loopback. A Claude login's token is not among the sandbox's variables:
+    the Base Agent passes it by name with each session. The login's plan stays outside (the Base Agent waits for it
+    and reports to it from this process); the isolation check proves it absent, and the user's own Claude Code
+    sign-in. Its callers give it the run's `enabled`, `enforce` and secrets to probe (`run_secrets`, HOME_SECRETS). (None, None)
     with `isolation: container`: the container is the boundary."""
     if (spec.get("isolation") or "sandbox") != "sandbox":
         return None, None
@@ -1050,7 +1053,8 @@ def judge_for(config, pipeline):
     d = config.data
     mode = d["judge"].get("mode") or "host"
     if mode == "host" or not isinstance(pipeline, SandboxedAgent):
-        return load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        judge = load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        return judge(config, pipeline) if d["judge"].get("factory") else judge
     return SandboxedJudge(config, pipeline)
 
 

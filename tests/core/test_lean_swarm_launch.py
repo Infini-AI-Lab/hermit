@@ -37,6 +37,18 @@ def test_a_key_file_and_a_different_key_in_the_environment_are_both_scrubbed(tmp
     assert log.read_text() == "<LEANTEST2_API_KEY> <LEAN_SWARM_MODEL_API_KEY>\n"
 
 
+def test_an_agents_first_and_resumed_sessions_have_skill_descriptions_and_no_subagents(tmp_path):
+    """The sessions ignore the home's config.toml (--ignore-user-config), so what Hermit writes there for its other
+    Codex sessions has to be on the command line, the resumed session's included."""
+    from types import SimpleNamespace
+    launch = _launch()
+    binding = SimpleNamespace(model="m", backend=SimpleNamespace(path="/v1"), codex_args=lambda base_url: [])
+    first = launch.codex_cmd(tmp_path, binding, "A1", "prove it")
+    for command in (first, launch.codex_resume_cmd(first, "go on")):
+        given = [value for flag, value in zip(command, command[1:]) if flag == "-c"]
+        assert "agents.enabled=false" in given and "features.omit_skill_descriptions=false" in given
+
+
 def test_a_stopping_run_stops_its_compiles_and_starts_none(tmp_path):
     """On SIGTERM, before the scrub: the judge's running compiles are stopped and reaped, and none starts after."""
     import subprocess

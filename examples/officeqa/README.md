@@ -126,9 +126,10 @@ Sessions on the login share its plan, under `~/.cache/hermit/claude-login/plan/`
 
 ## Results
 
-Agent and learner: GLM 5.3 Flash or GPT-5.6-Luna (reasoning effort medium) with Codex CLI 0.162.0 or 0.164.0, or Claude
-Haiku 5.5 (effort medium) with Claude Code 2.1.318, one container per session. Each evaluation makes one pass over the
-172 test questions.
+GLM 5.3 Flash used Codex CLI 0.162.0, GPT-5.6-Luna used 0.164.0 and Claude Haiku 5.5 used Claude Code 2.1.318.
+For [ACE](../../docs/recipes/officeqa.md#ace), the run report and config disagree on the Codex version.
+The agent and learner used medium effort, with one container per session. Each evaluation makes one pass over
+the 172 test questions.
 
 <table>
 <thead>
