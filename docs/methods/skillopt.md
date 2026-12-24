@@ -22,9 +22,8 @@ in direct chat with supplied snippets.
 Each framework step runs a SkillOpt update on the batch. With `use_gate: true`, the method keeps an update only
 if its validation score improves. The slow update and meta skill run at an epoch boundary when enabled. Both compare
 the previous and the current skill on a sample of training tasks through `run_agent`: on a Harbor task set whose
-training split holds a multi-step task, such a run of one of its steps is in the Trainer's own stream of that task:
-out of its turn it ends `stream_order` (score 0), and a run of its first step once the stream finished starts a pass
-there that the Trainer's next epoch inherits, so such a set trains with both off (`use_slow_update: false`,
+training split holds a multi-step task, such a run of one of its steps has no turn in that task's stream and ends
+`stream_order` (unscored), so such a set trains with both off (`use_slow_update: false`,
 `use_meta_skill: false`), when SkillOpt learns from the Trainer's own rollouts
 ([Known limitations](../reference/compatibility.md#known-limitations)).
 Finalization considers the method's retained validation candidates.
@@ -63,6 +62,11 @@ Ordinary gating requires strict improvement, so ties reject. The
 [pinned upstream gate implementation](https://github.com/microsoft/SkillOpt/blob/79124b37e9a6371e13b753f8bcd7adb1e493ade1/skillopt/evaluation/gate.py)
 defines that comparison. Disabling `use_gate` does not save the validation calls in this integration.
 Validation is cached by skill content, while final promotion deliberately refreshes the final candidate's score.
+Before a newly evaluated score enters that cache, every requested validation task must return exactly one scored
+result with finite hard/soft inputs. A missing, duplicate, unexpected, failed-judge or infrastructure result fails
+the step without caching a candidate score; another call can try again. Valid zero scores and benchmark-scored
+actor failures remain in the denominator. A failed validation is not a performance rejection. Earlier run states
+are not repaired retroactively: use a fresh run after correcting an invalid validation record.
 
 ### Budget the epoch boundary
 

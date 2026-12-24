@@ -1,0 +1,35 @@
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/train.txt
+  test: ../utils/splits/all.txt
+agent:
+  base: opencode
+  concurrency: 1
+  model:
+    name: openai/gpt-6-luna
+    effort: medium
+  opencode:
+    web_search: false
+    version: 2.2.6
+    bin: /opt/hermit-opencode/opencode
+environment:
+  harbor:
+    benchmark: ../utils/benchmark.yaml
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-office-opencode
+    environment:
+      mounts:
+      - type: bind
+        source: ${WORKBUDDY_OPENCODE_DIR}
+        target: /opt/hermit-opencode
+        read_only: true
+judge:
+  path: ../../code/utils/judge.py
+template: prompt-only@1.0
+task_info: ../utils/task-info
+evolver:
+  name: eval-only
+trainer:
+  run_name: opencode-baseline
+  output_dir: runs
+eval:
+  repeats: 1

@@ -13,6 +13,9 @@ is Harbor's code: the start of a prebuilt image (`docker_image`, pulled) or a Do
 (what the agent declares it needs installed: Agent.installs), the network policy and user of the agent phase, its
 timeout, the task's tests uploaded only for the verifier, the verifier's environment (`[verifier] environment_mode`:
 shared, or a separate one), the reward files, the trial's result.json.
+A multi-step task is one trial: each step's agent phase is ended and verified before Harbor starts the next step's
+phase in the same environment; `advance` returns the finished step's verdict and the next step's instruction and
+budget (or the final verdict).
 What Hermit adds around it is the warm start Hermit's runner had (hermit/environment/harbor_docker.py, unchanged):
 no environment starts while the host's /tmp or Docker's data root has less than its gate free (room kept for the
 task's image when it is not here yet, and for the images other environments of the run are still to pull), the
@@ -553,6 +556,7 @@ class HarborEnvironment(Environment):
     def __init__(self, task_dir: Path, *, owner: HarborEnvironments, name: str | None = None,
                  limits: Limits | None = None, installs=None):
         super().__init__(PurePosixPath("/"), limits)
+        self.own_timeout_s = self.limits.timeout_s    # the limit of a phase Harbor gives no budget (_apply_phase)
         self.task_dir = Path(task_dir)
         self.installs = list(installs or [])
         self.owner = owner
@@ -568,6 +572,11 @@ class HarborEnvironment(Environment):
         self.admitted: list = []
         self.verified: dict | None = None
         self.deadline_at: float | None = None   # the agent phase's absolute deadline (less the delivery margin)
+        self.step_name: str | None = None
+        self.step_index: int | None = None
+        self.steps: int = 1
+        self.steps_run: int | None = None
+        self.bin_served: dict = {}
 
     def __repr__(self) -> str:
         return f"HarborEnvironment({self.task_dir.name!r}, workspace={str(self.workspace)!r})"
@@ -611,25 +620,39 @@ class HarborEnvironment(Environment):
             raise EnvironmentUnavailable(f"the task's environment did not start: {exc}"[-3000:],
                                          errors.start_cause(kind, str(exc))) from None
         self.started = started
-        self.workspace = PurePosixPath(started.get("workdir") or "/")
-        self.instruction = started.get("instruction")           # Harbor's own, as its agents are given it
-        self.network_public = (started.get("agent_network") or "public") == "public"
-        self.bin_served = dict(started.get("bins") or {})   # cli -> whether its mounted binary serves (setup's word)
+        self._apply_phase(started)
         kind = (owner.settings.get("environment") or {}).get("type") if isinstance(
             owner.settings.get("environment"), dict) else None
         self.same_clock = kind in (None, "docker")       # a local Docker container shares this machine's clock
-        self.setup_budget_s = float(started.get("setup_timeout_sec") or 0) + SETUP_ALLOWANCE_S
-        budget = started.get("agent_timeout_sec")
+        return self
+
+    def _apply_phase(self, info: dict) -> None:
+        """Take the bridge's description of the phase that just began (the first step, or the next one of a
+        multi-step task): its workspace, instruction, budget, deadline, network and verifier settings."""
+        self.workspace = PurePosixPath(info.get("workdir") or "/")
+        self.instruction = info.get("instruction")           # Harbor's own, as its agents are given it
+        self.network_public = (info.get("agent_network") or "public") == "public"
+        if "bins" in info:
+            self.bin_served = dict(info.get("bins") or {})
+        self.step_name, self.step_index = info.get("step"), info.get("step_index")
+        self.steps = int(info.get("steps") or self.steps or 1)
+        self.setup_budget_s = float(info.get("setup_timeout_sec") or 0) + SETUP_ALLOWANCE_S
+        for key in ("setup_timeout_sec", "verifier_timeout_sec", "build_timeout_sec", "verifier_mode",
+                    "task_mcp_servers", "installed", "os"):
+            if key in info:
+                self.started[key] = info[key]
+        budget = info.get("agent_timeout_sec")
+        deadline_at = None
         if budget:                                       # ends before Harbor's timeout, its logs delivered first
             margin = min(DELIVERY_MARGIN_S, float(budget) * 0.1)
             budget = float(budget) - margin
             # one absolute deadline from the phase's start as the bridge saw it begin (Harbor's timer): every command's
             # time and an agent's whole run come off it
-            epoch = started.get("deadline_epoch")
-            self.deadline_at = (float(epoch) - margin) if epoch else time.time() + budget
+            epoch = info.get("deadline_epoch")
+            deadline_at = (float(epoch) - margin) if epoch else time.time() + budget
+        self.deadline_at = deadline_at
         self.limits = Limits(readable=self.limits.readable, hidden=self.limits.hidden, network=self.limits.network,
-                             timeout_s=float(budget) if budget else self.limits.timeout_s)
-        return self
+                             timeout_s=float(budget) if budget else self.own_timeout_s)   # never the last step's
 
     def stop(self) -> None:
         """The trial's result written and the environment down; the room its pull held given back, its image
@@ -748,12 +771,14 @@ class HarborEnvironment(Environment):
         the phase (the caller checks what is there)."""
         return None
 
-    def verify(self, agent_logs: Path | str | None = None) -> dict:
-        """The agent's phase ended (the bridge ends its commands still running), Harbor's trial run on to its end (its
-        verifier on the agent's work); the verdict (HarborEnvironments.verdict). `agent_logs`, a folder of this
-        machine, becomes the trial's agent logs (/logs/agent), which a verifier may read."""
+    def advance(self, agent_logs: Path | str | None = None) -> dict:
+        """End the current agent phase (the bridge ends its commands still running), Harbor verifies it and either
+        moves to the multi-step task's next step or ends the trial. Returns the finished step's verdict
+        (HarborEnvironments.verdict) and whether the trial is final; on a next step the environment takes that step's
+        instruction, workspace, budget and verifier settings and stays live. `agent_logs`, a folder of this machine,
+        becomes the trial's agent logs (/logs/agent), which a verifier may read."""
         if self.verified is not None:
-            return self.verified
+            return {"verdict": self.verified, "final": True}
         driver = self._live()
         # Harbor's own verifier timeout (its overrides and multiplier) ends a verifier; this side waits for that and the
         # verifier's preparation and the logs beside it (verify_timeout_s overrides)
@@ -769,8 +794,31 @@ class HarborEnvironment(Environment):
         except (RuntimeError, TimeoutError) as exc:      # the driver's or this side's, not Harbor's verifier's
             said = f"{getattr(exc, 'kind', None) or type(exc).__name__}: {exc}"[-3000:]
             verified = {"rewards": None, "exception": {"type": errors.DRIVER_ERROR, "message": said}}
+        next_phase = verified.get("next")
+        next_exception = verified.get("next_exception")
+        verified = {k: v for k, v in verified.items() if k not in ("next", "next_exception")}
         verified["trial_dir"] = self.started.get("trial_dir")
-        self.verified = self.owner.verdict(verified)
+        verdict = self.owner.verdict(verified)
+        if next_phase:
+            self._apply_phase(next_phase)
+            return {"verdict": verdict, "final": False}
+        self.verified = verdict
+        self.steps_run = verified.get("steps_run")
+        result = {"verdict": verdict, "final": True}
+        if next_exception is not None:
+            result["next_exception"] = next_exception
+        return result
+
+    def verify(self, agent_logs: Path | str | None = None) -> dict:
+        """The agent's phase ended; the verdict (HarborEnvironments.verdict). For a single-step task this runs the
+        trial to its end; a multi-step task is ended step by step with `advance`."""
+        if self.verified is not None:
+            return self.verified
+        if self.steps > 1:
+            raise Unsupported("the task has more steps: end each step with advance()")
+        result = self.advance(agent_logs)
+        if not result["final"]:
+            raise Unsupported("the task has more steps: end each step with advance()")
         return self.verified
 
 

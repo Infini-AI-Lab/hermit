@@ -90,56 +90,52 @@ python examples/libero/comparison/report.py --results /path/to/episode-files
 
 ### Success rates
 
-In 300 episodes, two objects swapped places. In the other 300, the goal changed.
-The first row is the untrained baseline. It wrote one program per task with an empty skill library.
+The first two scores count successes out of 300 episodes each. In **Objects moved**, two objects swap
+places and the instruction stays the same. In **Goal changed**, the scene stays the same and the
+instruction changes. The success rate covers all 600 episodes.
 
-| Run | Objects moved | Goal changed | Total | Success |
-|---|---:|---:|---:|---:|
-| opus 5.5 high+claudecode | 79 | 59 | 138/600 | 23.0% |
-| [RAX](rax/) with perception | 253 | 273 | 526/600 | **87.7%** |
-| [RAX](rax/) without perception | 208 | 210 | 418/600 | 69.7% |
-| [RHO](rho/) | 249 | 251 | 500/600 | 83.3% |
-| [ASPIRE](aspire/) | 240 | 243 | 483/600 | 80.5% |
+The untrained baseline wrote one program per task with an empty skill library.
+
+| Run | Objects moved | Goal changed | Solved | Success rate | Train USD | Eval USD | Total USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| opus 5.5 high+claudecode | 79/300 | 59/300 | 138/600 | 23.0% | 0.00 | 61.44 | 61.44 |
+| [RAX](rax/) with perception | 253/300 | 273/300 | 526/600 | **87.7%** | 401.58 | 48.74 | 450.32 |
+| [RAX](rax/) without perception | 208/300 | 210/300 | 418/600 | 69.7% | 403.55 | 52.53 | 456.08 |
+| [RHO](rho/) | 249/300 | 251/300 | 500/600 | 83.3% | 73.47 | 0.00 | 73.47 |
+| [ASPIRE](aspire/) | 240/300 | 243/300 | 483/600 | 80.5% | 240.75 | 38.15 | 278.90 |
 
 We capped evaluation at **USD 60 each** for CaP-Agent0 and RATs. Each method had to finish its program
 before the first trial and use the same code on all ten states.
 
-| Run | Objects moved | Goal changed | Total | Success |
-|---|---:|---:|---:|---:|
-| [CaP-Agent0](cap_agent0/) | 126 | 135 | 261/600 | 43.5% |
-| [RATs](rats/) | 66 | 76 | 142/600 | 23.7% |
+| Run | Objects moved | Goal changed | Solved | Success rate | Train USD | Eval USD | Total USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [CaP-Agent0](cap_agent0/) | 126/300 | 135/300 | 261/600 | 43.5% | 390.24 | 44.88 | 435.12 |
+| [RATs](rats/) | 66/300 | 76/300 | 142/600 | 23.7% | 418.53 | 47.33 | 465.86 |
 
 ### Model costs and simulator use
 
-Costs use API list prices and include program writing and perception calls. They exclude hardware and
-local services. RHO made no model calls during evaluation. Training hours exclude recorded pauses.
+At API list prices, the seven runs used **USD 2,221.19** in model calls (USD 1,928.12 for training
+and USD 293.07 for evaluation). These estimates include program writing and perception calls.
+They exclude hardware and local services.
 
-| Run | Train USD | Eval USD | Total USD | Train hours |
-|---|---:|---:|---:|---:|
-| opus 5.5 high+claudecode | 0.00 | 61.44 | 61.44 | 0 |
-| RAX with perception | 401.58 | 48.74 | 450.32 | 10.94 |
-| RAX without perception | 403.55 | 52.53 | 456.08 | 13.18 |
-| RHO | 73.47 | 0.00 | 73.47 | 144.07 |
-| ASPIRE | 240.75 | 38.15 | 278.90 | 91.87 |
-| CaP-Agent0, capped | 390.24 | 44.88 | 435.12 | 93.72 |
-| RATs, capped | 418.53 | 47.33 | 465.86 | 68.51 |
-| **Seven runs** | **1,928.12** | **293.07** | **2,221.19** | |
+RHO ran its [frozen Python policy](../../docs/recipes/libero.md#rho) on all 600 episodes without calling
+a language model. Its evaluation used 344,166 simulator steps and cost USD 0.00 in model calls.
 
 #### Training
 
 **Step coverage** shows how many episodes have exact step counts. We sum those counts in
 **Recorded training steps**. The range in **Total training steps** accounts for missing counts.
-Controllers and reset rules vary by method.
+Training hours exclude recorded pauses. Controllers and reset rules vary by method.
 
-| Run | Training episodes | Recorded training steps | Step coverage | Total training steps |
-|---|---:|---:|---:|---:|
-| opus 5.5 high+claudecode | 0 | 0 | — | 0 |
-| RAX with perception | 2,772 | 286,094 | 2,263 (81.6%) | 290,438–420,034\* |
-| RAX without perception | 3,235 | 336,991 | 2,679 (82.8%) | 343,374–485,531\*\* |
-| RHO | 11,716 | 4,958,110 | 11,716 (100%) | 4,958,110 |
-| ASPIRE | 4,895 | 2,375,431 | 4,895 (100%) | 2,375,431 |
-| CaP-Agent0, capped | 3,246 | 1,986,352 | 3,246 (100%) | 1,986,352 |
-| RATs, capped | 355 | 340,000 | 85 (23.9%) | 593,064–1,203,579\*\*\* |
+| Run | Train hours | Training episodes | Recorded training steps | Step coverage | Total training steps |
+|---|---:|---:|---:|---:|---:|
+| opus 5.5 high+claudecode | 0 | 0 | 0 | — | 0 |
+| RAX with perception | 10.94 | 2,772 | 286,094 | 2,263 (81.6%) | 290,438–420,034\* |
+| RAX without perception | 13.18 | 3,235 | 336,991 | 2,679 (82.8%) | 343,374–485,531\*\* |
+| RHO | 144.07 | 11,716 | 4,958,110 | 11,716 (100%) | 4,958,110 |
+| ASPIRE | 91.87 | 4,895 | 2,375,431 | 4,895 (100%) | 2,375,431 |
+| CaP-Agent0, capped | 93.72 | 3,246 | 1,986,352 | 3,246 (100%) | 1,986,352 |
+| RATs, capped | 68.51 | 355 | 340,000 | 85 (23.9%) | 593,064–1,203,579\*\*\* |
 
 \* **RAX with perception.** To save disk space, the judge removed exploration logs after scoring.
 We recovered exact step counts for 23 of 532 exploration episodes. The other 509 explain the range.

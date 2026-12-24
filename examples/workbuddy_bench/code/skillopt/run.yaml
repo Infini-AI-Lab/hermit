@@ -1,0 +1,59 @@
+data:
+  tasks: ../utils/tasks.jsonl
+  train: ../utils/splits/train.txt
+  val: ../utils/splits/val.txt
+  test: ../utils/splits/test.txt
+  step_size: 16
+  shuffle_seed: 42
+task_info: ../utils/task-info
+agent:
+  base: codex
+  concurrency: 1
+  model: {name: gpt-6-luna, login: chatgpt, effort: medium}
+  codex: {web_search: false}
+environment:
+  harbor:
+    benchmark: ../utils/benchmark.yaml
+    jobs_dir: ~/.cache/hermit/harbor/jobs/workbuddy-skillopt
+judge: {path: ../utils/judge.py}
+template: prompt-only@1.0
+evolver:
+  name: skillopt
+  params:
+    total_steps: 2
+    minibatch_size: 4
+    merge_batch_size: 4
+    analyst_workers: 1
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    use_gate: true
+    gate_metric: soft
+    success_score: 1.0
+    slow_update_samples: 8
+    slow_update_gate: true
+    use_meta_skill: true
+    trajectory_view: paper
+    codex_trace_to_optimizer: false
+    promote_final: false
+    seed: 42
+llm:
+  cli: codex
+  model: gpt-6-luna
+  login: chatgpt
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 1800
+sandbox:
+  enabled: true
+trainer:
+  run_name: workbuddy-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/workbuddy-skillopt
+  epochs: 2
+  save_freq: {steps: 1}
+  call_timeout_min: 720
+  budget: {hours: 24}
+eval:
+  repeats: 1

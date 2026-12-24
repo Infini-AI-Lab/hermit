@@ -150,6 +150,18 @@ def test_early_stop_only_when_allowed(tmp_path):
     assert summary["steps"] == 1 and "stopped the run" in summary["stop_reason"]
 
 
+def test_check_reports_a_judge_whose_sign_in_is_missing(tmp_path):
+    """LoginFailed is a SystemExit: it must be a line of the check, not its end."""
+    path = make_task(tmp_path)
+    (tmp_path / "factory.py").write_text("from hermit.agent.base.interface import LoginFailed\n"
+                                         "def build(config, pipeline):\n    raise LoginFailed('no sign-in for the judge')\n")
+    lines = []
+    assert not run_check(load(path, f"judge.path={tmp_path}/factory.py", "judge.name=build", "judge.factory=true"),
+                         log=lines.append)
+    text = "\n".join(lines)
+    assert "no sign-in for the judge" in text and "does not guarantee" in text
+
+
 def test_check_command(tmp_path, capsys):
     cfg = load(make_task(tmp_path))
     lines = []
@@ -331,6 +343,25 @@ def test_a_bad_request_is_refused_where_it_is_made_and_the_order_runs(tmp_path):
              for t in json.loads((material / step / "summary.json").read_text())["tasks"]]
     assert order == [f"t{i}" for i in range(6)]          # the material's summaries keep the split order too
 
+
+def test_a_training_chunk_keeps_a_multi_step_tasks_steps_whole():
+    """Trainer chunks must keep every step of a multi-step Harbor task together in one step."""
+    from types import SimpleNamespace
+    tasks = {
+        "t1": SimpleNamespace(public={"harbor_task": "t1"}),
+        "m:a": SimpleNamespace(public={"harbor_task": "m", "step": "a", "step_index": 1, "steps": 2,
+                                                "rollout": 1}),
+        "t2": SimpleNamespace(public={"harbor_task": "t2"}),
+        "m:b": SimpleNamespace(public={"harbor_task": "m", "step": "b", "step_index": 2, "steps": 2,
+                                                "rollout": 1}),
+        "t3": SimpleNamespace(public={"harbor_task": "t3"}),
+    }
+    trainer = SimpleNamespace(data=SimpleNamespace(tasks=tasks))
+    trainer._stream_key = lambda tid: Trainer._stream_key(trainer, tid)
+    order = ["t1", "m:a", "t2", "m:b", "t3"]
+    assert Trainer._training_chunk(trainer, order, 2) == ["t1", "m:a", "m:b"]
+    assert Trainer._training_chunk(trainer, order, 2, ["m:a"]) == ["m:a", "m:b"]
+    assert Trainer._training_chunk(trainer, order, 1) == ["t1"]
 
 def test_the_default_order_is_unchanged(tmp_path):
     cfg = load(make_task(tmp_path), "trainer.epochs=2", "trainer.save_freq={steps: null, epochs: 2}")

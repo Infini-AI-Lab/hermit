@@ -38,7 +38,10 @@ three proposals, cascade sizes 12/57, source gates, 0.07 improvement/tolerance
 settings, conservative parent-error bounds and worst-case candidate-error bounds.
 Fresh Codex roles use GPT-6 Sol/high, web search disabled and read-only sessions.
 The optional output classifier has four bounded same-victim calls per episode.
-These are AgentDyn's existing Codex settings, not a new search variant.
+
+In the recorded run, Codex 0.164.0 exposed `spawn_agent` and `wait_agent` to GPT-6 Sol despite
+`--disable multi_agent`. The current `run_nemotron_codex.yaml` uses `-c agents.enabled=false` on
+0.177.3 to remove both tools. The scores below describe the earlier tool set.
 
 ```bash
 python examples/agentdojo/utils/experiment.py \
