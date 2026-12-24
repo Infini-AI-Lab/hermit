@@ -77,6 +77,7 @@ Claude Haiku 5.5 on a Claude subscription (`*claude*.yaml`), both at medium effo
 | [`labbench/`](labbench/) | 181 FigQA figure questions | accuracy | no adapter, the 127 test questions | [`skillopt`](labbench/skillopt/), as for AlgoTune |
 | [`officeqa_harbor/`](officeqa_harbor/) | 246 questions about U.S. Treasury Bulletins, in the OfficeQA paper's evaluation | the OfficeQA scorer at a 0.0% relative error | Codex with no adapter (50 train, 24 validation, 172 test): the 2026-11-25 run scored 58.1% on all 172 test questions and 43.0% on its 93 OfficeQA Pro questions, before the verifier update for interrupted turns | none yet |
 | [`harvey_lab/`](harvey_lab/) | 300 of Harvey LAB v1.4.0's 2,010 legal matters (60 train, 30 validation, 210 test), up to an hour each; documents delivered as files | LAB's rubric: all criteria passed, by one judge or the mean of two | Codex or Claude Code with no adapter | none yet |
+| [`workbuddy_bench/`](workbuddy_bench/) | WorkBuddy v1.0 Code 80, Office 50, Web 70, Security 60 (51 single-step and 9 two-step tasks) | Tencent CompositeVerifier for Code/Office/Web; task-native deterministic Security scorers | Codex with GPT-6-Luna on Code/Office/Web; real OpenCode smoke; [validation and limitations](workbuddy_bench/VALIDATION.md) | Code [`skillopt`](workbuddy_bench/code/skillopt/run.yaml), custom seed-42 split; frozen one-task validation recheck after fixing invalid-score caching, no efficacy claim |
 
 **What a machine needs.**
 

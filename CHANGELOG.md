@@ -150,6 +150,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- WorkBuddy v1.0 Code, Office, Web and Security integrations, with pinned releases, baseline configs, scalar
+  learning feedback and the complete 60-task Security view (51 single-step and 9 two-step tasks) using native
+  scorers.
+- Multi-step tasks in a task's Harbor environment: one environment across the steps, each step verified before the
+  next agent phase, per-step rows scored by their own verifier result, streams kept whole by Trainer chunks and
+  `run_tasks`; a step called on its own through `run_agent` ends `stream_order` (unscored).
+- OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
+  deployment and session-database usage accounting.
 - [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
   Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
 
@@ -534,6 +542,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   readers set it): a usage that has any keeps an unknown cost, not the price of the tokens reported.
 
 ### Fixed
+
+- SkillOpt no longer aggregates or caches failed-judge, infrastructure, incomplete or non-finite validation
+  results as candidate scores. A failed validation fails the step and remains retryable; scored zeros still count.
 
 - The CL-Bench examples needed two private repositories (#146, #151). They now run from the public
   continual-learning-bench at `5f8c50e` with `examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch` applied:

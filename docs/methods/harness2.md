@@ -33,8 +33,8 @@ task through its benchmark seam. Each step hands the step's task to `harness2.co
 1. the reference execution is the Trainer's rollout of the starting adapter H0 on this task;
 2. an INV editor session (how the agent works: tool use, procedure, completion) and a DOM editor session (what a
    practitioner knows) each edit a copy of H0; each candidate is executed on the same task through `run_agent` (on a
-   step of a multi-step Harbor task that run is out of its turn in the Trainer's own stream and ends `stream_order`,
-   score 0: a stream of them trains with a method that learns from the Trainer's own rollouts,
+   step of a multi-step Harbor task that run has no turn in that task's stream and ends `stream_order`, unscored: a
+   stream of them trains with a method that learns from the Trainer's own rollouts,
    [Known limitations](../reference/compatibility.md#known-limitations));
 3. a composer session reads the reference and both probes and writes one harness; its execution on the same task
    is the task's deliverable (at `k > 1`, k compositions and a blind selection among their deliverables);

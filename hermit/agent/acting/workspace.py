@@ -191,7 +191,7 @@ def deploy(adapter: Path, workspace: Path, backend: str, *, context: str | None 
 
 
 REMOTE_HOOK_HOSTS = {"codex": "hermit.hosts.codex", "claude": "hermit.hosts.claude_code"}
-CONTEXT_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md"}
+CONTEXT_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md", "opencode": "AGENTS.md"}
 
 
 def remote_hooks(adapter: Path, manifest: dict, deploy_dir: Path, backend: str) -> bool:
@@ -246,8 +246,10 @@ def _deploy(task: dict, adapter: Path | None, work: Path, backend: str, params: 
     from hermit.adapter.manifest import PORTABLE
     manifest = load_manifest(adapter)
     if remote:
-        if backend not in REMOTE_HOOK_HOSTS:
-            raise Unsupported(f"agent {backend} does not run in a remote environment (codex and claude do)")
+        from hermit.agent.base.cli import CLIS
+        if backend not in CLIS or "remote" not in CLIS[backend].isolations:
+            raise Unsupported(f"agent {backend} does not run in a remote environment "
+                              "(codex, claude and opencode do)")
         if agent_tools(manifest):
             raise Unsupported(f"the adapter {manifest['id']} has tools, and a session in a remote environment (a "
                               "task's Harbor environment) cannot reach the framework's tool server yet")

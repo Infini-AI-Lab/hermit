@@ -344,6 +344,25 @@ def test_a_bad_request_is_refused_where_it_is_made_and_the_order_runs(tmp_path):
     assert order == [f"t{i}" for i in range(6)]          # the material's summaries keep the split order too
 
 
+def test_a_training_chunk_keeps_a_multi_step_tasks_steps_whole():
+    """Trainer chunks must keep every step of a multi-step Harbor task together in one step."""
+    from types import SimpleNamespace
+    tasks = {
+        "t1": SimpleNamespace(public={"harbor_task": "t1"}),
+        "m:a": SimpleNamespace(public={"harbor_task": "m", "step": "a", "step_index": 1, "steps": 2,
+                                                "rollout": 1}),
+        "t2": SimpleNamespace(public={"harbor_task": "t2"}),
+        "m:b": SimpleNamespace(public={"harbor_task": "m", "step": "b", "step_index": 2, "steps": 2,
+                                                "rollout": 1}),
+        "t3": SimpleNamespace(public={"harbor_task": "t3"}),
+    }
+    trainer = SimpleNamespace(data=SimpleNamespace(tasks=tasks))
+    trainer._stream_key = lambda tid: Trainer._stream_key(trainer, tid)
+    order = ["t1", "m:a", "t2", "m:b", "t3"]
+    assert Trainer._training_chunk(trainer, order, 2) == ["t1", "m:a", "m:b"]
+    assert Trainer._training_chunk(trainer, order, 2, ["m:a"]) == ["m:a", "m:b"]
+    assert Trainer._training_chunk(trainer, order, 1) == ["t1"]
+
 def test_the_default_order_is_unchanged(tmp_path):
     cfg = load(make_task(tmp_path), "trainer.epochs=2", "trainer.save_freq={steps: null, epochs: 2}")
     Trainer(cfg, log=lambda *_: None).train()

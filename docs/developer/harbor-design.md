@@ -136,5 +136,8 @@ teardown). Each of them had to match Harbor's behavior, and the differences kept
 own `Trial.run()` owning the trial, those steps are Harbor's code and cannot drift from it; Hermit keeps the agent
 and the outcome code it already had. One bridge serves every agent, so a new agent never touches Harbor.
 
-What a Harbor environment does not support yet (a multi-step task, the agent's mounts, ...) is refused rather than
-dropped: see [Benchmarks](../framework/task.md#benchmarks).
+What a Harbor environment does not support yet (the agent's mounts, adapter tools, ...) is refused rather than
+dropped: see [Benchmarks](../framework/task.md#benchmarks). A multi-step task runs as a stream: the driver builds
+Harbor's `MultiStepTrial`; the first bridge `run()` starts step one, and each `done` ends the agent phase, lets
+Harbor verify it, and either returns the step's verdict with the next step's instruction and budget or ends the
+trial. Hermit keeps the environment open across the rows and stops it after the last step.
