@@ -1,5 +1,6 @@
 """Native process sandbox selection and macOS enforcement. Only local files, pipes and loopback sockets."""
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -318,3 +319,258 @@ def test_codex_starts_a_real_thread_and_completes_a_local_turn(tmp_path, monkeyp
     assert record["preferences_sync"] and record["enforced"] and record["probe"]["passed"]
     if Path("/private/etc/ssl/cert.pem").is_file():
         assert "CODEX_CA_CERTIFICATE" in record["environment"]
+
+
+@mac
+def test_an_ancestor_grant_keeps_nested_agent_imports_assets_and_private_logs(tmp_path):
+    path = make_sandboxed_task(tmp_path)
+    folder = tmp_path / "agent" / "nested"
+    folder.mkdir()
+    (folder / "asset.txt").write_text("asset")
+    (folder / "helper.py").write_text("message = 'helper'")
+    (folder / "pipeline.py").write_text("""
+from pathlib import Path
+from hermit.task import RunOutput
+from helper import message
+
+def run(task, adapter):
+    here = Path(__file__).parent
+    log = here / '.logs' / 'data'
+    log.write_text(message)
+    return RunOutput(output=here.joinpath('asset.txt').read_text(), log=log)
+""")
+    agent = SandboxedAgent(Config.load(path, ["agent.name=agent/nested/pipeline.py:run"]), "eval", records=None)
+    try:
+        out = agent({"id": "nested"}, None)
+        assert out.output == "asset" and out.log.read_text() == "helper"
+        assert not (folder / ".logs/data").exists()
+    finally:
+        agent.close()
+
+
+@mac
+def test_mounts_expire_between_calls_without_deleting_replacements(tmp_path):
+    from hermit.environment import Limits, Mount, Sandboxed
+
+    work = tmp_path / "work"
+    work.mkdir()
+    box = Sandbox(env_allow=[])
+    target = work / "docs"
+    try:
+        for name in ("first", "second"):
+            data = tmp_path / name
+            data.mkdir()
+            (data / "value").write_text(name)
+            session = Sandboxed(work, Limits(readable=[Mount(data, Path("docs"))]), sandbox=box)
+            result = session.exec(["cat", "docs/value"])
+            assert result.code == 0 and result.output == name
+            assert not target.is_symlink()
+        assert session.exec(["sleep", "5"], timeout=0.25).timed_out
+        assert not target.is_symlink()
+        assert session.exec(["sh", "-c", "unlink docs && echo mine > docs"]).code == 0
+        assert target.read_text() == "mine\n"
+        assert session.exec(["true"]).code != 0
+        assert target.read_text() == "mine\n"
+    finally:
+        box.close()
+
+
+@mac
+def test_exec_at_the_learner_root_grants_only_the_declared_children(tmp_path):
+    from hermit.environment import Sandboxed
+
+    work = tmp_path / "learner"
+    work.mkdir()
+    (work / "private").write_text("secret")
+    (work / "input").write_text("public")
+    box = Sandbox(layout=(work, "/w"), binds=[Bind(work / "input", "/w/input"),
+                                             Bind(work / "state", "/w/state", True)], env_allow=[])
+    try:
+        result = Sandboxed(work, sandbox=box).exec([sys.executable, "-c", """
+from pathlib import Path
+import os
+assert Path('input').read_text() == 'public'
+assert not os.path.exists(Path('state').resolve().parent / 'private')
+assert not os.access('input', os.W_OK)
+Path('state/out').write_text('ok')
+"""])
+        assert result.code == 0, result.output
+        assert (work / "state/out").read_text() == "ok"
+    finally:
+        box.close()
+
+
+@mac
+def test_a_broken_adapter_is_scored_without_charging_for_a_model_call(tmp_path, monkeypatch):
+    from hermit.isolate import _run_worker
+    from test_session_sandbox import adapter_copy
+
+    root = adapter_copy(tmp_path)
+    (root / "tools.py").write_text("raise RuntimeError('broken module')")
+    work = tmp_path / "work"
+    work.mkdir()
+    job = {"kind": "agent", "name": "answer", "base": str(tmp_path), "adapter": str(root),
+           "params": {"model": {"base_url": "http://127.0.0.1:1", "model": "unused", "max_retries": 0}},
+           "task": {"id": "broken", "prompt": "hello"}}
+    box = Sandbox(env_allow=[])
+    try:
+        out = _run_worker(box, job, work, home=work, readable=[root], timeout=10)["output"]
+        assert out["extra"]["adapter_failed"] == "adapter_failed"
+        assert "broken module" in out["extra"]["exception_message"]
+        assert out["cost_usd"] == out["tokens"] == out["api_speed"]["model_calls"] == 0
+        # A genuine infrastructure failure detected by the host still propagates.
+        monkeypatch.setattr("hermit.sandbox.sandbox_fault", lambda enforce, **kw: "profile failed to start")
+        with pytest.raises(RuntimeError, match="staging_failed: profile failed to start"):
+            _run_worker(box, job, work, home=work, readable=[root], timeout=10)
+    finally:
+        box.close()
+
+
+@mac
+def test_worker_timeout_cancels_in_flight_adapter_work(tmp_path):
+    """A sibling tool has its own process and a much longer deadline than the worker."""
+    import time
+    from hermit.isolate import _run_worker
+    from test_session_sandbox import adapter_copy
+
+    root = adapter_copy(tmp_path)
+    (root / "tools.py").write_text("""
+import os, time
+def count_words(text):
+    if text == 'pid':
+        return {'count':os.getpid()}
+    time.sleep(6)
+    return {'count':0}
+def snoop(path):
+    return {'text':path}
+""")
+    work = tmp_path / "work"
+    work.mkdir()
+    script = tmp_path / "slow.py"
+    script.write_text("""
+from pathlib import Path
+from hermit import Session
+def run(task, adapter):
+    with Session(adapter) as session:
+        Path('pid').write_text(str(session.call('count_words', {'text':'pid'})['count']))
+        session.call('count_words', {'text':'wait'})
+""")
+    job = {"kind": "agent", "name": "slow.py:run", "base": str(tmp_path), "task": {}, "adapter": str(root)}
+    box = Sandbox(env_allow=[])
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            _run_worker(box, job, work, home=work, readable=[script, root], timeout=3)
+        assert time.monotonic() - start < 5
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((work / "pid").read_text()), 0)
+    finally:
+        box.close()
+
+
+@mac
+def test_worker_shutdown_disconnects_an_idle_adapter_client(tmp_path):
+    """An accepted socket with a partial next request must not hold server_close open."""
+    import threading
+    from hermit.adapter.sibling import serve
+
+    with socket.socket(socket.AF_UNIX) as client:
+        # Backstop for a regression that tries to join the idle handler forever.
+        release = threading.Timer(5, lambda: client.shutdown(socket.SHUT_WR))
+        try:
+            with serve(tmp_path, None) as path:
+                client.connect(path)
+                client.settimeout(3)
+                client.sendall(b'{"op":"probe"}\n{')
+                assert json.loads(client.recv(4096)) == {"result": None}
+                release.start()
+            assert not release.finished.is_set()
+            assert client.recv(1) == b""
+        finally:
+            release.cancel()
+            if release.ident:
+                release.join()
+
+
+@mac
+def test_worker_shutdown_stops_the_renderer_process(tmp_path, monkeypatch):
+    """Stop a real render during adapter import, before its normal 60-second deadline."""
+    import threading
+    import time
+    from hermit.adapter.sibling import serve, Client, ENDPOINT
+    from test_session_sandbox import adapter_copy
+
+    root = adapter_copy(tmp_path)
+    (root / "tools.py").write_text("import time\ntime.sleep(6)\n")
+    started = threading.Event()
+    original = subprocess.Popen
+    running = []
+
+    def observe(cmd, *args, **kwargs):
+        proc = original(cmd, *args, **kwargs)
+        if "hermit.adapter.render_context" in cmd:
+            running.append(proc)
+            started.set()
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    with serve(root, None) as path:
+        monkeypatch.setenv(ENDPOINT, path)
+        client = Client()
+        try:
+            client.sock.sendall(b'{"op":"render"}\n')
+            assert started.wait(5)
+            stop = time.monotonic()
+        finally:
+            client.close()
+    assert time.monotonic() - stop < 3
+    assert running[0].poll() is not None
+
+
+@mac
+def test_closing_a_sandbox_reclaims_only_its_own_mounts(tmp_path):
+    data, work = tmp_path / "data", tmp_path / "work"
+    data.mkdir()
+    work.mkdir()
+    (work / "existing").symlink_to(data)
+    box = Sandbox(env_allow=[])
+    try:
+        args, env = box.wrap(["true"], writable=[work], binds=[Bind(data, str(work / "docs"))])
+        subprocess.run(args, env=env, check=True, timeout=5)
+        assert (work / "docs").resolve() == data
+    finally:
+        box.close()
+    assert not (work / "docs").is_symlink()
+    assert (work / "existing").readlink() == data
+
+
+@mac
+def test_a_finished_render_does_not_leave_helpers_in_its_process_group(tmp_path, monkeypatch):
+    """A helper with redirected stdio can outlive the renderer even when communicate() returned."""
+    import socketserver
+    import time
+    from hermit.adapter.sibling import _Listener
+    from hermit.sandbox import run_in_strict_sandbox
+
+    script = """
+import subprocess
+with open('/dev/null', 'w') as out:
+    child = subprocess.Popen(['/bin/sleep', '5'], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+    print(child.pid)
+"""
+    # A short address, independent of pytest's temporary path length on macOS.
+    monkeypatch.chdir(tmp_path)
+    with _Listener("render.sock", socketserver.StreamRequestHandler) as listener:
+        result = run_in_strict_sandbox([sys.executable, "-c", script], role="render", readable=[],
+                                       enforce="required", timeout=10, watch=listener.watch)
+        listener.stop_calls()
+    assert result.returncode == 0, result.stderr
+    pid = int(result.stdout)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(.02)
+    pytest.fail("renderer helper survived its owner")

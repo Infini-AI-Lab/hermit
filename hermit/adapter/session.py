@@ -63,7 +63,16 @@ def host_fault(exc: BaseException) -> str | None:
     zero), as its message; None when the sandbox starts, or when nothing here is confined."""
     from hermit.sandbox import sandbox_fault
     enforce = confined()
-    fault = sandbox_fault(enforce) if enforce else None
+    if enforce and os.environ.get("HA_SEATBELT") == "1" and os.environ.get("HA_ADAPTER_SOCKET"):
+        from contextlib import closing
+        from hermit.adapter.sibling import Client
+        try:
+            with closing(Client()) as client:
+                fault = client.request("probe")
+        except (OSError, RuntimeError) as error:
+            fault = f"adapter sandbox probe failed: {error}"
+    else:
+        fault = sandbox_fault(enforce) if enforce else None
     if fault is None:
         return None
     return f"staging_failed: {fault} (the adapter's: {type(exc).__name__}: {str(exc)[-1500:]})"

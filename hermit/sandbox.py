@@ -263,7 +263,7 @@ def inside_tools(tools, sandbox, binds=()):
 
 
 def run_in_strict_sandbox(command: list[str], *, role: str, readable, enforce: str | None,
-                          timeout: float | None = None, no_bytecode: bool = False) -> "subprocess.CompletedProcess":
+                          timeout: float | None = None, no_bytecode: bool = False, watch=None) -> "subprocess.CompletedProcess":
     """Run `command` in a strict sandbox and return the finished process. The adapter's or template's own modules
     (the learner's work) run here, never with the caller's network or keys: an isolated network, only `readable`
     shown read-only, and only PYTHONPATH kept. `enforce` is the run's sandbox.enforce, or None when the run's
@@ -274,6 +274,12 @@ def run_in_strict_sandbox(command: list[str], *, role: str, readable, enforce: s
                   readable=[Path(p) for p in readable], enforce=enforce or "required")
     try:
         args, env = box.wrap(command, env=framework_env(no_bytecode=no_bytecode), keep=keep)
+        if watch is not None:
+            # Let the macOS worker lifetime cancel an in-flight render or health check.
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  env=env, start_new_session=True) as proc, watch(proc):
+                stdout, stderr = proc.communicate(timeout=timeout)
+                return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     finally:
         box.close()
@@ -322,7 +328,7 @@ def confined_command(args) -> bool:
 _SANDBOX_STARTED: list[bool] = []        # a strict adapter sandbox started in this process (a run's startup)
 
 
-def sandbox_fault(enforce: str | None, *, fresh: bool = True) -> str | None:
+def sandbox_fault(enforce: str | None, *, fresh: bool = True, watch=None) -> str | None:
     """Why the strict adapter sandbox that renders each adapter does not start on this machine (bubblewrap that cannot
     make its namespaces, say), seen from this process (the Harbor runner's, ported): None when it starts, or when it
     is not required (`enforce` not "required"). `fresh` false (a run's startup): once it started in this process, it
@@ -335,7 +341,7 @@ def sandbox_fault(enforce: str | None, *, fresh: bool = True) -> str | None:
         return None
     try:
         run = run_in_strict_sandbox([sys.executable, "-c", "pass"], role="render", readable=[], enforce="required",
-                                    timeout=120)
+                                    timeout=120, watch=watch)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         return f"the strict adapter sandbox did not start: {type(exc).__name__}: {exc}"
     if run.returncode != 0:
@@ -1096,6 +1102,7 @@ class Sandbox:
     def __post_init__(self):
         self.backend = resolve_backend(self.backend)
         self._native = None
+        self._mounts = {}  # Seatbelt workspace aliases still in use, by per-launch profile
         self.network, _ = network_mode(self.network)
         if self.enforce not in ("required", "best_effort"):
             raise ValueError("sandbox.enforce must be required or best_effort")
@@ -1554,11 +1561,17 @@ class Sandbox:
                 # Per-call scratch can be large. Release it at the end of a rollout, not just at run end.
                 profile = Path(args[2])
                 if profile.parent == self._bridges.dir and re.fullmatch(r"work-[a-z0-9_]+[.]sb", profile.name):
+                    if cleanup := self._mounts.pop(profile, None):
+                        cleanup()
                     profile.unlink(missing_ok=True)
                     shutil.rmtree(profile.with_suffix(""), ignore_errors=True)
                     shutil.rmtree(profile.with_name(profile.stem + "-lib"), ignore_errors=True)
 
     def close(self):
+        # A caller can close the whole sandbox without releasing individual launches.
+        while self._mounts:
+            _, cleanup = self._mounts.popitem()
+            cleanup()
         if self._native is not None:
             self._native.cleanup()
             self._native = None

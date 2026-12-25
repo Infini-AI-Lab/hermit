@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -103,6 +104,14 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         raise ValueError("Seatbelt cannot enforce NVIDIA GPU, socket remapping or memory_mb requests")
     if os.environ.get("HA_SEATBELT") == "1":
         raise RuntimeError("macOS cannot nest Seatbelt profiles; launch this sandbox from the Trainer")
+    # Sandboxed.exec supplies its workspace as a writable directory. At a layout root the
+    # workspace is only a name for the view. Granting the original would expose all its siblings.
+    if box.layout:
+        original = Path(box.layout[0]).resolve()
+        readable = [p for p in readable if Path(p).resolve() != original]
+        writable = [p for p in writable if Path(p).resolve() != original]
+        if home and Path(home).resolve() == original:
+            home = Path(box.layout[1])
     with box._setup:
         if box._bridges is None:
             box._bridges = _Bridges()
@@ -112,6 +121,10 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
                 if box._in_layout(p) and not any(Path(p).is_relative_to(b.source) for b in box.binds):
                     _alias(Path(box.layout[1]), box.translate(str(p)), p)
     named = box._all_binds(binds)
+    tmp = Path(tempfile.mkdtemp(prefix="work-", dir=bridges.dir))
+    # A unique, read-only intermediate link identifies exactly this launch's aliases.
+    # The relay creates and removes the workspace entries under the same Seatbelt policy.
+    aliases = bridges.dir / (tmp.name + "-links")
     links = []
     for b in named:
         target = Path(b.target)
@@ -120,9 +133,13 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         # The restricted launcher creates per-call aliases, never the host in a writable workspace.
         if b.writable or not any(target.is_relative_to(w) for w in writable) or ".." in target.parts:
             raise ValueError(f"Seatbelt cannot bind {b.source} at {b.target}")
-        links.extend(["--link", str(b.source.resolve()), str(target)])
-    tmp = Path(tempfile.mkdtemp(prefix="work-", dir=bridges.dir))
-    rw = [*box.writable, *writable, tmp, *([home] if home else []), *(b.source for b in named if b.writable)]
+        aliases.mkdir(exist_ok=True)
+        alias = aliases / str(len(links) // 3)
+        alias.symlink_to(b.source.resolve())
+        links.extend(["--link", str(alias), str(target)])
+    rw = [*box.writable, *writable, tmp, *(b.source for b in named if b.writable)]
+    if home and not (box.layout and str(home) == box.layout[1]):
+        rw.append(home)
     for path in map(Path, rw):
         if path.is_symlink():
             raise ValueError(f"Seatbelt writable root is a symbolic link: {path}")
@@ -132,6 +149,8 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
           *(b.source for b in named if not b.writable)]
     if box.layout:
         ro.append(Path(box.layout[1]))
+    if links:
+        ro.append(aliases)
     _, sites = _python_paths(box.packages)
     hidden = [*sites, *_covered(box.hide)]
     policy = [BASE]
@@ -212,6 +231,8 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     policy.append(f"(allow network-outbound (literal {_literal(report)}))")
     profile = bridges.dir / f"{tmp.name}.sb"
     profile.write_text("\n".join(policy))
+    if links:
+        box._mounts[profile] = lambda: cleanup_links(profile, links, aliases)
     # An isolated Python launcher cannot import code from cwd or PYTHONPATH before the probe.
     return [SEATBELT, "-f", str(profile), sys.executable, "-I", "-S", "-B", str(RELAY), "--native", *links,
             *(["--cwd", box.translate(str(chdir), binds)] if chdir else []),
@@ -219,6 +240,17 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
             *[a for p in deny for a in ("--deny", p)],
             *[a for k, v in box.limits.items() if v for a in ("--limit", f"{k}={v}")],
             *(["--open-network"] if box.network == "open" else []), "--report", str(report), "--", *command], env
+
+
+def cleanup_links(profile, links, aliases):
+    """Use the launcher's original policy and link list, never the host's authority or the command's argv."""
+    from hermit.sandbox import RELAY
+
+    subprocess.run([SEATBELT, "-f", str(profile), sys.executable, "-I", "-S", "-B", str(RELAY),
+                    "--cleanup", *links, "--"], env={}, stdin=subprocess.DEVNULL, check=True, timeout=5)
+    for alias in aliases.iterdir():
+        alias.unlink()
+    aliases.rmdir()
 
 
 @contextmanager
@@ -272,10 +304,15 @@ def stage_module(job, root, grants, logs, hidden):
         (root / folder.relative_to("/")).mkdir(parents=True, exist_ok=True)
     for b in logs:
         _alias(root, root / Path(b.target).relative_to("/"), b.source)
+    # Include every intermediate directory that staging has already created. A grant of
+    # agent/ also covers agent/nested/helper.py, even though agent/nested/ is a real directory here.
+    staged = {ancestor for folder in dirs for ancestor in (folder, *folder.parents)}
     for path in map(Path, grants):
         if not path.is_absolute() or path == src or not path.exists():
             continue
-        names = path.iterdir() if path in dirs else [path]
+        names = [path]
+        if path in staged:
+            names = (child for folder in staged if folder.is_relative_to(path) for child in folder.iterdir())
         for child in names:
             target = root / child.relative_to("/")
             if child.name != ".logs" and not os.path.lexists(target) and not any(p.is_symlink() for p in target.parents):

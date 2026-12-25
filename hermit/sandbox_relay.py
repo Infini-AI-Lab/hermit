@@ -131,6 +131,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--link", nargs=2, action="append", default=[])
     parser.add_argument("--native", action="store_true")
+    parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--port", action="append", type=int, default=[])
     parser.add_argument("--cwd")
     parser.add_argument("--forward", action="append", default=[])
@@ -139,6 +140,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--report")
     parser.add_argument("--open-network", action="store_true")
     args = parser.parse_args(argv[:split])
+    if args.cleanup:
+        for source, target in reversed(args.link):
+            if os.path.islink(target) and os.readlink(target) == source:
+                os.unlink(target)
+        return
     ports = args.port
     for item in args.forward:
         port, _, sock_path = item.partition("=")
