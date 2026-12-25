@@ -54,6 +54,9 @@ A process already in a Seatbelt sandbox may be unable to start another profile.
 - Each launch uses a deny-by-default profile, the same Python installation as Hermit, a private `TMPDIR`, and
   the run's file and environment grants. A denied path can raise `PermissionError`. Use `tempfile` or `$TMPDIR`
   for scratch files. A hard-coded `/tmp` is shared by macOS and receives no blanket grant.
+- Codex sessions use the system CA bundle at `/private/etc/ssl/cert.pem` when available. Hermit preserves
+  `CODEX_CA_CERTIFICATE` and `SSL_CERT_FILE` overrides. A custom bundle outside the readable paths needs a
+  separate read grant. TLS verification stays enabled.
 - The learner uses a private directory with the same relative names as the Linux workspace. Use the paths in
   `HA_CONTEXT` or the prompt. Aliases are symbolic links, so tools walking a directory may need to follow them.
   The original authorized paths remain accessible. macOS cannot mount a directory at an arbitrary absolute path.

@@ -1238,9 +1238,10 @@ class Sandbox:
     def wrap(self, command: list[str], *, writable: list[Path] = (), env: dict | None = None,
              home: Path | None = None, keep=(), forward: list[int] = (), readable: list[Path] = (),
              binds=(), chdir: Path | str | None = None, interpreters=(), env_ports: bool = True,
-             adapter_socket: str | None = None
+             adapter_socket: str | None = None, codex_session: bool = False
              ) -> tuple[list[str], dict]:
         """The command to run and its environment. `home` becomes HOME (it must be among the writable paths).
+        `codex_session` selects macOS preferences synchronization and TLS setup for Codex or its worker.
         `keep` names variables the caller set for this command itself (an agent's provider settings): they pass
         whatever the allowlist says. `forward` names more ports to re-create inside an isolated network. `readable`
         and `writable` add paths at their own location for this command only; `binds` add paths under names of their
@@ -1253,6 +1254,9 @@ class Sandbox:
             return command, env
         if self.env_allow is not None:
             allowed = set(self.env_allow) | ALWAYS | set(keep)
+            if self.backend == "seatbelt" and codex_session:
+                # Keep custom CA paths without granting read access to any additional files.
+                allowed.update(("CODEX_CA_CERTIFICATE", "SSL_CERT_FILE"))
             patterns = [a for a in allowed if any(c in a for c in "*?[")]
             env = {k: v for k, v in env.items() if k in allowed or any(fnmatch.fnmatchcase(k, p) for p in patterns)}
         if self.proxy_url:
@@ -1288,7 +1292,7 @@ class Sandbox:
         if self.backend == "seatbelt":
             from hermit.seatbelt import wrap
             return wrap(self, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports,
-                        adapter_socket)
+                        adapter_socket, codex_session)
         found = shutil.which(command[0]) if command else None
         # Not beneath a layout's root, where grants are shown under other names (a call's) or at their own (the
         # sandbox's), and a link there may lead to where nothing is shown: such a venv runs as before.

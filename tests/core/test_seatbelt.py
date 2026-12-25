@@ -136,7 +136,9 @@ def run(task, adapter):
     try:
         out = agent({"path": str(public), "older": str(older)}, adapter)
         assert out.output["read"] == "ERR PermissionError" and out.output["write_adapter"] == "ERR PermissionError"
-        assert json.loads((tmp_path / "records/adapter-1.json").read_text())["probe"]["passed"]
+        for role in ("rollout", "adapter"):
+            record = json.loads((tmp_path / f"records/{role}-1.json").read_text())
+            assert record["probe"]["passed"] and not record["preferences_sync"]
     finally:
         agent.close()
 
@@ -237,3 +239,82 @@ def run():
         assert not (work / "late").exists()
     finally:
         box.close()
+
+
+@mac
+@pytest.mark.parametrize("overrides", [
+    {}, {"CODEX_CA_CERTIFICATE": "/custom/codex.pem"}, {"SSL_CERT_FILE": "/custom/ssl.pem"},
+    {"CODEX_CA_CERTIFICATE": "/custom/codex.pem", "SSL_CERT_FILE": "/custom/ssl.pem"},
+])
+def test_codex_ca_default_preserves_overrides_and_file_grants(tmp_path, monkeypatch, overrides):
+    from hermit import seatbelt
+    bundle = tmp_path / "cert.pem"
+    bundle.touch()
+    monkeypatch.setattr(seatbelt, "SYSTEM_CA", bundle)
+    box = Sandbox(env_allow=[])
+    try:
+        args, env = box.wrap(["true"], env=overrides, codex_session=True)
+        expected = overrides or {"CODEX_CA_CERTIFICATE": str(bundle)}
+        assert {k: env[k] for k in ("CODEX_CA_CERTIFICATE", "SSL_CERT_FILE") if k in env} == expected
+        assert "/custom/" not in Path(args[2]).read_text()
+        _, other = box.wrap(["true"], env=overrides)
+        assert "CODEX_CA_CERTIFICATE" not in other and "SSL_CERT_FILE" not in other
+        bundle.unlink()
+        _, missing = box.wrap(["true"], env={}, codex_session=True)
+        assert "CODEX_CA_CERTIFICATE" not in missing
+    finally:
+        box.close()
+
+
+@mac
+@pytest.mark.integration
+def test_codex_starts_a_real_thread_and_completes_a_local_turn(tmp_path, monkeypatch):
+    """--version skips managed preferences. Exercise thread/start using only a loopback Responses API."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import shutil
+    import threading
+
+    if not shutil.which("codex"):
+        pytest.skip("requires Codex CLI")
+    monkeypatch.delenv("HERMIT_SMOKE_BASE_URL", raising=False)
+    monkeypatch.delenv("HERMIT_SMOKE_API_KEY", raising=False)
+    monkeypatch.delenv("CODEX_CA_CERTIFICATE", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    requests = []
+
+    class Responses(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            message = {"id": "m1", "type": "message", "role": "assistant",
+                       "content": [{"type": "output_text", "text": "A NEW TASK"}]}
+            for event in [{"type": "response.created", "response": {"id": "r1"}},
+                          {"type": "response.output_item.done", "item": message},
+                          {"type": "response.completed", "response": {"id": "r1", "status": "completed"}}]:
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Responses) as stub:
+        config = Config.load(make_sandboxed_task(tmp_path), [
+            "agent.name=codex", "agent.base=codex", "agent.model={ref: hermit_smoke/gpt-5.4}",
+            "agent.codex={web_search: false, timeout_s: 15, retries: 1}",
+            f"backends={{hermit_smoke: {{base_url: http://127.0.0.1:{stub.server_port}/v1, "
+            "apis: [responses], key_required: false}}",
+        ])
+        agent = SandboxedAgent(config, "eval", records=tmp_path / "records")
+        thread = threading.Thread(target=stub.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = agent({"id": "t1", "prompt": "Uppercase a new task. Reply with only the answer."}, None)
+        finally:
+            agent.close()
+            stub.shutdown()
+            thread.join()
+    assert requests == ["/v1/responses"]
+    assert result.output == "A NEW TASK"
+    record = json.loads((tmp_path / "records/eval-1.json").read_text())
+    assert record["preferences_sync"] and record["enforced"] and record["probe"]["passed"]
+    if Path("/private/etc/ssl/cert.pem").is_file():
+        assert "CODEX_CA_CERTIFICATE" in record["environment"]

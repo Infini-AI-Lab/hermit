@@ -1025,6 +1025,7 @@ class CliAgent(BaseAgent):
                                                      readable=[m.source for m in mounts
                                                                if Path(m.target).resolve() == Path(m.source).resolve()],
                                                      binds=binds, chdir=workspace,
+                                                     codex_session=self.backend == "codex",
                                                      env_ports=limits.network is None)   # model-only: no more
                     if (limits.hidden or limits.network is not None) and \
                             not confined_command(command):

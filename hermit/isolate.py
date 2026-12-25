@@ -417,6 +417,8 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     if box.backend == "seatbelt" and box.confines():
         from hermit.seatbelt import worker_view
         with worker_view(box, job, work, readable, binds) as (job, readable, binds, native):
+            if job["kind"] == "agent" and _cli_kind(job.get("name"), job.get("params") or {}) == "codex":
+                native["codex_session"] = True
             return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native)
     return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, {})
 

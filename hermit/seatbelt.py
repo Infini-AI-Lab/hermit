@@ -40,6 +40,15 @@ BASE = """(version 1)
 """
 
 
+SYSTEM_CA = Path("/private/etc/ssl/cert.pem")
+
+# Codex calls CFPreferencesAppSynchronize at thread/start. Give only its process tree
+# the synchronization channels, without general preference reads, writes or plist access.
+PREFERENCES_SYNC = """(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
+"""
+
+
 def _literal(path) -> str:
     # Paths are data. Never let a quote, escape or control character change the policy.
     name = str(path)
@@ -85,7 +94,8 @@ def prepare_layout(box):
     box.binds = binds
 
 
-def wrap(box, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports, adapter_socket):
+def wrap(box, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports,
+         adapter_socket, codex_session):
     """Compile a deny-by-default profile and run the shared probe before exec, with no namespace relay."""
     from hermit.sandbox import PACKAGE, RELAY, _python_paths
 
@@ -125,6 +135,12 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     _, sites = _python_paths(box.packages)
     hidden = [*sites, *_covered(box.hide)]
     policy = [BASE]
+    if codex_session:
+        policy.append(PREFERENCES_SYNC)
+        # Codex's native trust lookup can fail inside Seatbelt. The system PEM is already
+        # readable under BASE. Respect both supported CA overrides and keep TLS verification on.
+        if not (env.get("CODEX_CA_CERTIFICATE") or env.get("SSL_CERT_FILE")) and SYSTEM_CA.is_file():
+            env["CODEX_CA_CERTIFICATE"] = str(SYSTEM_CA)
     # Resolve grants before compiling. An allowed directory does not grant the targets of links in it.
     ro = sorted({name for p in ro for name in _names(p)})
     rw = sorted({os.path.realpath(p) for p in rw})
@@ -186,6 +202,7 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     deny = box._absent(ro + rw, binds)
     name = f"{box.role}-{next(box._count)}"
     record = box._record(command, {"backend": "seatbelt", "enforced": False, "network": box.network,
+                                  "preferences_sync": codex_session,
                                   "read_only": ro, "read_write": rw, "hidden": list(map(str, hidden)),
                                   "binds": [{"source": str(b.source), "target": b.target, "writable": b.writable}
                                             for b in named],
