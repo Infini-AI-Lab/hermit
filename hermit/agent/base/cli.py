@@ -158,6 +158,7 @@ from hermit.agent.base.tool import Tool
 from hermit.agent.base.trajectory import (claude_steps, codex_own_notice, codex_steps, dsh_steps, events, hermes_events,
                                           hermes_steps, mini_swe_agent_steps, opencode_steps, pi_steps)
 from hermit.agent.model.backends import CLAUDE_ENV
+from hermit.sandbox import confined_command
 
 ISOLATIONS = ("none", "sandbox", "container", "remote")
 REMOTE_HOME = "/installed-agent/hermit-home"       # a session's home in a remote environment (a task's Harbor one)
@@ -1026,8 +1027,8 @@ class CliAgent(BaseAgent):
                                                      binds=binds, chdir=workspace,
                                                      env_ports=limits.network is None)   # model-only: no more
                     if (limits.hidden or limits.network is not None) and \
-                            not any(Path(a).name == "bwrap" for a in command):
-                        raise Unsupported("the run's sandbox did not isolate the call (no bubblewrap): it cannot hide "
+                            not confined_command(command):
+                        raise Unsupported("the run's sandbox did not isolate the call (no native sandbox): it cannot hide "
                                           "paths or limit the network")
                 timeout = self._left(timeout)
                 if timeout is False:

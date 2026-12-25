@@ -1658,7 +1658,7 @@ def test_the_agents_logs_are_copied_for_the_verifier_never_through_a_link_left_t
 
         @staticmethod
         def copyfileobj(given, out):
-            if os.readlink(f"/proc/self/fd/{given.fileno()}").endswith("a.txt"):
+            if os.path.samefile(given.fileno(), logs / "sub" / "a.txt"):
                 (shared / "sub").rename(shared / "moved")                 # the folder the copy writes in, swapped
                 (shared / "sub").symlink_to(host_dir)
                 (shared / "moved" / "a.txt").symlink_to(victim)           # and a link where its file goes
@@ -1963,7 +1963,8 @@ def test_the_answer_agents_fd_retries_attachments_and_http_refusals(tmp_path, mo
             return {"role": "assistant", "content": "A"}, Usage(model="m", calls=1)
 
     monkeypatch.setattr(answer_mod.ChatClient, "from_spec", staticmethod(lambda spec: Model()))
-    fds = len(os_mod.listdir("/proc/self/fd"))
+    descriptors = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
+    fds = len(os_mod.listdir(descriptors))
 
     class Env(Recorded):
         def download(self, source, target):
@@ -1983,7 +1984,7 @@ def test_the_answer_agents_fd_retries_attachments_and_http_refusals(tmp_path, mo
                                    tmp_path)
     for _ in range(3):
         agent.run({"id": "q", "instruction": "Which?"}, None, environment=env)
-    assert len(os_mod.listdir("/proc/self/fd")) == fds                     # no descriptor left per task
+    assert len(os_mod.listdir(descriptors)) == fds                     # no descriptor left per task
     assert made[0].max_retries == 0                                       # the model's own setting honoured
     assert sum(1 for part in sent[0][-1]["content"] if part["type"] == "image_url") == 1   # each image once
 
@@ -3938,6 +3939,7 @@ def test_a_sandbox_this_machine_cannot_start_is_infra_never_the_adapters_zero(tm
     out = agent.run({"id": "q"}, tmp_path, environment=env)
     assert out.extra["infra"] == "staging_failed" and out.cost_usd == 0.0 and "adapter_failed" not in out.extra
     monkeypatch.undo()
+    monkeypatch.setattr(sandbox, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)                  # bubblewrap not installed
     assert "not installed" in sandbox.sandbox_fault("required") and sandbox.sandbox_fault("best_effort") is None
 

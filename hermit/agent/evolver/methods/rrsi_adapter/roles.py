@@ -41,6 +41,7 @@ from hermit.agent.base import login as codex_login
 from hermit.agent.base.interface import LoginFailed, Result, make
 from hermit.environment import placed
 from hermit.agent.evolver.base import Usage
+from hermit.sandbox import confined_command
 
 ROLE_MODULES = ("rrsi.analyst", "rrsi.digester", "rrsi.critic")
 DIGESTER_TOOLS = ["Read", "Grep", "Glob"]   # Claude Code's tools that only read, as Codex's read-only sandbox allows
@@ -102,10 +103,10 @@ class SandboxedSubprocess:
         box = self.sandbox.view(readable=[Path(cwd)] if cwd is not None else [])
         try:
             args, env = box.wrap(args, env=dict(env or os.environ), chdir=cwd)
-            if getattr(self.sandbox, "enabled", False) and not any(os.path.basename(str(a)) == "bwrap" for a in args):
-                # the run's sandbox ran unconfined (no bubblewrap, enforce: best_effort): the command would see the
+            if getattr(self.sandbox, "enabled", False) and not confined_command(args):
+                # the run's sandbox ran unconfined (missing backend, enforce: best_effort): the command would see the
                 # run's records, so it is refused, as an unconfined learner session would be recorded
-                raise RuntimeError("the digester's shell needs bubblewrap to keep it to the round's traces")
+                raise RuntimeError("the digester's shell needs bubblewrap or Seatbelt to keep it to the round's traces")
             return subprocess.run(args, cwd=cwd, env=env, **kw)
         finally:
             box.close()

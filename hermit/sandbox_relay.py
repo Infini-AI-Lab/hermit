@@ -129,13 +129,17 @@ def main(argv: list[str] | None = None) -> None:
                          "[--report SOCKET] -- COMMAND")
     split = argv.index("--")
     parser = argparse.ArgumentParser()
+    parser.add_argument("--link", nargs=2, action="append", default=[])
+    parser.add_argument("--native", action="store_true")
+    parser.add_argument("--port", action="append", type=int, default=[])
+    parser.add_argument("--cwd")
     parser.add_argument("--forward", action="append", default=[])
     parser.add_argument("--deny", action="append", default=[])
     parser.add_argument("--limit", action="append", default=[])
     parser.add_argument("--report")
     parser.add_argument("--open-network", action="store_true")
     args = parser.parse_args(argv[:split])
-    ports = []
+    ports = args.port
     for item in args.forward:
         port, _, sock_path = item.partition("=")
         listen_forward(int(port), sock_path)
@@ -153,6 +157,15 @@ def main(argv: list[str] | None = None) -> None:
     unknown = set(limits) - set(LIMITS)
     if unknown:
         raise SystemExit(f"sandbox_relay: unknown limits {sorted(unknown)}")
+    if args.native:
+        for source, target in args.link:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if not os.path.islink(target) or os.readlink(target) != source:
+                os.symlink(source, target)       # refuses any existing unrelated entry
+        if args.cwd:
+            os.chdir(args.cwd)
+        _limiter(limits)()
+        os.execvpe(command[0], command, os.environ)
     proc = subprocess.Popen(command, close_fds=False, preexec_fn=_limiter(limits) if limits else None)
     # The relay's own copy of a result pipe (a worker's) closes now: only the command holds it.
     if os.environ.get("HA_RESULT_FD", "").isdigit():

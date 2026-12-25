@@ -1,5 +1,6 @@
-"""The bubblewrap core of every sandbox the framework starts (docs/developer/sandbox-design.md). Every setting is the
-run's.
+"""Shared sandbox policy and Linux bubblewrap command builder (docs/developer/sandbox-design.md).
+On macOS hermit.seatbelt implements the policy using native filesystem and network restrictions.
+The namespaces and mounts below describe the Linux backend.
 
 An allowlist: inside exists only what is granted. Read-only: the system (/usr and the /lib, /bin links, a few /etc
 files), the interpreter with its standard library, the environment the framework runs in (its site directories as
@@ -18,7 +19,7 @@ command's arguments, where a prompt can carry the learner's text). Each is re-cr
 bridged over a Unix socket, so a program that ignores the proxy variables has no route out. open: the host network. The
 run config names these no-network (isolated, no proxy), allowlist (isolated, the proxy) and public (open).
 
-enforce: required refuses to run when bubblewrap is missing; best_effort runs the command unconfined and records
+enforce: required refuses to run when the native backend is missing; best_effort runs the command unconfined and records
 that it did. `enabled: false` turns the sandbox off. env: `env_allow` lists the environment variables passed on
 (plus ALWAYS); None passes all of them. limits: memory, file size and CPU time, set on the command by the relay.
 
@@ -278,6 +279,46 @@ def run_in_strict_sandbox(command: list[str], *, role: str, readable, enforce: s
         box.close()
 
 
+# One native process sandbox per platform. An explicit selection pins a recipe to that platform;
+# a typo or an incompatible pin must never select an unconfined fallback.
+NATIVE_BACKEND = "seatbelt" if sys.platform == "darwin" else "bwrap"
+SEATBELT = "/usr/bin/sandbox-exec"
+
+
+def resolve_backend(name="auto") -> str:
+    if name == "auto":
+        return NATIVE_BACKEND
+    if name == "bubblewrap":
+        name = "bwrap"
+    if name not in ("seatbelt", "bwrap"):
+        raise ValueError(f"sandbox.backend must be auto, bwrap or seatbelt, got {name!r}")
+    if name != NATIVE_BACKEND:
+        raise ValueError(f"sandbox.backend={name} is unavailable on {sys.platform}; use {NATIVE_BACKEND} or auto")
+    return name
+
+
+def backend_fault() -> str | None:
+    if NATIVE_BACKEND == "seatbelt":
+        if not os.access(SEATBELT, os.X_OK):
+            return f"Seatbelt ({SEATBELT}) is unavailable"
+    elif not shutil.which("bwrap"):
+        return "bubblewrap (bwrap) is not installed"
+    return None
+
+
+def copy_command(source, target) -> list[str]:
+    if NATIVE_BACKEND == "seatbelt":
+        # BSD cp has no --no-preserve. Copy links as links, without extended attributes.
+        return ["/bin/cp", "-R", "-P", "-X", f"{source}/.", str(target)]
+    return ["cp", "-a", "--no-preserve=ownership", f"{source}/.", str(target)]
+
+
+def confined_command(args) -> bool:
+    """A wrapped invocation, including the Linux CLI's additional mount wrapper."""
+    return bool(args) and (args[0] == SEATBELT if NATIVE_BACKEND == "seatbelt"
+                           else any(Path(a).name == "bwrap" for a in args))
+
+
 _SANDBOX_STARTED: list[bool] = []        # a strict adapter sandbox started in this process (a run's startup)
 
 
@@ -288,14 +329,14 @@ def sandbox_fault(enforce: str | None, *, fresh: bool = True) -> str | None:
     is not tried again. Bubblewrap not installed is a fault too (the runner refused it at startup)."""
     if enforce != "required":
         return None
-    if not shutil.which("bwrap"):
-        return "bubblewrap (bwrap) is not installed"
+    if fault := backend_fault():
+        return fault
     if not fresh and _SANDBOX_STARTED:
         return None
     try:
         run = run_in_strict_sandbox([sys.executable, "-c", "pass"], role="render", readable=[], enforce="required",
                                     timeout=120)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         return f"the strict adapter sandbox did not start: {type(exc).__name__}: {exc}"
     if run.returncode != 0:
         return (f"the strict adapter sandbox did not start (exit {run.returncode}): "
@@ -861,7 +902,12 @@ class _Bridges:
     Unix socket path may not exceed about 100 bytes."""
 
     def __init__(self):
-        self.dir = Path(tempfile.mkdtemp(prefix="ha-sbx-"))
+        if sys.platform == "darwin":
+            self._tmp = tempfile.TemporaryDirectory(prefix="ha-sbx-", dir="/private/tmp", ignore_cleanup_errors=True)
+            self.dir = Path(self._tmp.name)
+        else:
+            self._tmp = None
+            self.dir = Path(tempfile.mkdtemp(prefix="ha-sbx-"))
         self._ports: dict[int, socket.socket] = {}
         self._reports: dict[str, socket.socket] = {}         # report listeners still waiting
         self._lock = threading.Lock()
@@ -945,7 +991,10 @@ class _Bridges:
                 server.close()
             self._ports.clear()
             self._reports.clear()
-        shutil.rmtree(self.dir, ignore_errors=True)
+        if self._tmp is None:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        else:
+            self._tmp.cleanup()
 
 
 _COUNTERS: dict[tuple[str, str], "itertools.count"] = {}
@@ -1042,7 +1091,11 @@ class Sandbox:
     gpu: list[int] = field(default_factory=list)         # NVIDIA GPUs shown, by /dev/nvidia<N>; inside they count
                                                          # from 0 (CUDA, EGL); none: no GPU (EGL: Mesa's software)
 
+    backend: str = "auto"
+
     def __post_init__(self):
+        self.backend = resolve_backend(self.backend)
+        self._native = None
         self.network, _ = network_mode(self.network)
         if self.enforce not in ("required", "best_effort"):
             raise ValueError("sandbox.enforce must be required or best_effort")
@@ -1055,6 +1108,9 @@ class Sandbox:
         self.last_record: Path | None = None             # the record of the latest wrapped command
         self._setup = threading.Lock()                   # concurrent first calls (an agent's concurrency) share one
         self._count = _record_counter(self.record_dir, self.role)
+        if self.backend == "seatbelt" and self.confines() and self.layout:
+            from hermit.seatbelt import prepare_layout
+            prepare_layout(self)
 
     def visible(self, command: list[str], writable=()) -> list[Path]:
         """Every read-only path inside the sandbox for this command at its own path (besides the system); `writable`:
@@ -1110,9 +1166,8 @@ class Sandbox:
         return any(n == q or n.startswith(q.rstrip("/") + "/") for n in _names(path) for q in _names(self.layout[0]))
 
     def confines(self) -> bool:
-        """Whether a wrapped command runs confined: the sandbox is on and bubblewrap is there (best_effort without it
-        runs the command unconfined, at the host's paths)."""
-        return self.enabled and bool(shutil.which("bwrap"))
+        """Whether wrapping selects a real sandbox. A failed launch never retries on the host."""
+        return self.enabled and backend_fault() is None
 
     def translate(self, text: str, binds=()) -> str:
         """`text` with every path under a bound source (or under the layout root) spelled by its name inside, under
@@ -1182,7 +1237,8 @@ class Sandbox:
 
     def wrap(self, command: list[str], *, writable: list[Path] = (), env: dict | None = None,
              home: Path | None = None, keep=(), forward: list[int] = (), readable: list[Path] = (),
-             binds=(), chdir: Path | str | None = None, interpreters=(), env_ports: bool = True
+             binds=(), chdir: Path | str | None = None, interpreters=(), env_ports: bool = True,
+             adapter_socket: str | None = None
              ) -> tuple[list[str], dict]:
         """The command to run and its environment. `home` becomes HOME (it must be among the writable paths).
         `keep` names variables the caller set for this command itself (an agent's provider settings): they pass
@@ -1208,11 +1264,11 @@ class Sandbox:
             # would send even a loopback request to a proxy this one cannot use.
             for key in (*PROXY_VARS, "ALL_PROXY", "all_proxy"):
                 env.pop(key, None)
-        if not shutil.which("bwrap"):
+        if fault := backend_fault():
             if self.enforce == "required":
-                raise RuntimeError("sandbox.enforce is required but bubblewrap (bwrap) is not installed; install it, "
+                raise RuntimeError(f"sandbox.enforce is required but {fault}; install it, "
                                    "or set sandbox.enforce: best_effort to run unconfined and record that")
-            self._record(command, {"enforced": False, "reason": "bubblewrap is not installed"}, env)
+            self._record(command, {"enforced": False, "reason": fault}, env)
             return command, env
         if "PATH" in env:
             # `python3` inside is this environment's: when another interpreter comes first on PATH (an unactivated
@@ -1229,6 +1285,10 @@ class Sandbox:
             if any(first and not ours(first)
                    for first in (shutil.which(name, path=env["PATH"]) for name in ("python3", "python"))):
                 env["PATH"] = os.pathsep.join([own, *(p for p in env["PATH"].split(os.pathsep) if p and p != own)])
+        if self.backend == "seatbelt":
+            from hermit.seatbelt import wrap
+            return wrap(self, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports,
+                        adapter_socket)
         found = shutil.which(command[0]) if command else None
         # Not beneath a layout's root, where grants are shown under other names (a call's) or at their own (the
         # sandbox's), and a link there may lead to where nothing is shown: such a venv runs as before.
@@ -1467,6 +1527,8 @@ class Sandbox:
             return
         data = json.loads(record.read_text())
         data["probe"] = _scrubbed(result)
+        if data.get("backend") == "seatbelt":
+            data["enforced"] = bool(result and result.get("passed"))
         record.write_text(json.dumps(data, indent=1))
 
     def view(self, *, binds=(), layout: tuple[Path, str] | None = None, readable=(), writable=(),
@@ -1484,8 +1546,18 @@ class Sandbox:
         """A wrapped command that will not be run: the listener waiting for its isolation report is closed."""
         if getattr(self, "_bridges", None) is not None and "--report" in args:
             self._bridges.cancel(args[args.index("--report") + 1])
+            if self.backend == "seatbelt" and args[:2] == [SEATBELT, "-f"]:
+                # Per-call scratch can be large. Release it at the end of a rollout, not just at run end.
+                profile = Path(args[2])
+                if profile.parent == self._bridges.dir and re.fullmatch(r"work-[a-z0-9_]+[.]sb", profile.name):
+                    profile.unlink(missing_ok=True)
+                    shutil.rmtree(profile.with_suffix(""), ignore_errors=True)
+                    shutil.rmtree(profile.with_name(profile.stem + "-lib"), ignore_errors=True)
 
     def close(self):
+        if self._native is not None:
+            self._native.cleanup()
+            self._native = None
         if self._bridges is not None:
             self._bridges.close()
             self._bridges = None
@@ -1646,7 +1718,7 @@ def _main(argv: list[str]) -> int:
         args, full = box.wrap(command, env=env, keep=list(env or {}), chdir=chdir)
         if env and env.get("HOME"):
             full["HOME"] = box.translate(env["HOME"])
-        confined = bool(args) and Path(args[0]).name == "bwrap"     # else unconfined: chdir is this process's own
+        confined = bool(args) and Path(args[0]).name in ("bwrap", "sandbox-exec")
         return subprocess.run(args, env=full, cwd=None if confined or chdir is None else chdir).returncode
     finally:
         box.close()

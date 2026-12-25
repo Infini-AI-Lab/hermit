@@ -1,6 +1,6 @@
 """The task sandbox, the judge's sandboxes and the declared tools' sandbox (docs/developer/sandbox-design.md).
 
-The acting agent runs in the task sandbox: a worker process (`worker.py`) inside bubblewrap that runs the agent on
+The acting agent runs in the task sandbox: a worker process (`worker.py`) in the native sandbox that runs the agent on
 one task and hands the result back, so nothing the agent or the adapter's code starts runs with the framework's
 access. What the sandbox shows is the run config's `environment` section and nothing else:
 
@@ -31,10 +31,12 @@ model's hosts, nothing of the run.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 import dataclasses
 import fnmatch
 import json
 import os
+import signal
 from pathlib import Path
 import re
 import shutil
@@ -51,7 +53,8 @@ from hermit.agent.base.endpoint import cli_endpoint, endpoint_spec
 from hermit.redact import redact_name, redact_tree
 from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, cache_dirs,
                             framework_env, gpu_list, hidden_paths, model_access, network_mode, owner_readable,
-                            package_closure, program_paths, sandbox_fault, sanitized_copy, set_hidden)
+                            package_closure, program_paths, resolve_backend, backend_fault, sandbox_fault, sanitized_copy,
+                            set_hidden)
 from hermit.environment.bwrap import task_sandbox
 from hermit.environment.spec import EnvironmentSpec
 from hermit.task import RunOutput, load_callable, output_record
@@ -96,6 +99,7 @@ def validate(config) -> None:
     """The sandbox sections of a run config: types, modes, and the declared paths against the run's secrets."""
     d = config.data
     s, env, judge = d["sandbox"], d["environment"], d["judge"]
+    resolve_backend(s.get("backend", "auto"))
     if not isinstance(s.get("enabled", True), bool):
         raise ValueError("sandbox.enabled must be true or false")
     if s.get("enforce", "required") not in ("required", "best_effort"):
@@ -409,14 +413,22 @@ def _log_binds(work: Path, logs: list[Path], own: list[Path], existing: bool = F
 def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(), writable=(), env=None,
                 keep=(), forward=(), timeout: float | None = None, binds=()) -> dict:
     """Run worker.py in the sandbox with `job`; return its payload, or raise with what it left behind. After
-    `timeout` seconds the sandbox is stopped (everything in it goes with it: its own process namespace)."""
-    read_end, write_end = os.pipe()
+    `timeout` seconds the worker is stopped (a PID namespace on Linux, a process group on macOS)."""
+    if box.backend == "seatbelt" and box.confines():
+        from hermit.seatbelt import worker_view
+        with worker_view(box, job, work, readable, binds) as (job, readable, binds, native):
+            return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native)
+    return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, {})
+
+
+def _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native):
     env = dict(env or framework_env())
+    read_end, write_end = os.pipe()
     env["HA_RESULT_FD"] = str(write_end)
     try:
         args, env = box.wrap([sys.executable, str(WORKER)], readable=list(readable), writable=[work, *writable],
                              env=env, home=home, keep=["PYTHONPATH", "HA_RESULT_FD", *keep], forward=list(forward),
-                             binds=list(binds))
+                             binds=list(binds), **native)
     except BaseException:
         os.close(read_end)
         os.close(write_end)
@@ -433,7 +445,7 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
         raise
     try:
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                cwd=str(work), pass_fds=(write_end,))
+                                cwd=str(work), pass_fds=(write_end,), start_new_session=bool(native))
     except BaseException:
         os.close(read_end)
         out.close()
@@ -456,6 +468,9 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     reader.start()
     reader.join(timeout)
     if reader.is_alive():
+        if native:
+            from hermit.environment.base import _kill_group
+            _kill_group(proc)
         proc.kill()
         proc.wait()
         reader.join(10)
@@ -469,6 +484,9 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     except subprocess.TimeoutExpired:
         proc.kill()
         code = proc.wait()
+    if native:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
     box.abandon(args)                                    # ended: a report that never came is not waited for
     if not data:
         out.seek(max(0, os.fstat(out.fileno()).st_size - 1500))
@@ -567,7 +585,7 @@ class SandboxedAgent:
             if self.cli and codex_login.LOGINS.get(login) == self.cli else None
         if self.plan is not None:
             self.plan.mkdir(parents=True, exist_ok=True)
-        # The task sandbox is the bwrap backend's (hermit.environment.bwrap), with what is the agent's own added: its
+        # The task sandbox is the native backend's (hermit.environment.bwrap), with what is the agent's own added: its
         # model's hosts and key variable, a login's plan and its hosts, the CLI's installation.
         self.records = records
         self.sandbox, self.allow_proxy = task_sandbox(
@@ -576,6 +594,10 @@ class SandboxedAgent:
             extra_writable=[self.plan] if self.plan is not None else [], extra_env=model_keys,
             extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])],
             hide=task_hidden(config))
+        if self.sandbox.backend == "seatbelt":
+            # A readable code directory may contain .logs from previous runs. The staged entry
+            # point gets the current call's logs through its private alias.
+            self.sandbox.hide.extend(p for p in self.logs if any(p.is_relative_to(r) for r in self.spec.read))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 
@@ -658,6 +680,9 @@ class SandboxedAgent:
             # The log is copied into the learner's material outside any sandbox: it must lie where this call could
             # write (its work directory, its logs, the declared write paths), never a file it merely names.
             confined = self.sandbox.confines()            # best_effort without bubblewrap: no bind was applied
+            if confined and self.sandbox.backend == "seatbelt":
+                # The staged .logs alias is gone by now. The worker resolved it before returning.
+                binds = []
             log = _owned_log(rec.get("log"), [work, *self.sandbox.writable, *([] if confined else self.logs)],
                              binds if confined else [])
             extra = dict(rec.get("extra") or {})
@@ -756,9 +781,9 @@ def cli_sandbox(spec: dict, *, records: Path | None = None, enabled: bool = True
     with `isolation: container`: the container is the boundary."""
     if (spec.get("isolation") or "sandbox") != "sandbox":
         return None, None
-    if enabled and enforce == "required" and not shutil.which("bwrap"):      # refused before anything is started
-        raise ValueError(f"a model through {spec.get('cli')} runs each session in a bubblewrap sandbox of its own "
-                         "(isolation: sandbox, the default), and bubblewrap (bwrap) is not installed: install it, give "
+    if enabled and enforce == "required" and (fault := backend_fault()):
+        raise ValueError(f"a model through {spec.get('cli')} runs each session in a sandbox of its own "
+                         f"(isolation: sandbox, the default), and {fault}: install it, give "
                          "the model isolation: container, or set sandbox.enforce: best_effort (unconfined, recorded)")
     keys, hosts, ports = model_access([spec.get("binding")])
     login = spec.get("login")
@@ -928,6 +953,7 @@ class SandboxedJudge:
             binds, writable = [Bind(fresh, str(work), True)], []
         # The log the agent returned is a sanitized copy beside its work directory: the judge reads it there.
         log_copy = [out.log.parent] if out.log and Path(out.log).parent.name == f"{work.name}.log" else []
+        readable = [*self.readable, *log_copy]
         env, keep = framework_env(), []
         if self.script:
             private = task.get("_private") or {}
@@ -943,10 +969,16 @@ class SandboxedJudge:
                 tests = place / "tests"
                 shutil.copytree(private["tests"], tests, symlinks=True)
                 shutil.copytree(private["step_tests"], tests, symlinks=True, dirs_exist_ok=True)
-            binds = [*binds, Bind(tests, TESTS), Bind(logs, LOGS, True)]
             env[SANDBOX_ENV], keep = "1", [SANDBOX_ENV]
+            if self.box.backend == "seatbelt" and self.box.confines():
+                # Portable verifier scripts use these names instead of Linux mount points.
+                env.update(HERMIT_TESTS=str(tests), HERMIT_VERIFIER_LOGS=str(logs))
+                keep += ["HERMIT_TESTS", "HERMIT_VERIFIER_LOGS"]
+                readable.append(tests)
+            else:
+                binds = [*binds, Bind(tests, TESTS), Bind(logs, LOGS, True)]
         try:
-            payload = _run_worker(self.box, job, place, home=home, readable=[*self.readable, *log_copy],
+            payload = _run_worker(self.box, job, place, home=home, readable=readable,
                                   writable=writable, env=env, keep=keep,
                                   forward=self.forward, timeout=self._timeout(task), binds=binds)
         finally:

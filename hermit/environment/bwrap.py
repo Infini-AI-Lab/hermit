@@ -1,4 +1,4 @@
-"""The bubblewrap backend: the sandbox a task's agent (and its judge, and a task's declared tools) runs in, built from
+"""Construct the native task sandbox (bubblewrap on Linux, Seatbelt on macOS): the sandbox a task's agent (and its judge, and a task's declared tools) runs in, built from
 an EnvironmentSpec (docs/developer/sandbox-design.md). An allowlist: it shows the spec's read paths read-only, its
 write paths read-write, passes its variables, and reaches the network its mode allows, through an allowlist proxy
 where hosts are allowed. A caller adds what is its own (the agent's model hosts and key variable, a login's plan, a

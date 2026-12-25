@@ -1,4 +1,4 @@
-"""CommandEvolver and AgentEvolver in the bubblewrap sandbox: tools reachable (and only the allowed ones), task data
+"""CommandEvolver and AgentEvolver in the native sandbox: tools reachable (and only the allowed ones), task data
 hidden, rollouts and eval sandboxed too."""
 import json
 import os
@@ -12,7 +12,7 @@ from hermit.config import Config
 from hermit.trainer.trainer import Trainer
 from toy_task import make_sandboxed_task
 
-pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
+pytestmark = pytest.mark.skipif(sys.platform != "darwin" and not shutil.which("bwrap"), reason="needs a native sandbox")
 
 SCRIPT = r'''
 import json, os, sys, urllib.request
@@ -25,8 +25,16 @@ def call(name, **args):
     return json.loads(urllib.request.urlopen(req).read())
 adapter = Path(ctx["workspace"]["adapter"])
 (adapter / "ADAPTER.md").write_text("Always add the numbers.\n")
-hidden = all(not Path(p).exists() for p in sys.argv[1:])   # the task's files and the home directory
-assert str(adapter) == "/w/adapter", adapter                # the layout's names, in the context it is given
+def hidden_path(p):
+    try:
+        return not Path(p).exists()
+    except PermissionError:
+        return True
+hidden = all(hidden_path(p) for p in sys.argv[1:])   # the task's files and the home directory
+if sys.platform == "darwin":
+    assert adapter.name == "adapter" and adapter.is_dir()
+else:
+    assert str(adapter) == "/w/adapter", adapter                # the layout's names, in the context it is given
 check = call("check_spec")["result"]
 Path(ctx["workspace"]["output"], "step_result.json").write_text(json.dumps({
     "status": "done", "summary": f"hidden={hidden} passed={check['passed']}",

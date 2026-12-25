@@ -1276,6 +1276,7 @@ def test_a_session_sandbox_without_bubblewrap_is_refused_at_the_start(stand, tmp
     runs, unless the run says otherwise (sandbox.enforce: best_effort, unconfined and recorded; sandbox.enabled:
     false); a container of its own needs none."""
     from hermit.isolate import cli_sandbox
+    monkeypatch.setattr("hermit.sandbox.NATIVE_BACKEND", "bwrap")
     real = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None if name == "bwrap" else real(name, *a, **k))
     spec, records = {"cli": "claude", "model": "m", "login": "claude"}, tmp_path / "records"

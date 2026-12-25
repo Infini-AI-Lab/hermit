@@ -115,6 +115,17 @@ class Session:
             self._init_audit(audit_log)
             self._sandboxed = True
             if self._manifest.get("tools"):                # nothing to serve, nothing to start
+                if os.environ.get("HA_SEATBELT") == "1" and os.environ.get("HA_ADAPTER_SOCKET"):
+                    from hermit.adapter.sibling import Client
+                    if evidence or learning_material:
+                        raise ValueError("macOS adapter sessions cannot request additional host paths")
+                    self._remote = Client()
+                    try:
+                        self._remote.request("open", deployment=deployment)
+                    except BaseException:
+                        self._remote.close()
+                        raise
+                    return
                 self._remote = SandboxedServer(
                     self._sandbox, self._root, deployment=deployment,
                     learning_material=Path(learning_material).resolve() if learning_material is not None else None,

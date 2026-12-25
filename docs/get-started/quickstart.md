@@ -41,7 +41,7 @@ All inputs and code are under `docs/_examples/first_training/`:
 ```
 
 The agent runs in the task sandbox, shown only its own code (`environment.read`); `enforce: best_effort` lets the
-demonstration run where bubblewrap is missing, unconfined and recorded. See
+demonstration run where the native backend is missing, unconfined and recorded. See
 [sandbox boundaries](../framework/configuration.md#sandboxes).
 
 ## 4. Evaluate the result

@@ -38,6 +38,7 @@ def close_the_sandboxes_a_test_makes(monkeypatch):
 
 def fake_bwrap(monkeypatch):
     """Pretend bubblewrap is installed, to inspect the command without running it."""
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox_module.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if name == "bwrap" else REAL_WHICH(name, *a, **k))
 
@@ -154,6 +155,7 @@ def test_network_modes():
 
 
 def test_enforcement_without_bubblewrap(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox_module.shutil, "which",
                         lambda name, *a, **k: None if name == "bwrap" else REAL_WHICH(name, *a, **k))
     with pytest.raises(RuntimeError, match="best_effort"):
@@ -237,7 +239,7 @@ open(out, "w").write(json.dumps(res))
 '''
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
+@pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 def test_inside_the_sandbox(tmp_path):
     granted, work = tmp_path / "granted", tmp_path / "work"
     granted.mkdir()
@@ -361,14 +363,15 @@ def test_a_uv_alias_inside_a_granted_checkout_is_bound_once(tmp_path, monkeypatc
 
 
 @pytest.mark.integration                                          # the CLI installed on the machine
-@pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
+@pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 @pytest.mark.parametrize("cli", ["codex", "claude", "pi", "opencode", "dsh", "hermes"])
 def test_an_installed_cli_starts_with_only_its_own_paths(cli):
     """The built-in CLI agents: the CLI as installed (an nvm package, a ~/bin wrapper) starts inside, with no home."""
     from hermit.sandbox import program_paths
     if not REAL_WHICH(cli):
         pytest.skip(f"{cli} is not installed")
-    box = Sandbox(network="open", readable=program_paths(cli), packages=["*"])
+    box = Sandbox(network="no-network" if sys.platform == "darwin" else "open", readable=program_paths(cli),
+                  env_allow=[] if sys.platform == "darwin" else None, packages=["*"])
     try:
         args, env = box.wrap([cli, "--version"])
         proc = subprocess.run(args, env=env, capture_output=True, text=True, timeout=120)
@@ -1130,8 +1133,8 @@ open(out, "w").write(json.dumps(res))
 '''
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
-def test_inside_the_sandbox_the_hidden_paths_are_empty(tmp_path):
+@pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
+def test_inside_the_sandbox_the_hidden_paths_yield_no_data(tmp_path):
     lib, work = tmp_path / "lib", tmp_path / "work"
     pkg = _fake_package(lib)
     (pkg / "__init__.py").write_text("")
@@ -1147,19 +1150,23 @@ def test_inside_the_sandbox_the_hidden_paths_are_empty(tmp_path):
     finally:
         box.close()
     res = json.loads((work / "out.json").read_text())
-    assert res["read_module"] == ["ok", ""]                   # an empty file
-    assert res["read_cache"][0] == "error"                    # the whole __pycache__: an empty directory
-    assert res["list_data"] == ["ok", []]
+    assert res["read_cache"][0] == "error"
     assert res["read_other"] == ["ok", ""]                    # the package's other files stay
-    assert res["import_module"] == ["ok", True]              # an empty module: none of its names
+    if sys.platform == "darwin":
+        assert res["read_module"] == res["list_data"] == ["error", "PermissionError"]
+        assert res["import_module"] == ["ok", False]
+    else:
+        assert res["read_module"] == ["ok", ""]               # an empty file
+        assert res["list_data"] == ["ok", []]
+        assert res["import_module"] == ["ok", True]           # an empty module: none of its names
     import importlib.util
     if FRAMEWORK != PACKAGE.parent or not str(FRAMEWORK).endswith("-packages"):
-        assert res["checkout"] == ["ok", ["hermit"]]          # an editable checkout: the package alone
+        assert res["checkout"] == (["error", "PermissionError"] if sys.platform == "darwin" else ["ok", ["hermit"]])
     if importlib.util.find_spec("numpy") is not None:
         assert res["import_numpy"] == ["ok", True]           # installed beside the framework: shown
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
+@pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 def test_inside_the_sandbox_an_installed_hermit_is_covered_but_the_relay_runs(tmp_path, monkeypatch):
     site = tmp_path / "site-packages"
     package = site / "hermit"
@@ -1175,12 +1182,18 @@ def test_inside_the_sandbox_an_installed_hermit_is_covered_but_the_relay_runs(tm
                                                                            real(packages)[1]))
     box = Sandbox(network="isolated", framework=False, readable=[package / "runtime"])   # a method's helpers
     try:
-        args, env = box.wrap([sys.executable, "-c", f"import os; print(sorted(os.listdir({str(package)!r})))"])
+        script = f"import os; print(sorted(os.listdir({str(package)!r})))"
+        if sys.platform == "darwin":                 # no listing of the parent, only the named files
+            script = (f"import os; p = {str(package)!r}; "
+                      "assert not os.path.exists(p + '/trainer.py'); "
+                      "assert os.path.isfile(p + '/runtime/tool.py') and os.path.isfile(p + '/sandbox_relay.py')")
+        args, env = box.wrap([sys.executable, "-c", script])
         proc = subprocess.run(args, env=env, capture_output=True, text=True, timeout=120)
     finally:
         box.close()
     assert proc.returncode == 0, proc.stderr[-2000:]
-    assert proc.stdout.strip() == "['runtime', 'sandbox_relay.py']"          # granted parts stay, the rest is gone
+    if sys.platform != "darwin":
+        assert proc.stdout.strip() == "['runtime', 'sandbox_relay.py']"      # granted parts stay, the rest is gone
 
 
 def test_hide_covers_every_name_a_hidden_path_is_shown_by(tmp_path, monkeypatch):
@@ -1768,6 +1781,7 @@ def test_an_editable_native_module_under_another_name_is_shown(tmp_path):
 def test_bubblewrap_is_started_by_its_path(tmp_path, monkeypatch):
     """A bwrap installed outside the system directories (~/.local/bin on a cluster) is found through the caller's
     PATH: the command names it by path, so a child given PATH=/usr/bin:/bin (MWM's tool runner) still starts it."""
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox_module.shutil, "which", lambda name, *a, **k:
                         str(tmp_path / "bin" / "bwrap") if name == "bwrap" else REAL_WHICH(name, *a, **k))
     args, _ = Sandbox(network="open").wrap(["true"])

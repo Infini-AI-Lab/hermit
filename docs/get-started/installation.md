@@ -73,7 +73,7 @@ Python 3.14; install `gepa` and `skillopt` separately there.
 
 ## Install the sandbox's packages
 
-The bubblewrap sandboxes (the acting agent's, the learner's, the adapter's) show the environment Hermit runs in:
+The native sandboxes (the acting agent's, the learner's, the adapter's) show the environment Hermit runs in:
 what is installed there is what their code can import. The `sandbox` extra installs a base, numpy, pandas, scipy
 and torch:
 
@@ -144,7 +144,7 @@ python -m pip install "hermit-harness[mini-swe-agent]"
 | Generate a Codex / Claude Code / Pi / OpenCode / DeepSeek Harness / Hermes Agent workspace | No host CLI is needed until you start the host |
 | Act with, or deploy to, mini-swe-agent | The `mini-swe-agent` extra and a chat-completions model ([tutorial](../tutorials/mini-swe-agent.md)) |
 | Run an acting host | Installed and authenticated host, plus adapter tool dependencies |
-| Prompt-only learner | The Codex CLI, Linux with bubblewrap, and a learner backend that serves the Responses API |
+| Prompt-only learner | The Codex CLI, a working native sandbox, and a learner backend that serves the Responses API |
 | GEPA | `python -m pip install -e . --group gepa`, learner endpoint, validation split |
 | SkillOpt | `python -m pip install -e . --group skillopt`, learner endpoint, validation split |
 | Harness² | Python 3.12 or 3.13, `python -m pip install -e . --group harness2`, Claude Code (or Codex or Pi), and the execution environment described in [Harness²](../methods/harness2.md) |
@@ -158,8 +158,10 @@ python -m pip install "hermit-harness[mini-swe-agent]"
 | Hermes Agent acting agent or learner | The `hermes` command on `PATH` (Python 3.11 to 3.13, `uv tool install 'hermes-agent[mcp,anthropic]==0.19.0'`: the `mcp` extra is required for Hermit's tools, and the `anthropic` extra for a backend Hermes reaches over the Messages API, which it cannot install inside the run's sandbox) and a model reference |
 | Benchmark recipe | Its dataset, scorer, model settings, and environment; see [catalog](../recipes/index.md) |
 
-Core installation and the deterministic tutorial work on macOS. The sandboxes (the acting agent's, the judge's, the
-learner's) use a Linux-specific bubblewrap backend; macOS has no evolver sandbox. For Ubuntu/Debian:
+Native sandboxes select Seatbelt on macOS and bubblewrap on Linux. On macOS, verify enforcement in a normal
+terminal with `hermit check --config docs/_examples/first_training/run.yaml sandbox.enforce=required`.
+See [macOS support and limitations](../guides/sandbox.md#native-macos-execution) before choosing a recipe.
+On Ubuntu/Debian install bubblewrap:
 
 ```bash
 sudo apt-get install bubblewrap
@@ -183,7 +185,7 @@ hermit check --config docs/_examples/first_training/run.yaml
 ```
 
 The probe should score the first toy task zero without execution errors, its agent in the task sandbox. The
-`best_effort` warning is expected: the example runs where bubblewrap is missing too, unconfined and recorded. Continue to [Quick Start](quickstart.md) to train and evaluate it.
+`best_effort` warning is expected: the example runs where the native backend is missing too, unconfined and recorded. Continue to [Quick Start](quickstart.md) to train and evaluate it.
 
 ## Optional: build documentation
 

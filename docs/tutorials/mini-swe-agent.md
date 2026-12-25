@@ -104,8 +104,8 @@ hermit eval --config .demo/mini-swe-agent/run.yaml --adapter final
 
 Another backend is one override, for example `model=openai/<model id>`. The tasks need the file and a few commands;
 the format is what there is to learn, and a strong model may answer in it from the start. **There is no promised
-score gain.** The example sets `sandbox.enforce: best_effort`: with bubblewrap each task runs in the task sandbox;
-without it (macOS) the run is unconfined, recorded and warned.
+score gain.** The example sets `sandbox.enforce: best_effort`: with a working native backend each task runs in the task sandbox.
+If the backend is missing, the run is unconfined, recorded and warned.
 
 ## 5. Deploy to a mini-swe-agent workspace
 

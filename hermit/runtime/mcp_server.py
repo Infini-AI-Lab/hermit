@@ -55,7 +55,7 @@ def main(argv=None) -> None:
     parser.add_argument("--learning-material", type=Path, help="Read-only LearningMaterial directory bound to the tools")
     parser.add_argument("--deployment", type=Path, help="A host.json of deployment texts, bound as the `deployment` resource")
     parser.add_argument("--evidence", type=Path, help="An evidence store directory bound as the `evidence` resource")
-    parser.add_argument("--python-sandbox", action="store_true", help="Bind the bubblewrap Python sandbox so admitted learned tools can run")
+    parser.add_argument("--python-sandbox", action="store_true", help="Bind the native Python sandbox so admitted learned tools can run")
     args = parser.parse_args(argv)
     asyncio.run(serve(args.adapter, args.audit_log, args.learning_material, deployment=args.deployment, python_sandbox=args.python_sandbox,
                       evidence=args.evidence))
