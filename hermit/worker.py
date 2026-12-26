@@ -35,7 +35,10 @@ def _run(job: dict) -> dict:
         out = agent.run(job["task"], adapter)
         if not isinstance(out, RunOutput):
             raise TypeError(f"the pipeline returned {type(out).__name__}, not RunOutput")
-        return {"ok": True, "output": output_record(out)}
+        record = output_record(out)
+        if sys.platform == "darwin" and os.environ.get("HA_SEATBELT") and record.get("log"):
+            record["log"] = str(Path(record["log"]).absolute().parent.resolve() / Path(record["log"]).name)
+        return {"ok": True, "output": record}
     if job["kind"] == "judge":
         from dataclasses import asdict
         from hermit.task import RunOutput, load_callable, normalise_judge

@@ -22,6 +22,7 @@ import signal
 import subprocess
 from typing import Sequence
 
+from hermit.sandbox import confined_command
 
 DRAIN_S = 5.0                     # how long a timed-out command's output is still read after the kill
 
@@ -283,10 +284,10 @@ class Sandboxed(Environment):
         wrapped, full_env = box.wrap(list(command), writable=[root], env={**os.environ, **(env or {})},
                                      keep=list(env or {}), chdir=where, readable=readable, binds=binds,
                                      env_ports=limits.network is None)    # a limited network: no port forwarded
-        if (limits.hidden or limits.network is not None) and not any(Path(a).name == "bwrap" for a in wrapped):
+        if (limits.hidden or limits.network is not None) and not confined_command(wrapped):
             if hasattr(box, "abandon"):
                 box.abandon(wrapped)
-            raise Unsupported("the run's sandbox did not isolate the command (no bubblewrap): it cannot hide paths "
+            raise Unsupported("the run's sandbox did not isolate the command (no native sandbox): it cannot hide paths "
                               "or limit the network")
         try:                                                    # `where` may exist only inside (a mount's target)
             return self._run(wrapped, cwd=root, env=full_env, timeout=timeout, stdin=stdin)

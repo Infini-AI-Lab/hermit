@@ -23,6 +23,7 @@ REAL_WHICH = shutil.which
 
 
 def fake_bwrap(monkeypatch):
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox_module.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if name == "bwrap" else REAL_WHICH(name, *a, **k))
 
@@ -35,6 +36,9 @@ def _bwrap_works() -> bool:
 
 
 needs_bwrap = pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
+
+
+needs_native = pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 
 
 def sandboxed_task(tmp_path, pipeline=None, **environment):
@@ -444,7 +448,7 @@ def test_a_rollout_sees_what_is_declared_and_nothing_else(tmp_path, monkeypatch)
     assert record["probe"]["denied"][str((tmp_path / "tasks.jsonl").resolve())] == "absent"
 
 
-@needs_bwrap
+@needs_native
 def test_a_failed_agent_reports_its_error_through_the_worker(tmp_path):
     config = Config.load(sandboxed_task(tmp_path, "def run(task, adapter):\n    raise ValueError('no answer here')\n"),
                          [])
@@ -485,7 +489,11 @@ def score(task, out):
     work = Path(out.extra.get("where", ""))
     planted = (work / "reward.txt").read_text() if (work / "reward.txt").exists() else None
     base = Path(__file__).resolve().parents[1]
-    read = lambda p: p.read_text() if p.exists() else None
+    def read(p):
+        try:
+            return p.read_text() if p.exists() else None
+        except PermissionError:
+            return None
     return {"score": float(out.output == gold.read_text().strip()), "feedback": "", "planted": planted,
             "logged": read(base / "agent" / ".logs" / "note.txt"), "state": read(base / "state" / "planted.txt"),
             "collected": read(work / "logs" / "answer.txt"), "log": read(Path(out.log)) if out.log else None}
@@ -510,7 +518,7 @@ def run(task, adapter):
 """
 
 
-@needs_bwrap
+@needs_native
 def test_a_shared_judge_sees_its_tests_the_agent_did_not(tmp_path):
     (tmp_path / "judging").mkdir()
     (tmp_path / "judging" / "gold.txt").write_text("3")
@@ -529,7 +537,7 @@ def test_a_shared_judge_sees_its_tests_the_agent_did_not(tmp_path):
     assert verdict["log"] == "3"                                     # and the returned log (its sanitized copy)
 
 
-@needs_bwrap
+@needs_native
 def test_a_separate_judge_gets_only_the_collected_paths(tmp_path):
     (tmp_path / "judging").mkdir()
     (tmp_path / "judging" / "gold.txt").write_text("3")
@@ -560,7 +568,7 @@ def probe(_adapter, _root, x=0, secret=""):
 '''
 
 
-@needs_bwrap
+@needs_native
 def test_a_declared_tool_runs_in_the_tool_sandbox(tmp_path):
     config = Config.load(sandboxed_task(tmp_path), [])
     tools_dir = tmp_path / "tooldir"
@@ -683,7 +691,7 @@ def test_the_adapters_code_runs_outside_the_workers_process(tmp_path):
     assert out.extra["wrote"] == "0"                                # no pipe of the agent's reachable from the adapter
 
 
-@needs_bwrap
+@needs_native
 def test_the_spec_check_runs_the_adapters_code_in_a_sandbox(tmp_path):
     """check_spec imports the adapter's tool modules (the learner's work): top-level code there sees nothing."""
     import hermit.spec as spec_module
@@ -701,7 +709,7 @@ def test_the_spec_check_runs_the_adapters_code_in_a_sandbox(tmp_path):
     assert planted.read_text() == "gold"                             # same check runs that code and it reads it
 
 
-@needs_bwrap
+@needs_native
 def test_a_session_in_a_process_the_agent_starts_is_sandboxed_too(tmp_path):
     """A benchmark's own runner (another process) holding a Session: the setting is inherited."""
     from test_session_sandbox import adapter_copy
@@ -735,7 +743,7 @@ def test_an_adapter_without_tools_starts_no_server(tmp_path, monkeypatch):
     s.close()
 
 
-@needs_bwrap
+@needs_native
 def test_a_cli_deploy_renders_the_adapter_in_a_sandbox(tmp_path, monkeypatch):
     """A CLI agent (codex/claude-code) deploys the adapter; its modules must not run with the agent's access."""
     from hermit.hosts.codex import prepare
@@ -904,7 +912,7 @@ def run(task, adapter):
 """
 
 
-@needs_bwrap
+@needs_native
 def test_a_returned_log_reaches_the_host_as_a_sanitized_copy(tmp_path):
     path = sandboxed_task(tmp_path, PIPELINE_LINKED_LOG)
     agent = SandboxedAgent(Config.load(path, []), "rollout", records=None)
@@ -1030,10 +1038,11 @@ def test_a_worker_whose_log_cannot_be_opened_leaves_no_descriptor_open(tmp_path)
     box = Sandbox(enabled=False)
     work = tmp_path / "work"
     (work / "worker.log").mkdir(parents=True)                # opening the log fails
-    before = len(os.listdir("/proc/self/fd"))
+    descriptors = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
+    before = len(os.listdir(descriptors))
     with pytest.raises(IsADirectoryError):
         isolate._run_worker(box, {"kind": "agent"}, work, home=tmp_path / "home")
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert len(os.listdir(descriptors)) == before
 
 
 def test_a_declared_path_that_comes_to_hold_anothers_records_is_refused_this_runs_own_are_not(tmp_path):
@@ -1202,7 +1211,7 @@ def test_a_sandboxed_judges_directory_and_the_agents_it_wrote_are_scrubbed(tmp_p
     assert (work / "graded.txt").read_text() == "<JUDGE_API_KEY>"
 
 
-@needs_bwrap
+@needs_native
 def test_an_agent_file_beside_the_config_keeps_its_calls_directory(tmp_path):
     """The default work root is the config's .logs/<role>; the agent's own .logs (beside its file) is bound to the
     call's fresh directory: with the agent file beside the config, the call's directory (its HOME, its cwd) lies in
@@ -1226,6 +1235,7 @@ def test_an_agent_file_beside_the_config_keeps_its_calls_directory(tmp_path):
 def test_without_bubblewrap_a_best_effort_call_keeps_its_log(tmp_path, monkeypatch):
     """best_effort with no bubblewrap runs the agent at the host's paths: its log, under the real .logs beside its
     file, is the one kept (no bind was applied to map it through)."""
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox_module.shutil, "which", lambda name, *a, **k: None if name == "bwrap"
                         else REAL_WHICH(name, *a, **k))
     pipeline = ("from pathlib import Path\nfrom hermit.task import RunOutput\n"

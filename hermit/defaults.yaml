@@ -84,7 +84,8 @@ evolver_access:
   send_material_out: false
 sandbox:                       # docs/developer/sandbox-design.md
   enabled: true                # false: everything the run starts runs unconfined (a warning; not for reported results)
-  enforce: required            # required: refuse to run without bubblewrap | best_effort: run unconfined, recorded
+  backend: auto                # auto | bwrap (Linux) | seatbelt (macOS)
+  enforce: required            # required: refuse without the backend | best_effort: run unconfined if missing
   hide: []                     # modules or packages of the framework's environment covered in every sandbox but the
                                # judge's (a benchmark's scoring the agent does not import): `pkg.scoring`; one that
                                # environment.packages names too, the agent's task sandbox shows (it imports it)

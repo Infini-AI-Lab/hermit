@@ -44,7 +44,7 @@ from hermit.agent.model.llm import ChatClient
 from hermit.isolate import CHATGPT_HOSTS, HOME_SECRETS, Recheck, ToolRunner, _cli_kind, _safe, agent_pipeline, \
     cli_sandbox, config_paths, host_pipeline, judge_for, run_secrets, sanitized_copy, task_environments
 from hermit.redact import redact_name, redact_path, redact_tree, redact_value
-from hermit.sandbox import (AllowlistProxy, Bind, Sandbox, drop_unsafe, hidden_paths, inside_tools, model_access,
+from hermit.sandbox import (AllowlistProxy, Bind, Sandbox, copy_command, drop_unsafe, hidden_paths, inside_tools, model_access,
                             set_hidden)
 from hermit.spec import check_spec, repair
 from hermit.task import Benchmark
@@ -70,7 +70,7 @@ def warnings_for(config: Config, val_given: bool) -> list[str]:
         out.append("sandbox.enabled is false: what the run starts runs unconfined; the learner can read anything on "
                    "this machine, including the test split, and reach the network. Not for reported results.")
     elif d["sandbox"].get("enforce", "required") == "best_effort":
-        out.append("sandbox.enforce is best_effort: without bubblewrap the run starts its processes unconfined (each "
+        out.append("sandbox.enforce is best_effort: without the native sandbox the run starts its processes unconfined (each "
                    "one is recorded). Not for reported results.")
     if d["sandbox"]["enabled"] and d["environment"].get("runner") == "host":
         out.append("environment.runner is host: the acting pipeline runs in the Trainer's process and must isolate the "
@@ -548,9 +548,8 @@ class Trainer:
         raw = dest.with_name(dest.name + ".raw")
         raw.mkdir(parents=True)
         try:
-            if self.sandbox.enabled and shutil.which("bwrap"):
-                args, env = self.sandbox.wrap(["cp", "-a", "--no-preserve=ownership", f"{source}/.", str(raw)],
-                                              writable=[raw])
+            if self.sandbox.confines():
+                args, env = self.sandbox.wrap(copy_command(source, raw), writable=[raw])
                 try:
                     run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=300)
                 finally:

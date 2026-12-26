@@ -30,6 +30,11 @@ def render_exports(adapter, python):
     command = [python, "-m", "hermit.adapter.render_context", "--adapter", str(adapter)]
     from hermit.adapter.session import confined
     enforce = confined()                     # an acting agent's worker, or its call in the run's process (Harbor's)
+    if enforce and os.environ.get("HA_SEATBELT") == "1" and os.environ.get("HA_ADAPTER_SOCKET"):
+        from contextlib import closing
+        from hermit.adapter.sibling import Client
+        with closing(Client()) as client:
+            return client.request("render")
     if enforce:
         result = run_in_strict_sandbox(command, role="render", readable=[Path(adapter)], enforce=enforce)
     else:
@@ -146,6 +151,7 @@ def _adapter_sandbox_env(python: str) -> dict:
     from hermit.adapter.session import ENV_ENFORCE, ENV_PYTHON, ENV_SANDBOX
     from hermit.sandbox import ENV_HIDE
     return {ENV_SANDBOX: "1", ENV_ENFORCE: os.environ.get(ENV_ENFORCE, "required"), ENV_PYTHON: python,
+            **({k: os.environ[k] for k in ("HA_SEATBELT", "HA_ADAPTER_SOCKET") if k in os.environ}),
             **({ENV_HIDE: os.environ[ENV_HIDE]} if os.environ.get(ENV_HIDE) else {})}
 
 

@@ -9,6 +9,7 @@ no package beyond the standard library, so a program on any interpreter can hold
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import shutil
@@ -26,7 +27,7 @@ class ToolError(RuntimeError):
 
 class SandboxedServer:
     def __init__(self, sandbox, root: Path, *, deployment: dict | None = None, learning_material: Path | None = None,
-                 evidence: Path | None = None, timeout: float = 60, call_timeout: float | None = 600):
+                 evidence: Path | None = None, timeout: float = 60, call_timeout: float | None = 600, watch=None):
         import os
         from hermit.adapter.session import ENV_PYTHON, ENV_SANDBOX
         from hermit.sandbox import framework_env
@@ -52,6 +53,7 @@ class SandboxedServer:
             Path(evidence).mkdir(parents=True, exist_ok=True)
             command += ["--evidence", str(evidence)]
             writable.append(Path(evidence))
+        self._watch = watch
         self.sandbox = sandbox
         self.call_timeout = call_timeout
         env = framework_env({ENV_SANDBOX: "0"})          # the server is the sandbox: its Session serves in place
@@ -89,6 +91,7 @@ class SandboxedServer:
         self._task = asyncio.current_task()
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
+        lifetime = ExitStack()
         proc = None
         reader = None
         try:
@@ -97,7 +100,10 @@ class SandboxedServer:
             # that; the limit here is far above any declared tool's max_bytes.
             proc = await asyncio.create_subprocess_exec(*self.args, stdin=asyncio.subprocess.PIPE,
                                                         stdout=asyncio.subprocess.PIPE, stderr=self._errlog,
-                                                        env=self.env, cwd=str(self.work), limit=LINE_LIMIT)
+                                                        env=self.env, cwd=str(self.work), limit=LINE_LIMIT,
+                                                        start_new_session=self._watch is not None)
+            if self._watch is not None:
+                lifetime.enter_context(self._watch(proc))
             self._proc = proc
             reader = asyncio.ensure_future(self._read(proc.stdout))
             from hermit import __version__
@@ -115,6 +121,7 @@ class SandboxedServer:
             self._client = None
             if reader is not None:
                 reader.cancel()
+            lifetime.close()
             if proc is not None and proc.returncode is None:
                 try:
                     proc.stdin.close()

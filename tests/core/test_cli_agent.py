@@ -90,7 +90,11 @@ if os.environ.get("FAKE_LINK_UP"):                      # the directory above it
     shutil.rmtree(home.parent)
     home.parent.symlink_to(os.environ["FAKE_LINK_UP"])
 if os.environ.get("FAKE_LINK_STREAM"):                  # its own stream replaced by a link to another file
-    stream = Path(os.readlink("/proc/self/fd/1"))
+    if sys.platform == "darwin":
+        import fcntl
+        stream = Path(os.fsdecode(fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\\0")))
+    else:
+        stream = Path(os.readlink("/proc/self/fd/1"))
     stream.unlink()
     stream.symlink_to(os.environ["FAKE_LINK_STREAM"])
 '''
@@ -1275,6 +1279,7 @@ def test_a_session_whose_bwrap_exits_before_the_relay_closes_its_report_listener
     command's report listener is closed either way."""
     import hermit.sandbox as sandbox_module
     from hermit.sandbox import Sandbox
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     real_which = sandbox_module.shutil.which
     monkeypatch.setattr(sandbox_module.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if name == "bwrap" else real_which(name, *a, **k))

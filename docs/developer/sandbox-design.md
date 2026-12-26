@@ -26,9 +26,9 @@ Three roles run in three kinds of sandbox.
 
 | Sandbox | Contents | Never inside | Backend |
 |---|---|---|---|
-| task | the declared task paths, packages and variables, the framework's environment, the acting layer, the frozen adapter, its model's key | the data and split files, the judge and its tests, the runs and trees | bubblewrap; Docker for `environment.image` |
-| judge | the task sandbox's settings, the judge's file and `judge.tests`; `separate`: only the collected paths of the agent's work, none of `environment.write`; a task's own verifier script (`hermit.task.verify:script`): the task's environment only, with none of the grants the acting model adds (its key variable, its provider's hosts, its forwarded ports); what the task's environment declares still applies (a `public` network is the host's, an allowlisted host is reached), and `sandbox.hide` is not applied (it is the agent's) | | bubblewrap: `shared` and `separate` need the bubblewrap task sandbox (with `environment.image` or `environment.runner: host` the judge runs on the host; with Harbor, Harbor's verifier grades in the task's environment, `[verifier] environment_mode` shared or separate, and Hermit's judge, which only reads its verdict, runs on the host: `judge.mode` stays `host`) |
-| evolver | the learner CLI, the workspace under fixed names below `/w`, the framework's environment, what the method declares, its models' keys | the framework's code (unless the method needs it), the data, the judge, the test split | bubblewrap |
+| task | the declared task paths, packages and variables, the framework's environment, the acting layer, the frozen adapter, its model's key | the data and split files, the judge and its tests, the runs and trees | native sandbox or Docker for `environment.image` |
+| judge | the task sandbox's settings, the judge's file and `judge.tests`; `separate`: only the collected paths of the agent's work, none of `environment.write`; a task's own verifier script (`hermit.task.verify:script`): the task's environment only, with none of the grants the acting model adds (its key variable, its provider's hosts, its forwarded ports); what the task's environment declares still applies (a `public` network is the host's, an allowlisted host is reached), and `sandbox.hide` is not applied (it is the agent's) | | `shared` and `separate` need the native task sandbox (with `environment.image` or `environment.runner: host` the judge runs on the host; with Harbor, Harbor's verifier grades in the task's environment, `[verifier] environment_mode` shared or separate, and Hermit's judge, which only reads its verdict, runs on the host: `judge.mode` stays `host`) |
+| evolver | the learner CLI, the workspace under fixed names below `/w`, the framework's environment, what the method declares, its models' keys | the framework's code (unless the method needs it), the data, the judge, the test split | native sandbox |
 
 Every sandbox is an allowlist: a path, a variable or a host that is not declared does not exist inside. Python
 packages are the framework's environment, shown as installed (below). Nothing is shown and then covered, except what
@@ -39,6 +39,12 @@ task sandbox; the output, the trajectory and the work directory out of it; the t
 and feedback out of it; the learning material into the evolver sandbox; the adapter out of it, through a sanitized
 copy. The one writable handoff is the judge's work directory: a `shared` judge works in the agent's own (its last
 use), a `separate` judge in a sanitized copy of the collected paths, so the original stays as the agent left it.
+
+## Native backends
+
+The Linux paths and namespace behavior below describe bubblewrap. The [macOS backend](../guides/sandbox.md#native-macos-execution)
+uses `hermit/seatbelt.py` and the same sandbox policy, environment filtering, proxy and launch probes.
+`hermit/adapter/sibling.py` runs the adapter server alongside a confined worker to avoid nested profiles.
 
 ## The bubblewrap core
 
@@ -207,8 +213,8 @@ check (`spec`) and host-side renders run the adapter's modules in the same stric
   inside the adapter's sandbox, with a builtins and import whitelist: a second, inner layer kept byte-identical to
   native MWM (`examples/clbench_database/utils/tests/test_parity_golden.py`). The adapter's executable tools
   (`hermit/runtime/python_sandbox.py`) run in the framework's sandbox.
-- No evolver sandbox on macOS: Seatbelt (as Codex and Anthropic's sandbox-runtime use) restricts the network and
-  writes but allows reads everywhere by default (roadmap, issue #37 section 6).
+- macOS restricts reads and writes with Seatbelt. Linux-only mount layouts and nested sandbox launches
+  need a Linux host. See [macOS limitations](../guides/sandbox.md#native-macos-execution).
 - Web search runs at the provider; only the CLI setting controls it.
 - A benchmark whose environment and scoring share one package shows its scoring to the agent when the agent needs the
   package: ServeLearnBench (`servelearnbench`), AgentDyn (its judge predicates live beside its tasks), CL-Bench (its

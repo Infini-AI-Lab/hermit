@@ -1,7 +1,7 @@
 # How the sandbox works
 
-Every process hermit starts while it trains, evaluates or checks runs in a bubblewrap sandbox: the acting agent, the
-judge (unless it runs on the host), the learner, the adapter's own code and the declared tools. This page shows how
+Hermit confines acting workers, sandboxed judges, learner programs, adapter code and declared tools during training,
+evaluation and checks. The native process sandbox uses bubblewrap on Linux and Seatbelt on macOS. This page shows how
 those sandboxes are built, what is inside each one, and what they do not protect against. The settings are in
 [Configuration](../framework/configuration.md#sandboxes); the design and its decisions are in
 [Sandbox design](../developer/sandbox-design.md).
@@ -31,9 +31,50 @@ Harbor task set (Harbor's container is its environment), and `environment.runner
 isolates what it runs, such as AgentDyn's hooks). With `environment.image`, a Codex or Claude Code acting agent runs
 in a Docker container of its own, started by a worker on the host.
 
-## How one sandbox is built
+## Selecting a native sandbox
 
-`hermit/sandbox.py` builds every sandbox as a bubblewrap command line. It is an allowlist: a path, a variable or a
+`sandbox.backend` defaults to `auto`. On Linux it selects `bwrap` (also spelled `bubblewrap`). On macOS it selects
+`seatbelt`. Pin the backend in YAML or on the command line to require that platform. An invalid or incompatible
+selection fails during configuration. Docker images and Harbor environments retain their own settings.
+
+```bash
+hermit check --config docs/_examples/first_training/run.yaml sandbox.enforce=required
+hermit train --config docs/_examples/first_training/run.yaml sandbox.enforce=required
+```
+
+Check the run's `sandbox/*.json` records for `enforced: true` and `probe.passed: true`. A missing backend can run
+unconfined only with `best_effort`. A failing profile, failed probe or unsupported restriction stops execution.
+
+## Native macOS execution
+
+Hermit uses the system's `/usr/bin/sandbox-exec`. Run from a normal terminal with Hermit's virtual environment
+activated. No VM or extra Python environment is needed for the native backend. Apple marks this command deprecated.
+A process already in a Seatbelt sandbox may be unable to start another profile.
+
+- Each launch uses a deny-by-default profile, the same Python installation as Hermit, a private `TMPDIR`, and
+  the run's file and environment grants. A denied path can raise `PermissionError`. Use `tempfile` or `$TMPDIR`
+  for scratch files. A hard-coded `/tmp` is shared by macOS and receives no blanket grant.
+- Codex sessions use the system CA bundle at `/private/etc/ssl/cert.pem` when available. Hermit preserves
+  `CODEX_CA_CERTIFICATE` and `SSL_CERT_FILE` overrides. A custom bundle outside the readable paths needs a
+  separate read grant. TLS verification stays enabled.
+- The learner uses a private directory with the same relative names as the Linux workspace. Use the paths in
+  `HA_CONTEXT` or the prompt. Aliases are symbolic links, so tools walking a directory may need to follow them.
+  The original authorized paths remain accessible. macOS cannot mount a directory at an arbitrary absolute path.
+- In isolated mode only the declared loopback ports and framework sockets are reachable. The host's allowlist
+  proxy mediates access to model providers. The Trainer starts adapter servers separately and gives the worker
+  a per-call Unix socket for that frozen adapter. A worker cannot add evidence or learning-material paths.
+- Python judges support shared and collected workspaces. Portable shell verifiers can use `$HERMIT_TESTS` and
+  `$HERMIT_VERIFIER_LOGS` with Linux defaults `/tests` and `/logs/verifier`. A separate judge receives rewritten
+  workspace paths in structured output. Absolute paths embedded in file contents stay unchanged.
+- Seatbelt has no Linux PID or mount namespace. Hermit restricts process inspection and signalling and uses
+  process groups for worker cleanup. Detached processes can outlive the group. Treat in-process Python as trusted.
+  CPU and file size limits are per process. Requests for `memory_mb`, NVIDIA devices or remapped socket ports are
+  refused. MWM's fixed mounts, Linux-specific verifier scripts and integrations requiring nested confinement
+  (including some CLI command sandboxes and login plans) still require Linux.
+
+## How one Linux sandbox is built
+
+`hermit/sandbox.py` builds a bubblewrap command line. It is an allowlist: a path, a variable or a
 host that is not declared does not exist inside.
 
 ```{raw} html
@@ -193,24 +234,24 @@ commands the learner wrote: a CLI agent runs the adapter's hooks and skills' scr
 
 :::{warning}
 **Some settings remove the boundary.** `sandbox.enabled: false` confines nothing and holds nothing back.
-`sandbox.enforce: best_effort` runs unconfined when bubblewrap is missing and only records it. `network: public` is
+`sandbox.enforce: best_effort` runs unconfined when the selected native backend is missing and only records it. `network: public` is
 the host's network. `environment.runner: host` runs the pipeline in the Trainer's process. None of these is for
 reported results.
 :::
 
 :::{warning}
-**Linux only.** The sandboxes need bubblewrap, so there is no evolver sandbox on macOS. Web search runs at the model
+**Model web search.** Web search runs at the model
 provider, outside any sandbox; only the CLI's `web_search` setting turns it off.
 :::
 
 :::{warning}
 **Containers cover less of this page.** With `environment.image` only a Codex or Claude Code acting agent is supported,
 and the container holds its image's own packages: `sandbox.hide` does not reach them. The `shared` and `separate` judge
-modes need the bubblewrap task sandbox. With an image, a Harbor task set or `runner: host`, the judge runs on the host.
+modes need the native task sandbox. With an image, a Harbor task set or `runner: host`, the judge runs on the host.
 :::
 
 :::{warning}
-**Nothing persists in `/tmp`.** Each sandbox gets an empty `/tmp`. Write what must outlive the call to the work
+**Linux temporary files.** Each bubblewrap sandbox gets an empty `/tmp`. Write what must outlive the call to the work
 directory or a declared writable path. DeepSeek Harness's own sandbox (`workspace-write`, the default of
 `agent.dsh.permission_mode`) lets its commands and file tools write only the workspace and `/tmp`, so not a declared
 writable path elsewhere. Where it uses bubblewrap, each command gets an empty `/tmp` of its own, so it sees neither

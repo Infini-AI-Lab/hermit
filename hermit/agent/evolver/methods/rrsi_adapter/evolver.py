@@ -282,18 +282,22 @@ NOT_HERE = {"proposer_model": "the proposer's model is the Evolver's own (evolve
 def _view_snapshot(box):
     """A copy of a candidate made inside one proposer's own view (so a link swapped in while it is copied reaches
     only what that session sees), then sanitized into a directory of this process; None without a sandbox."""
-    if box is None or not getattr(box, "enabled", False) or not shutil.which("bwrap"):
+    from hermit.sandbox import backend_fault, copy_command, sanitized_copy
+    if box is None or not getattr(box, "enabled", False) or backend_fault():
         return None
     import tempfile
-    from hermit.sandbox import sanitized_copy
 
     def snapshot(source: Path) -> Path:
         raw = Path(tempfile.mkdtemp(prefix="rrsi-raw-"))
         clean = None
         try:
             clean = Path(tempfile.mkdtemp(prefix="rrsi-check-"))
-            args, env = box.wrap(["cp", "-a", "--no-preserve=ownership", f"{source}/.", str(raw)], writable=[raw])
-            run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=300)
+            args, env = box.wrap(copy_command(source, raw), writable=[raw])
+            try:
+                run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=300)
+            finally:
+                if hasattr(box, "abandon"):
+                    box.abandon(args)
             if run.returncode != 0:
                 raise ValueError(f"the candidate could not be copied: {run.stderr.strip()[-300:]}")
             sanitized_copy(raw, clean)

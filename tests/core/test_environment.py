@@ -69,7 +69,7 @@ def test_a_path_is_a_local_environment_and_placed_picks_the_runs_sandbox(tmp_pat
     assert narrowed.limits.timeout_s == 1 and env.limits.timeout_s is None      # the original is unchanged
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+@pytest.mark.skipif(sys.platform != "darwin" and shutil.which("bwrap") is None, reason="needs a native sandbox")
 def test_a_sandboxed_environment_writes_only_its_workspace(tmp_path):
     from hermit.sandbox import Sandbox
     work, outside = tmp_path / "w", tmp_path / "outside"
@@ -81,7 +81,7 @@ def test_a_sandboxed_environment_writes_only_its_workspace(tmp_path):
     assert refused.code != 0 and not (outside / "theirs.txt").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+@pytest.mark.skipif(sys.platform != "darwin" and shutil.which("bwrap") is None, reason="needs a native sandbox")
 def test_a_sandboxed_command_reads_its_mounts_read_only_within_its_clock(tmp_path):
     from hermit.environment import Mount
     from hermit.sandbox import Sandbox
@@ -577,7 +577,7 @@ def test_a_folder_upload_never_writes_through_a_link_in_the_workspace(tmp_path):
     assert not (env.workspace / "out" / "link").is_symlink() and not (env.workspace / "out" / "file").is_symlink()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+@pytest.mark.skipif(sys.platform != "darwin" and shutil.which("bwrap") is None, reason="needs a native sandbox")
 def test_a_sandboxed_command_can_start_in_a_folder_only_the_sandbox_shows(tmp_path):
     from hermit.environment import Mount
     from hermit.sandbox import Sandbox

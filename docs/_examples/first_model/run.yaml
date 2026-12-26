@@ -18,7 +18,7 @@ llm:
   model: your-model-id
   api_key_env: MODEL_API_KEY
 sandbox:
-  enforce: best_effort          # bubblewrap where it is installed; elsewhere unconfined, recorded and warned
+  enforce: best_effort          # use the native sandbox when installed, otherwise warn and record unconfined execution
 environment:
   read: [pipeline.py]           # the agent's code; the data, the judge and the runs stay outside
   env: [MODEL_*, ACTOR_*]       # the acting model's endpoint, name and key

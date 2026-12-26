@@ -1152,6 +1152,7 @@ def test_the_digesters_shell_sees_only_its_working_directory(tmp_path, monkeypat
     assert out.stdout == "the traces\n"
     VIEWS.clear()
     box = Box()
+    monkeypatch.setattr("hermit.sandbox.NATIVE_BACKEND", "bwrap")
     box.wrap = lambda command, **kw: (["bwrap", *command], dict(kw.get("env") or {}))     # as a confined run
     ran = []
     monkeypatch.setattr(R.subprocess, "run", lambda args, **kw: ran.append(args))          # the view, not bwrap
@@ -1543,7 +1544,7 @@ def test_a_proposers_check_copies_its_candidate_inside_its_own_view(tmp_path, mo
             shutil.rmtree(copy, ignore_errors=True)             # a successful snapshot is the caller's to remove
         return {"passed": True}
     E._in_view("check_spec", Tool("check_spec", "x", check), work, box)()
-    assert wrapped and wrapped[0][0] == "cp" and seen["text"] == "candidate\n"
+    assert wrapped and Path(wrapped[0][0]).name == "cp" and seen["text"] == "candidate\n"
     runs = Tool("run_agent", "x", lambda task_ids, adapter=None, _snapshot=None:
                 {"results": [{"id": "t0", "log": "/run/agent_logs/t0.txt"}]})
     assert E._in_view("run_agent", runs, work, None)(task_ids=["t0"]) == {"results": [{"id": "t0"}]}

@@ -310,7 +310,8 @@ judge:
   mode: shared            # over the agent's work; separate: a fresh sandbox with judge.collect's paths
 ```
 
-`tests/` is shown at `/tests` and a fresh log directory at `/logs/verifier`; `test.sh` runs in the agent's workspace
+`tests/` is shown at `/tests` and a fresh log directory at `/logs/verifier` (on macOS, at the paths
+`HERMIT_TESTS` and `HERMIT_VERIFIER_LOGS` name: a script that hard-codes the Linux paths needs Linux); `test.sh` runs in the agent's workspace
 (`HERMIT_WORKSPACE`, from the output's `extra.workspace`) with the agent's output in the file `HERMIT_OUTPUT` names,
 and writes `reward.txt` (one number) or `reward.json` (named numbers: `reward` is the score, else their mean). Beyond
 Harbor, `feedback.txt` there is the feedback a learning method reads (else the script's output's tail). A task whose

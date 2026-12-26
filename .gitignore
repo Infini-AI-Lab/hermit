@@ -13,3 +13,4 @@ __pycache__/
 
 .venv-agentdojo/
 .venv-dtap/
+.logs/

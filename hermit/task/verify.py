@@ -114,18 +114,21 @@ def resolve_env(env: dict) -> dict[str, str]:
 
 def script(task: dict, output: RunOutput) -> JudgeResult:
     """A task directory's own verifier, `tests/test.sh`, run in the judge's sandbox (module docstring)."""
-    if os.environ.get(SANDBOX_ENV) != "1" or not Path(TESTS, "test.sh").is_file():
+    native = os.environ.get("HA_SEATBELT") == "1"
+    tests = os.environ["HERMIT_TESTS"] if native else TESTS
+    logs = Path(os.environ["HERMIT_VERIFIER_LOGS"] if native else LOGS)
+    if os.environ.get(SANDBOX_ENV) != "1" or not Path(tests, "test.sh").is_file():
         raise RuntimeError("the script verifier runs in the judge's sandbox, which shows the task's tests at /tests "
                            "(judge.mode: shared or separate, with the run's sandbox on)")
     private = task.get("_private") or {}
     timeout = (private.get("verifier") or {}).get("timeout_sec")
     workspace = Path(str((output.extra or {}).get("workspace") or os.getcwd()))
-    answer = Path(LOGS) / "agent_output.json"
+    answer = logs / "agent_output.json"
     answer.write_text(json.dumps(output.output, ensure_ascii=False, default=str))
     env = {**os.environ, **resolve_env((private.get("verifier") or {}).get("env") or {}),
            "HERMIT_OUTPUT": str(answer), "HERMIT_WORKSPACE": str(workspace)}
     try:
-        done = subprocess.run(["bash", f"{TESTS}/test.sh"], cwd=str(workspace if workspace.is_dir() else Path.cwd()),
+        done = subprocess.run(["bash", f"{tests}/test.sh"], cwd=str(workspace if workspace.is_dir() else Path.cwd()),
                               env=env, capture_output=True, text=True, timeout=float(timeout) if timeout else None)
         tail = (done.stdout + done.stderr)[-FEEDBACK_CHARS:]
     except subprocess.TimeoutExpired as exc:
@@ -133,7 +136,7 @@ def script(task: dict, output: RunOutput) -> JudgeResult:
         tail = out.decode(errors="replace") if isinstance(out, bytes) else str(out)
         raise RuntimeError(f"the verifier ran longer than its timeout_sec={timeout}: "
                            f"{tail[-FEEDBACK_CHARS:]}") from None
-    verdict = read_reward(Path(LOGS), tail)
+    verdict = read_reward(logs, tail)
     verdict.extra["exit_code"] = done.returncode
     return verdict
 
