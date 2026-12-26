@@ -3,6 +3,7 @@
 Run [LAB v1.4.0](https://github.com/harveyai/harvey-labs/tree/v1.4.0) with
 Hermit's Codex or Claude Code solver, Harbor task environments and LAB's original
 rubric evaluator. The default subset has 300 tasks (60 train, 30 validation, 210 test).
+The [full benchmark](#full-benchmark) has all 2,010.
 
 ## Setup
 
@@ -100,13 +101,71 @@ documents read-only and collects `/workspace/output`. The shared DMS is reused
 without copying. The converter verifies source bytes against the pinned Git tree.
 Use `--snapshot` only for independently verified exports and fresh output paths.
 
+## Full benchmark
+
+`utils/splits/all.txt` lists all 2,010 tasks. Report a score on it separately from the
+300-task subset's. Fetch every task's inputs and prepare them in a directory of their own.
+
+```bash
+git -C "$LAB" sparse-checkout add '/tasks/'
+python -m examples.harvey_lab.utils.prepare "$LAB" --profile codex --judge dual \
+  --out "$u/runtime/codex-all"
+```
+
+For Claude Code, use `--profile claude`, `runtime/claude-all` and `baseline/claude.yaml`.
+Always pass `--profile`. Without it each task gets its own copy of its documents, about
+130 GB in all, because the 250 Firm Knowledge tasks share one 0.5 GB corpus.
+
+`hermit eval` writes its results only when its last task ends, so an interrupted run leaves
+none. Evaluate the list in parts of 50 tasks. After an interruption, run the loop again: it
+skips the parts that have finished.
+
+```bash
+split -l 50 "$u/splits/all.txt" "$u/runtime/all-"
+runs=examples/harvey_lab/baseline/runs
+for list in "$u"/runtime/all-??; do
+  part=$(basename "$list")
+  [ -e "$runs/harvey-lab-codex-$part/eval/none/summary.json" ] && continue
+  hermit eval --config examples/harvey_lab/baseline/codex.yaml --adapter none \
+    data.tasks=../utils/runtime/codex-all environment.harbor.tasks_dir=runtime/codex-all \
+    data.test="../utils/runtime/$part" trainer.run_name="harvey-lab-codex-$part"
+done
+cat "$runs"/harvey-lab-codex-all-??/eval/none/results.jsonl > "$u/runtime/all-results.jsonl"
+python -m examples.harvey_lab.utils.metrics "$u/runtime/all-results.jsonl"
+```
+
+Check that the summary counts 2,010 `attempts`. Coverage does not show a missing part.
+
+Before starting, consider what a full run takes:
+
+- **Disk.** The inputs are a 1.9 GB download and take 5.1 GB on disk with the Git objects.
+- **Judge calls.** 114,394 with a single judge and 228,788 with two, about 57 criteria per
+  task and judge. The 210 test tasks need 11,672 and 23,344.
+  `python -m examples.harvey_lab.utils.readiness --estimate "$LAB"` prints these counts.
+- **Judge tokens.** Roughly 1.8 billion input and 40 million output tokens with a single
+  judge. This extrapolates a trial run of 27 tasks, one from each practice area and none from
+  the subset, with Claude Sonnet 5.6 as the judge. Each call repeats the deliverables' text,
+  so longer ones cost more.
+- **Time.** In that run the agent, also Claude Sonnet 5.6, took 5 minutes per task on average
+  and 9 at most. The tasks had fewer criteria than most, so expect a week or more for all
+  2,010 one at a time, plus grading. Raise `agent.concurrency` as far as your login's limits
+  allow. Each task container may use 4 GB of memory.
+
+An adapter trained on the subset has seen its 60 training tasks and was selected on its 30
+validation tasks. Another 64 tasks are other scenarios of those tasks or share input files
+with them. Evaluate such an adapter on `utils/splits/heldout.txt` instead: the remaining
+1,856 tasks, the 210 test tasks among them. `hermit eval` does not check for this overlap.
+`hermit check` reports it for `all.txt`, where it is expected without an adapter. A custom
+sample's directory gets its own `heldout.txt`.
+
 ## Grading
 
 Harbor gives the separate verifier the collected files and private
 `tests/task.json`. LAB handles matching, conversion and rubric scoring.
 The task requests 4,096 MiB, a 3,600-second agent phase and at least 1,800 seconds for the
-verifier. Larger rubrics get 10 seconds per judge call, up to 168 minutes for 504 criteria
-with two judges. Hermit reserves 60 seconds for agent delivery.
+verifier. Larger rubrics get 10 seconds per judge call. With two judges this is up to
+168 minutes in the subset (504 criteria) and 371 minutes in the full benchmark (1,114 criteria).
+Hermit reserves 60 seconds for agent delivery.
 
 - Single uses Claude Sonnet 4.6 and awards 1 only when every criterion passes.
 - Dual uses Claude Sonnet 4.6 and GPT-5.5 and averages their all-pass scores

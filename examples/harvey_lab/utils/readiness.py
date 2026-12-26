@@ -6,7 +6,7 @@ from pathlib import Path
 
 from examples.harvey_lab.utils.metrics import ADAPTER_FAILURES, complete_rewards, summarize
 from examples.harvey_lab.utils.prepare import HERE, LOCK, task_id
-from examples.harvey_lab.utils.sampling import WEIGHTS, catalog, sample
+from examples.harvey_lab.utils.sampling import catalog, coverage, sample
 
 
 def training_ids():
@@ -42,9 +42,9 @@ def training_scores(rows):
 
 
 def workload(root):
-    splits = sample(catalog(root), LOCK["sample_size"], LOCK["seed"])
-    for split in WEIGHTS:
-        names = splits[split]
+    inputs = catalog(root)
+    splits = sample(inputs, LOCK["sample_size"], LOCK["seed"])
+    for split, names in {**splits, **coverage(inputs, splits)}.items():
         sizes = {task_id(name): len(json.loads((root / "tasks" / name / "task.json").read_bytes())["criteria"])
                  for name in names}
         smallest = min(sizes, key=lambda key: (sizes[key], key))

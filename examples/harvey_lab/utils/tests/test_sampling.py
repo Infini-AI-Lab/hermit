@@ -1,12 +1,16 @@
-"""Check LAB sampling with synthetic task families and the published manifests, without network or documents."""
+"""Check LAB sampling with synthetic task families, the published manifests and an optional pinned metadata checkout,
+without network or documents."""
 from collections import Counter
 import hashlib
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
 from examples.harvey_lab.utils.prepare import HERE, LOCK, check_blob, prepare, task_id
-from examples.harvey_lab.utils.sampling import area, families, manifests, sample
+from examples.harvey_lab.utils.sampling import area, coverage, families, manifests, sample
 from hermit.task.directory import tasks_of
 
 
@@ -62,6 +66,52 @@ def test_locked_ids_cover_the_selection_once_and_keep_scenarios_and_the_shared_d
     for name, data in manifests(splits).items():
         assert (path / name).read_bytes() == data
         assert hashlib.sha256(data).hexdigest() == LOCK["split_sha256"][name]
+
+
+def test_held_out_tasks_share_no_scenario_or_file_with_training_or_validation_even_through_a_third_task():
+    """LAB files one matter under two practice areas with some of its documents saved again, so that only a part of
+    the files is identical."""
+    inputs = {"ma/review/scenario-01": (("lease.docx", "a"),), "ma/review/scenario-02": (("lease.docx", "b"),),
+              "tax/review": (("lease.docx", "b"),),
+              "tax/memo": (("memo.docx", "c"), ("rates.xlsx", "d")),
+              "banking/memo": (("memo.docx", "saved again"), ("old/rates.xlsx", "d")),
+              "estate/lease/scenario-01": (("lease.docx", "e"),), "estate/lease/scenario-02": (("lease.docx", "f"),)}
+    splits = {"train": ["ma/review/scenario-01"], "val": ["tax/memo"], "test": ["estate/lease/scenario-01"]}
+    full = coverage(inputs, splits)
+    assert full["all"] == sorted(inputs)
+    assert full["heldout"] == ["estate/lease/scenario-01", "estate/lease/scenario-02"]
+    files = manifests(splits, full)
+    assert files["heldout.txt"].decode().splitlines() == sorted(map(task_id, full["heldout"]))
+    assert files["selected.txt"].decode().splitlines() == sorted(name for names in splits.values() for name in names)
+
+
+def test_locked_full_lists_hold_every_task_once_and_keep_training_and_validation_out_of_the_held_out_one():
+    lists = {}
+    for name in ("all", "heldout", "train", "val", "test"):
+        data = (HERE / "splits" / f"{name}.txt").read_bytes()
+        assert hashlib.sha256(data).hexdigest() == LOCK["split_sha256"][f"{name}.txt"]
+        ids = data.decode().splitlines()
+        lists[name] = set(ids)
+        assert len(lists[name]) == len(ids)
+    seen = lists["train"] | lists["val"]
+    assert (len(lists["all"]), len(lists["heldout"])) == (LOCK["tasks"], 1856)
+    assert seen < lists["all"] and lists["test"] < lists["heldout"] < lists["all"]
+    assert not seen & lists["heldout"]
+
+
+def test_the_pinned_release_gives_the_locked_lists_and_another_sample_gets_its_own_held_out_one(tmp_path):
+    root = os.getenv("HARVEY_LAB_METADATA")
+    if not root:
+        pytest.skip("requires pinned metadata checkout")
+    command = [sys.executable, "-m", "examples.harvey_lab.utils.sampling", os.path.abspath(root)]
+    repo = HERE.parents[2]
+    counts = json.loads(subprocess.check_output(command, cwd=repo, text=True))      # a list unlike the lock fails
+    assert counts == {"train": 60, "val": 30, "test": 210, "all": 2010, "heldout": 1856}
+    other = tmp_path / "other"
+    subprocess.run([*command, "--size", "200", "--out", other], cwd=repo, check=True, stdout=subprocess.DEVNULL)
+    ids = {path.stem: set(path.read_text().splitlines()) for path in other.iterdir()}
+    assert (other / "all.txt").read_bytes() == (HERE / "splits/all.txt").read_bytes()
+    assert ids["test"] < ids["heldout"] and not (ids["train"] | ids["val"]) & ids["heldout"]
 
 
 def test_prepare_can_select_a_shared_corpus_without_copying_other_tasks(tmp_path):
