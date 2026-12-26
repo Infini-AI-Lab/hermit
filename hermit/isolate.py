@@ -735,6 +735,9 @@ class ContainerAgent:
         login = self.params.get("login")
         if codex_login.LOGINS.get(login):
             self.params = {**self.params, "plan_dir": str(codex_login.plan_dir(self.params.get("plan_dir"), login))}
+        # Its shared copy too: absolute from here, as preflight read it (no `~` expanded: neither it nor a session does).
+        if self.params.get("login_root"):
+            self.params = {**self.params, "login_root": str(Path(str(self.params["login_root"])).absolute())}
         self.enforce = d["sandbox"].get("enforce", "required")
         self.box = Sandbox(enabled=False, role=role)     # the worker is on the host; the container is the boundary
 
@@ -755,9 +758,11 @@ class ContainerAgent:
         params = {**self.params, "logs": str(work / "logs"), "workspaces": str(root), "session_name": work.name}
         job = {"kind": "agent", "name": self.name, "params": params, "base": str(self.base), "task": task,
                "adapter": str(adapter) if adapter else None}
+        env = framework_env({ENV_ENFORCE: self.enforce})
+        if env.get("CODEX_HOME"):                        # the user's login file, for a worker in a folder of its own
+            env["CODEX_HOME"] = str(Path(env["CODEX_HOME"]).absolute())
         try:
-            payload = _run_worker(self.box, job, work, home=work, env=framework_env({ENV_ENFORCE: self.enforce}),
-                                  timeout=self.timeout)
+            payload = _run_worker(self.box, job, work, home=work, env=env, timeout=self.timeout)
         finally:
             redact_tree(work)                            # what the run keeps of the call: no model key in it
             if session.is_dir():

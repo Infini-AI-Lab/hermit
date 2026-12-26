@@ -18,7 +18,7 @@ from hermit.agent.base.interface import Limits as LIMITS
 from hermit.agent.base import login
 from hermit.environment import docker as container
 from hermit.environment import Sandboxed
-from hermit.agent.base.interface import make
+from hermit.agent.base.interface import LoginFailed, make
 
 ROOT = Path(__file__).resolve().parents[2]
 PROMPT_ONLY = ROOT / "hermit" / "adapter" / "templates" / "prompt_only"
@@ -349,7 +349,7 @@ def test_what_does_not_combine_is_refused(tmp_path):
 
 
 def test_login_without_a_login_is_an_error(tmp_path):
-    with pytest.raises(RuntimeError, match="no Codex login"):
+    with pytest.raises(LoginFailed, match="no Codex login"):
         login.prepare(tmp_path / "ws", tmp_path, user_file=tmp_path / "missing.json")
 
 
@@ -633,6 +633,40 @@ def test_a_login_session_waits_for_the_plan_and_runs_again_when_refused(fake, mo
     (tmp_path / "w").mkdir()
     result = agent.run("go", environment=tmp_path / "w")
     assert seen == {"waits": 2, "sessions": 2, "holds": 1} and result.reply.endswith("<answer>44,463</answer>")
+
+
+def test_a_login_session_with_no_login_to_copy_is_a_lost_sign_in(tmp_path, monkeypatch):
+    """A plain RuntimeError here made an endpoint answer 502, which its client retried, and a run take it for one
+    task's failure."""
+    from hermit.agent.base.endpoint import ChatEndpoint
+    from hermit.agent.base.interface import login_failure
+    from hermit.agent.base import login as L
+    from hermit.agent.model.llm import ChatClient, ChatHTTPError
+    monkeypatch.setattr(L, "wait", lambda *a, **k: "")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-here"))
+    agent = make("codex", {"web_search": False, "login": "chatgpt", "model": "gpt-x",
+                           "login_root": str(tmp_path / "no-root"), "plan_dir": str(tmp_path / "plan"),
+                           "log": str(tmp_path / "logs/run.jsonl"), "log_dir": str(tmp_path / "logs")})
+    (tmp_path / "w").mkdir()
+    with pytest.raises(LoginFailed, match="codex login"):
+        agent.run("go", environment=tmp_path / "w")
+    with ChatEndpoint(agent) as endpoint, pytest.raises(ChatHTTPError) as refused:
+        ChatClient(endpoint.url, "gpt-x").chat([{"role": "user", "content": "go"}])
+    assert refused.value.code == 401 and "codex login" in login_failure(refused.value)   # as a rollout reads it
+    (tmp_path / "no-codex-here").mkdir()                                       # a login file not read (written
+    (tmp_path / "no-codex-here/auth.json").write_text('{"tokens": ')          # meanwhile): this session's failure
+    with pytest.raises(RuntimeError) as failed:
+        agent.run("go", environment=tmp_path / "w")
+    assert login_failure(failed.value) is None
+    if os.geteuid() != 0:                                                      # in a folder it cannot pass: unread,
+        monkeypatch.setattr(Path, "is_file", lambda self: os.path.isfile(self))   # not absent (Python 3.14's is_file
+        (tmp_path / "no-codex-here").chmod(0)                                  # says False)
+        try:
+            with pytest.raises(RuntimeError) as failed:
+                agent.run("go", environment=tmp_path / "w")
+            assert login_failure(failed.value) is None
+        finally:
+            (tmp_path / "no-codex-here").chmod(0o700)
 
 
 def test_a_long_window_still_over_holds_after_the_short_one_resets(tmp_path):

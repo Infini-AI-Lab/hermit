@@ -562,6 +562,14 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Fixed
 
+- A ChatGPT login whose files are gone when a session is prepared (both the user's login file and the run's shared
+  copy; `hermit train` checks them only at its start) is a lost sign-in: it raises `LoginFailed`, so the run ends
+  whether a rollout, a chat endpoint (which answers 401 with the code `hermit_login_failed`) or the Evolver's own
+  session meets it, a method's `except Exception` included, instead of each task and step failing the same way. A
+  login file there that could not be read stays a failure of that session. A container worker takes a relative
+  `login_root` or `CODEX_HOME` as preflight did.
+- A rollout that failed on this machine (an `OSError`: `host_failed`) keeps what its agent said it spent, as the other
+  failure paths do, a multi-step task's step too.
 - SkillOpt no longer aggregates or caches failed-judge, infrastructure, incomplete or non-finite validation
   results as candidate scores. A failed validation fails the step and remains retryable; scored zeros still count.
 

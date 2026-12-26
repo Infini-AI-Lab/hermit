@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from hermit.agent.base.interface import LoginFailed
 from hermit.config import Config
 from hermit.evaluate import evaluate
 from hermit.settings_check import run_check
@@ -96,6 +97,29 @@ def test_resume_after_crash(tmp_path):
     steps = [json.loads(l) for l in (run / "steps.jsonl").read_text().splitlines()]
     assert [s["step"] for s in steps] == [1, 2, 3, 4]
     assert summary["steps"] == 4
+
+
+def test_a_missing_codex_login_met_in_the_evolvers_own_session_ends_the_run(tmp_path, monkeypatch):
+    """The login file gone during a run (preflight saw it): a method's own `except Exception` around its session, as
+    AHE's and Continual Harness's, took the missing login for a failed step, and the run went on to pay for the next."""
+    from hermit.agent.base import login
+    path = make_task(tmp_path)
+    code = (tmp_path / "toy/evolver.py").read_text()
+    (tmp_path / "toy/evolver.py").write_text(code.replace(
+        '        mode = ctx.params.get("mode", "learn")\n',
+        '        mode = ctx.params.get("mode", "learn")\n'
+        '        if mode == "session":\n'
+        '            from hermit.agent.base.interface import make\n'
+        '            try:\n'
+        '                make("codex", {"web_search": False, "login": "chatgpt", "model": "gpt-x"}).run(\n'
+        '                    "go", environment=ctx.workspace.scratch)\n'
+        '            except Exception as exc:\n'
+        '                return StepResult("failed", f"the session raised {exc}")\n'))
+    monkeypatch.setattr(login, "wait", lambda *a, **k: "")
+    with pytest.raises(LoginFailed, match="no Codex login"):
+        Trainer(load(path, "evolver.params.mode=session"), log=lambda *_: None).train()
+    journal = tmp_path / "runs/toy-run/steps.jsonl"
+    assert not journal.exists() or not journal.read_text().strip()             # the step is not recorded
 
 
 def test_budget_stops_the_run(tmp_path):

@@ -582,6 +582,20 @@ def test_the_login_is_the_shared_copy_in_each_jobs_home_for_the_call(tmp_path, m
     assert login.master().is_file()                                    # the shared copy, under the test's root
 
 
+def test_a_missing_codex_login_stops_the_debugger_as_a_lost_claude_one_does(tmp_path, monkeypatch):
+    """Neither the user's login nor the shared copy there: every job took it for its own failed attempt, retried it
+    and fell back to a canned analysis, and the step went on."""
+    from hermit.agent.base.interface import LoginFailed
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-here"))
+    _, recs = material(tmp_path)
+    ctx = context(tmp_path, {**EVOLVER_PARAMS, "login": "chatgpt",
+                             "debugger": {"bin": str(fake_codex(tmp_path)), "retries": 1}})
+    _, ctx, base = evolver_and_base(ctx)
+    with pytest.raises(LoginFailed, match="no Codex login"):
+        D.run_jobs(D.build_jobs(recs, {"task_field": "uid"}), ctx, D.settings(ctx.params), base=base,
+                   scratch=ctx.workspace.scratch, texts=Q)
+
+
 def test_run_jobs_takes_the_last_message_without_an_answer_file(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CODEX_MODE", "last_only")
     step, recs = material(tmp_path)

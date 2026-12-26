@@ -78,6 +78,18 @@ def _newer(candidate: Path, than: Path) -> bool:
     return mine is not None and (theirs is None or mine > theirs)
 
 
+def _absent(path: Path) -> bool:
+    """Whether `path` is known not to be there (its stat says so), not merely unread: a folder this process cannot
+    pass hides a file from Path.is_file (Python 3.14) that may well be there."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _replace(src: Path, dst: Path) -> None:
     tmp = dst.with_suffix(".tmp")
     if os.path.lexists(tmp):                        # a link a session left beside the login: never written through
@@ -88,7 +100,8 @@ def _replace(src: Path, dst: Path) -> None:
 
 
 def prepare(root: Path, home: Path, user_file: Path | None = None) -> None:
-    """The session's home gets the run's copy of the login, refreshed from the user's file when that is newer."""
+    """The session's home gets the run's copy of the login, refreshed from the user's file when that is newer. With
+    neither file there, LoginFailed."""
     user_file = Path(user_file or source())
     master = Path(root) / "login" / FILE
     master.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +110,11 @@ def prepare(root: Path, home: Path, user_file: Path | None = None) -> None:
         if user_file.is_file() and _newer(user_file, master):
             _replace(user_file, master)
         if not master.is_file():
-            raise RuntimeError(f"login: chatgpt, but there is no Codex login at {user_file} (run `codex login`)")
+            why = f"login: chatgpt, but there is no Codex login at {user_file} (run `codex login`)"
+            if _absent(user_file) and _absent(master):   # a sign-in to restore: the run ends, whatever catches Exception
+                from hermit.agent.base.interface import LoginFailed
+                raise LoginFailed(why)
+            raise RuntimeError(why)                      # there, but not read (being written, say): this session's
         _replace(master, Path(home) / FILE)
 
 
