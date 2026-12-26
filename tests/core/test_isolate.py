@@ -952,6 +952,25 @@ def test_a_container_worker_takes_a_relative_login_root_as_preflight_did(tmp_pat
         assert codex_login.master(Path(given)) == codex_login.master(Path(root)).absolute()
 
 
+def test_a_container_worker_finds_the_users_login_in_a_relative_codex_home(tmp_path, monkeypatch):
+    """Preflight read `CODEX_HOME` from this process's folder; the worker, in its own, found no login there and the run
+    ended on a login that was good."""
+    from hermit import isolate
+    (tmp_path / "t").mkdir()
+    agent = isolate.ContainerAgent(Config.load(make_task(tmp_path / "t")), "rollout", {"login": "chatgpt"},
+                                   work_root=tmp_path / "work")
+    given = {}
+
+    def worker(box, job, work, **kwargs):
+        given.update(kwargs["env"])
+        return {"output": {"output": "42"}}
+    monkeypatch.setattr(isolate, "_run_worker", worker)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", "my-codex")
+    assert agent({"id": "t0"}, None).output == "42"
+    assert given["CODEX_HOME"] == str(tmp_path / "my-codex")
+
+
 def test_a_container_session_ends_before_the_outer_deadline(tmp_path):
     """Killed at agent.timeout_min, the host worker could not remove the container: its session's own clock ends
     first."""

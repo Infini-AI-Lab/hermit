@@ -100,7 +100,8 @@ def _replace(src: Path, dst: Path) -> None:
 
 
 def prepare(root: Path, home: Path, user_file: Path | None = None) -> None:
-    """The session's home gets the run's copy of the login, refreshed from the user's file when that is newer."""
+    """The session's home gets the run's copy of the login, refreshed from the user's file when that is newer. With
+    neither file there, LoginFailed."""
     user_file = Path(user_file or source())
     master = Path(root) / "login" / FILE
     master.parent.mkdir(parents=True, exist_ok=True)
@@ -108,11 +109,12 @@ def prepare(root: Path, home: Path, user_file: Path | None = None) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if user_file.is_file() and _newer(user_file, master):
             _replace(user_file, master)
-        if not master.is_file():                         # no login file: a sign-in to restore, which ends the run
-            from hermit.agent.base.interface import LOGIN_FAILED   # (LoginFailed); one there that could not be read
-            # (being written, in a folder this process cannot pass) fails this session alone
-            mark = f" [{LOGIN_FAILED}]" if _absent(user_file) and _absent(master) else ""
-            raise RuntimeError(f"login: chatgpt, but there is no Codex login at {user_file} (run `codex login`){mark}")
+        if not master.is_file():
+            why = f"login: chatgpt, but there is no Codex login at {user_file} (run `codex login`)"
+            if _absent(user_file) and _absent(master):   # a sign-in to restore: the run ends, whatever catches Exception
+                from hermit.agent.base.interface import LoginFailed
+                raise LoginFailed(why)
+            raise RuntimeError(why)                      # there, but not read (being written, say): this session's
         _replace(master, Path(home) / FILE)
 
 

@@ -2885,6 +2885,25 @@ def test_a_failure_of_this_machine_keeps_what_the_run_spent(tmp_path):
     assert out.tokens == 1500 and out.cost_usd == 0.02 and out.api_speed["model_calls"] == 2
 
 
+def test_a_failure_of_this_machine_keeps_what_a_multi_step_tasks_step_spent(tmp_path):
+    """As a single-step task's: the step whose session met an OSError keeps the spend the agent said, and the steps
+    after it, which never ran, spent nothing."""
+    from hermit.task import Task
+    from hermit.trainer import rollout
+
+    def pipeline(task, adapter, environment=None):
+        exc = OSError(28, "No space left on device")
+        exc.spent = RunOutput(output=None, tokens=1500, cost_usd=0.02, api_speed={"model_calls": 2})
+        raise exc
+
+    rows = [Task(id=f"demo#{i}", public={"id": f"demo#{i}", "harbor_task": "demo", "step": f"s{i}", "step_index": i,
+                                         "steps": 2}) for i in (1, 2)]
+    first, second = rollout._run_stream(rows, None, pipeline, lambda task, out: 0.0, Environments(tmp_path), 0.0)
+    assert first["pipeline_extra"]["failure_cause"] == "host_failed"
+    assert first["tokens"] == 1500 and first["cost_usd"] == 0.02 and first["api_speed"]["model_calls"] == 2
+    assert second["tokens"] == 0 and second["cost_usd"] == 0.0
+
+
 def test_an_attachment_over_the_limit_is_measured_there_and_never_read(tmp_path, monkeypatch):
     from hermit.agent.acting import answer as answer_mod
     from hermit.agent.model.usage import Usage

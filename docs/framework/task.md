@@ -193,11 +193,11 @@ What the agent does for every task:
 - **Stop and retry.** One session per run, stopped at `timeout_s`. A session the provider could not serve (429, 5xx,
   a container that did not start) runs again after `retry_wait_s`, up to `retries`; then the run is an error, not a
   wrong answer. On Claude Code, DeepSeek Harness and Hermes Agent any failed session is an error, with its tokens and
-  log kept and no judge call, and on Claude Code a lost sign-in on a login ends the run, which `hermit train` resumes. A
-  session past its clock is an attempt with no answer. Hermes Agent runs again only when Hermes classed its last failed
-  request as a provider that could not serve (`rate_limit`, `upstream_rate_limit`, `overloaded`, `server_error`,
-  `timeout`, or a 429 or 5xx); at `max_turns` it asks for a summary and exits 0, and that session is failed
-  (`finish_reason` `length`), the summary its reply.
+  log kept and no judge call, and on Claude Code a lost sign-in on a login ends the run, which `hermit train` resumes
+  (on Codex too when its ChatGPT login's files are gone). A session past its clock is an attempt with no answer.
+  Hermes Agent runs again only when Hermes classed its last failed request as a provider that could not serve
+  (`rate_limit`, `upstream_rate_limit`, `overloaded`, `server_error`, `timeout`, or a 429 or 5xx); at `max_turns` it
+  asks for a summary and exits 0, and that session is failed (`finish_reason` `length`), the summary its reply.
 - **Record.** The run's directory holds `work/` (the workspace, kept for inspection without its links out),
   `home/` and `log/`. `RunOutput.log` is `log/`: the host's event stream (`agent-codex.jsonl`, `agent-claude.jsonl`,
   `agent-dsh.jsonl`, `agent-hermes.jsonl`), `prompt.txt`, `last_message.txt`, `deployment.json`, and what `collect`

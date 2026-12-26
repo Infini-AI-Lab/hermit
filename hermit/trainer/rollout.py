@@ -496,7 +496,8 @@ def _stream_attempt(rows: list[Task], adapter: Path | None, pipeline, environmen
                                 return _finish_final_stream(rest, outs, started, advance, environments)
                             continue
                         if isinstance(exc, OSError):
-                            out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun, ran=True)
+                            out = _infra_output(task, "host_failed", f"{type(exc).__name__}: {exc}", begun, ran=True,
+                                                spent=getattr(exc, "spent", None))   # as a single step's
                             outs[task.id] = out
                             _fill_stream_outputs(rest, outs, started, "order",
                                                  f"not reached: {label} ended the stream before its turn",
