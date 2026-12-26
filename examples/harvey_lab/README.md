@@ -118,7 +118,8 @@ Always pass `--profile`. Without it each task gets its own copy of its documents
 
 `hermit eval` writes its results only when its last task ends, so an interrupted run leaves
 none. Evaluate the list in parts of 50 tasks. After an interruption, run the loop again: it
-skips the parts that have finished.
+skips the parts that have finished. To repeat a finished part, for example after a judge
+outage, delete its folder under `baseline/runs` first.
 
 ```bash
 split -l 50 "$u/splits/all.txt" "$u/runtime/all-"
