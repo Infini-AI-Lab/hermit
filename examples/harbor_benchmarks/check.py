@@ -46,6 +46,22 @@ def check_training(state, splits):
         raise ValueError("OPRO selection disagrees with validation scores")
 
 
+def trained_commit(tree, run_name, training):
+    """Eval records the trained commit before it updates the card and moves the final tag."""
+    from hermit.adapter.manifest import CARD
+    from hermit.tree import git
+
+    commit = training.get("final_commit")
+    if training.get("stop_reason") != "completed all epochs" or training.get("steps") != 1 or not commit:
+        raise ValueError("expected one completed OPRO step and its final commit")
+    tagged = tree.resolve(run_name + "/final")
+    if tagged != commit:
+        parents = git(tree.repo, "show", "-s", "--format=%P", tagged)
+        if parents != commit or tree.changed(commit, tagged) != [CARD]:
+            raise ValueError("final tag differs from the trained adapter")
+    return commit
+
+
 def check(folder, *, trained=False, freeze=None, results=None):
     folder = folder.resolve()
     manifest = json.loads((folder / "manifest.json").read_text())
@@ -97,11 +113,8 @@ def check(folder, *, trained=False, freeze=None, results=None):
             from hermit.adapter.manifest import read_manifest
             from hermit.tree import Tree
             template = read_manifest(cfg.template_dir())["template"]
-            commit = Tree(cfg.tree_dir(template["id"])).resolve(cfg.run_name() + "/final")
             training = json.loads((run / "summary.json").read_text())
-            if (training.get("stop_reason") != "completed all epochs" or training.get("steps") != 1
-                    or training.get("final_commit") != commit):
-                raise ValueError("expected one completed OPRO step and its final commit")
+            commit = trained_commit(Tree(cfg.tree_dir(template["id"])), cfg.run_name(), training)
         summary = report(run, frozen, data.splits["test"], commit)
         summary["plan_sha256"] = hashlib.sha256(results.read_bytes()).hexdigest()
         print(json.dumps(summary, sort_keys=True))

@@ -120,7 +120,7 @@ games. The service must be able to read its code even when generation uses umask
 077. The private game remains mode 0400. The optional OSWorld network override
 generates a different lock and was checked separately.
 
-The [runtime tests](utils/tests/test_runtime.py) load the generated configs in Hermit,
+The [runtime tests](utils/tests/test_harbor_runtime.py) load the generated configs in Hermit,
 check the real installer requests, and check OPRO's merged parameters against the
 Codex request contract. The [DocVQA regression](utils/tests/test_document_qa.py)
 uses different pages of the same document in both source splits. The initial 13

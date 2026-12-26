@@ -93,7 +93,10 @@ a checkpoint, prompt, split, stopping point or retry based on test scores.
 The report checks the frozen files again and reads Hermit's local evaluation
 records. It requires exactly one verified reward per test ID per arm, including
 genuine zeros. For OPRO it also checks complete candidate scores, selection,
-training completion and the final commit. It reports means in [0,1] and the
+training completion and the exact commit evaluated against the trained commit.
+Hermit may move the final tag one commit forward to update only the adapter
+card after evaluation. Other tag changes invalidate the report.
+It reports means in [0,1] and the
 paired difference in score units, with counts of improvements, ties and losses.
 A failed check means the study is incomplete. Keep the original attempt and
 report its failure counts using `python -m hermit.harbor.report` on the evaluation

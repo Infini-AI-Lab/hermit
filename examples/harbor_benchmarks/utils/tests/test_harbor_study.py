@@ -92,3 +92,32 @@ def test_research_panels_never_borrow_tasks_from_other_groups_to_fill_a_quota():
     assert [len(selected[s]) for s in pool] == [50, 24, 60]
     assert all(set(selected[s]) <= set(pool[s]) for s in pool)
     assert len({groups[k] for k in selected["train"]}) == 7
+
+
+def test_eval_card_update_preserves_the_trained_commit_check(tmp_path):
+    from hermit.adapter.manifest import CARD
+    from hermit.evaluate import _update_card
+    from hermit.tree import Tree, git
+    from examples.harbor_benchmarks.check import trained_commit
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    tree = Tree(checkout)
+    (checkout / CARD).parent.mkdir(exist_ok=True)
+    (checkout / CARD).write_text("# Adapter\n")
+    original = Tree.commit(checkout, "trained")
+    tree.tag("study/final", original)
+    training = dict(stop_reason="completed all epochs", steps=1, final_commit=original)
+    assert trained_commit(tree, "study", training) == original
+
+    summary = dict(tasks=2, repeats=1, mean_score=0.5, solved_once=0.5, cost_usd=None)
+    _update_card(tree, "study", tmp_path, summary)
+    assert tree.resolve("study/final") != original
+    assert trained_commit(tree, "study", training) == original
+
+    git(checkout, "checkout", "-q", "--detach", original)
+    (checkout / "prompt.md").write_text("different instructions")
+    _update_card(tree, "study", tmp_path, dict(summary, mean_score=1.0))
+    with pytest.raises(ValueError, match="final tag"):
+        trained_commit(tree, "study", training)
