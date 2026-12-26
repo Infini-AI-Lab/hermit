@@ -190,6 +190,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
   functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
   (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
+- `examples/hotpotqa/`: HotpotQA's distractor setting on the GEPA paper's questions (its artifact's 150/300/300 draw),
+  exact match, with the paper's feedback for the benchmark and GEPA: GLM 5.3 Flash acting and GLM 5.3 learning, or
+  GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
 - RHO (`evolver.name: rho`, [arXiv:2606.16458](https://arxiv.org/abs/2606.16458); `docs/methods/rho.md`): HELIX's
   reflective evolution of a multi-file robot policy repository, one generation per training step, with HELIX's own
   code (helix-evo 0.4.0, pinned in the `rho` dependency group) called at its seams: the instance-level Pareto

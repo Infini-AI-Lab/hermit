@@ -1,0 +1,51 @@
+# Smoke of run_luna.yaml: 4 training questions in 2 steps, 2 validation questions, 4 test questions.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/hotpotqa_fields.py:hotpotqa_task
+  train: ../utils/benchmark/splits/smoke_train.txt
+  val: ../utils/benchmark/splits/smoke_val.txt
+  test: ../utils/benchmark/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: react
+  concurrency: 4
+  model:                           # one Codex session per question: Codex adds its own instructions, keeps a shell
+    cli: codex                     # (its workspace is empty) and applies no cap on the output tokens
+    model: gpt-5.6-luna
+    login: chatgpt
+    effort: medium
+    web_search: false
+    isolation: sandbox             # a bubblewrap sandbox of its own: an empty workspace, the login's hosts
+    timeout: 3600
+    plan_max_wait_s: null          # a call waits for the plan's window however long it holds
+  params:
+    prompt: ../utils/agent/prompt.md   # ADAPTER.md goes at {context}
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0      # starts with no instructions learned (`--adapter root`)
+evolver:
+  name: gepa
+llm:                           # the optimizer: the acting model, one Codex session per chat call
+  cli: codex
+  model: gpt-5.6-luna
+  login: chatgpt
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+environment:                   # the task sandbox: the prompt only, never the answers
+  read: [../utils/agent/prompt.md]
+sandbox:
+  enabled: true
+trainer:
+  run_name: smoke-luna-gepa
+  output_dir: runs
+  tree_dir: runs/trees/smoke-luna-gepa
+  epochs: 1
+  budget: {usd: null, hours: 8}      # the login's plan has no price
+  call_timeout_min: 60
+eval:
+  repeats: 1

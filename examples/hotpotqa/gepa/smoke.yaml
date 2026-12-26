@@ -1,0 +1,38 @@
+# Smoke of run.yaml: 4 training questions in 2 steps, 2 validation questions, 4 test questions.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/hotpotqa_fields.py:hotpotqa_task
+  train: ../utils/benchmark/splits/smoke_train.txt
+  val: ../utils/benchmark/splits/smoke_val.txt
+  test: ../utils/benchmark/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: react
+  concurrency: 4
+  params:
+    prompt: ../utils/agent/prompt.md   # ADAPTER.md goes at {context}
+    max_tokens: 16384
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0      # starts with no instructions learned (`--adapter root`)
+evolver:
+  name: gepa
+model: fireworks/accounts/fireworks/models/glm-5p3-flash   # the agent's; `model=<backend>/<model id>` moves it
+llm:                           # the optimizer
+  model: fireworks/accounts/fireworks/models/glm-5p3     # <backend>/<model id>; the price is the backend's
+  extra_body: {reasoning_effort: medium}
+environment:                   # the task sandbox: the prompt only, never the answers
+  read: [../utils/agent/prompt.md]
+sandbox:
+  enabled: true
+trainer:
+  run_name: smoke-gepa
+  output_dir: runs
+  tree_dir: runs/trees/smoke-gepa
+  epochs: 1
+  budget: {usd: 2, hours: 2}
+  call_timeout_min: 60
+eval:
+  repeats: 1
