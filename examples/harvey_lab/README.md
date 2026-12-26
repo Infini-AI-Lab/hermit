@@ -113,7 +113,9 @@ with them. Evaluate such an adapter on `utils/splits/heldout.txt` instead: the r
 `hermit check` reports it for `all.txt`, where it is expected without an adapter. A custom
 sample's directory gets its own `heldout.txt`.
 
-All 2,010 tasks take:
+All 2,010 tasks take the following. Cost and time are estimates from a trial run of 27 tasks,
+one from each practice area and none from the subset, with Claude Sonnet 5.6 as both agent and
+judge.
 
 - **Disk.** The inputs are a 1.9 GB download and take 5.1 GB on disk with the Git objects.
 - **Judge calls.** 114,394 with a single judge and 228,788 with two, about 57 criteria per
@@ -129,16 +131,14 @@ All 2,010 tasks take:
   plus grading. Raise `agent.concurrency` as far as your login's limits allow. Each task
   container may use 4 GB of memory.
 
-The trial run behind the cost and the time had 27 tasks, one from each practice area and none
-from the subset. Claude Sonnet 5.6 was both agent and judge.
-
-The commands below use four settings:
+The commands below use four settings. Edit them and run the whole block, because `run` is
+built from the others:
 
 ```bash
 agent=codex
 list=all
 adapter=none
-run=harvey-lab-$agent-$list
+run=harvey-lab-$agent-$list-$(basename "$adapter")
 ```
 
 - `agent` is `codex` or `claude`.
@@ -146,8 +146,9 @@ run=harvey-lab-$agent-$list
 - `adapter` is `none` or an adapter's directory as an absolute path. A finished training run
   leaves its final adapter in `<run>/checkout`. The name `final` does not work here, because
   each part below has its own run name.
-- `run` names the results. Use a new name for every adapter, model or other setting you
-  compare: the loop below skips a part that already has results under its name.
+- `run` names the results, and the loop below skips a part that already has results under its
+  name. Choose another name for a second adapter with the same folder name, another model or
+  any other change.
 
 Fetch every task's inputs and prepare them in a directory of their own.
 
@@ -162,8 +163,11 @@ Always pass `--profile`. Without it each task gets its own copy of its documents
 
 `hermit eval` writes its results only when its last task ends, so an interrupted run leaves
 none. Evaluate the list in parts of 50 tasks. After an interruption, run the loop again: it
-skips the parts that have finished. To stop it, press Ctrl-C until the command ends. After the
-first press the part's waiting tasks still run, but their results are lost.
+skips the parts that have finished. In a new shell, first set `u`, the four settings and the
+judge's API keys again. Without the keys the tasks still run, but none is scored.
+
+To stop the loop, press Ctrl-C until the command ends. After the first press the part's waiting
+tasks still run, but their results are lost.
 
 ```bash
 runs=examples/harvey_lab/baseline/runs
@@ -188,7 +192,7 @@ Check two numbers in this summary:
   folders under `baseline/runs` and run the loop again.
 
 ```bash
-grep -L '"errors": 0,' "$runs/$run"-??/eval/*/summary.json
+grep -L '"errors": 0,' examples/harvey_lab/baseline/runs/"$run"-??/eval/*/summary.json
 ```
 
 ## Grading
