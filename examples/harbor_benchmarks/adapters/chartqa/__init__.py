@@ -30,4 +30,6 @@ def prepare(source: Path, dest: Path, limit: int | None = None) -> dict[str, lis
         for pair in zip_longest(human, augmented):
             yield from (q for q in pair if q is not None)
 
-    return package("chartqa", dest, {s: rows(s) for s in ("train", "val", "test")}, limit)
+    overlaps = json.loads(Path(__file__).with_name("overlap.json").read_text())
+    return package("chartqa", dest, {s: rows(s) for s in ("train", "val", "test")}, limit,
+                   release_overlaps=overlaps)

@@ -15,7 +15,11 @@ import tomllib
 from unittest.mock import patch
 import zlib
 
-OS_REF = "824274da89357f35f0be3d2dcb5c1f568c0ebf80"
+if __package__:
+    from .osworld_verified import OS_REF, prepare_verified
+else:
+    from osworld_verified import OS_REF, prepare_verified
+
 HARBOR_REF = "3fec2719c2e0e4270e55d771df5898557eeba9c0"
 
 
@@ -213,6 +217,7 @@ def osworld(source, dest, limit):
             check_id(key)
     for task in adapter.run(limit=limit, download_oracle_solutions=False):
         add_desktop(task)
+        prepare_verified(source.parent, task / "tests")
         yield task.name, task.name.split("__")[0]
 
 

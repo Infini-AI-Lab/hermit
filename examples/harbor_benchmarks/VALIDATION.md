@@ -20,7 +20,9 @@ No datasets are included in Git.
 | sim/metaworld.json | A list of [manifest records](adapters/metaworld/README.md) with reach-v3 for train, push-v3 for val and door-lock-v3 for test, each with seeds [1, 2] |
 | vision/chartqa and vision/docvqa_png | [Image and annotation selection](adapters/document_qa/SAMPLES.md) |
 
-OSWorld uses the following filtered index.
+The three OSWorld smoke tasks need only the following filtered index and
+matching JSON files. For the complete set, follow the
+[OSWorld checkout instructions](adapters/upstream/README.md).
 
 ```json
 {
@@ -87,8 +89,9 @@ judge received 1 for the positive control and 0 for the negative control on all 
 | ChartQA | chartqa-test-human-000000 | reference and incorrect replies from a deterministic Direct.run replacement |
 | DocVQA | docvqa-49153 | same controls with ANLS. Both vision checks verify the actual question and image bytes |
 
-The LiveCodeBench `hermit eval` control used `--best-effort` on this host.
-Its summary recorded one task, one repeat, mean score 1.0, zero errors and zero cost.
+The LiveCodeBench `hermit eval` control ran with `--best-effort` initially and
+again with the default isolation settings on macOS. Both summaries recorded
+one task, one repeat, mean score 1.0, zero errors and zero cost.
 The five MBPP Docker trials for OPRO deliberately supplied opposite outcomes for the two
 prompts. The validation scores were 0 and 1, the selected index was 1 and the holdout
 score was 1. Only the selection and trial plumbing are tested.
@@ -103,6 +106,21 @@ Additional conversion and indexing checks covered 300 SWE tasks, 964 MBPP tasks,
 3,827 eligible ALFWorld games, 50 Meta-World families and 360 OSWorld tasks from the
 pinned 368-entry index after excluding eight credential-dependent setups.
 No full-suite model evaluation was run.
+
+### Release compatibility checks
+
+The OSWorld full evaluation plan contains all 360 eligible tasks. Of these,
+314 use the original verifier entry point. For the other 46, each generated
+[entry point](adapters/upstream/osworld_verified.py) loaded the supplemental
+functions from its own task directory in a fresh Python process. The Calc age
+task scored a correct workbook and the unmodified input at 1 and 0 respectively.
+These checks do not exercise a live guest or external sites.
+
+The [ChartQA overlap check](adapters/chartqa/README.md) used the original PNGs
+for all 66 affected questions. All converted in their original splits. The
+converter still rejects unknown cross-split reuse. Regenerating the 24 smoke
+tasks after these fixes preserved every task index and split file. The task
+files that changed were the shared image QA verifier and the OSWorld bridge.
 
 ## Regression procedure for the eight adapters
 
@@ -231,7 +249,8 @@ alternating rewards to check aggregation, with no model invocation. This checks
 the report reader only. No new benchmark performance result follows from it.
 
 The example tests cover shuffled pairs, invalid or missing rewards, a wrong
-adapter commit, split and plan drift, and validation selection. Run them with
+adapter commit, failed finalization, instructions that differ from the selected
+candidate, split and plan drift, and validation selection. Run them with
 `python -m pytest examples/harbor_benchmarks/utils/tests -q` from the repository
 root. The optional full-manifest Meta-World test requires the example Harbor
 installation and reads all 50 task directories without launching containers.

@@ -13,7 +13,7 @@ import pytest
 
 from hermit.harbor.dataset import index
 
-from examples.harbor_benchmarks.adapters import chartqa, docvqa
+from examples.harbor_benchmarks.adapters import chartqa, document_qa, docvqa
 from examples.harbor_benchmarks.adapters.document_qa.verify import anls, relaxed_accuracy
 
 
@@ -90,6 +90,27 @@ class TestVisionTasks:
         with pytest.raises(ValueError):
             chartqa.prepare(self.root, self.dest)
 
+    def test_chartqa_preserves_only_the_known_release_overlap(self, monkeypatch):
+        # Official train/png/4877.png and test/png/4258.png have the same bytes.
+        fp = "d12338b845535639852314a86e861d56944ac79305799591a49b08dd3ccda9cf"
+        ids = ["chartqa-train-human-000100", "chartqa-test-human-000060"]
+
+        def questions(folder, split, kind):
+            for name in ids:
+                if name.startswith(f"chartqa-{split}-{kind}-"):
+                    yield document_qa.Question(name, "Q", folder, ["A"], split, kind)
+
+        monkeypatch.setattr(chartqa, "questions", questions)
+        monkeypatch.setattr(document_qa, "write_task", lambda *args: fp)
+        assert chartqa.prepare(self.root, self.dest) == {"train": ids[:1], "val": [], "test": ids[1:]}
+        ids.append("chartqa-train-human-000102")
+        with pytest.raises(ValueError, match="Image shared"):
+            chartqa.prepare(self.root, self.dest)
+        ids.pop()
+        fp = "0" * 64
+        with pytest.raises(ValueError, match="Image shared"):
+            chartqa.prepare(self.root, self.dest)
+
     def test_docvqa_keeps_pages_of_a_document_together_and_accepts_alternative_answers(self):
         self.doc("train", [(1, 20), (2, 20), (3, 30)])
         self.doc("val", [(4, 40)])
@@ -121,6 +142,7 @@ class TestVisionTasks:
                                       ("1", "1.05", 1), ("1", "0.95", 1), ("100%", "105%", 1),
                                       ("1", "1.0500000001", 0), ("1", "0.9499999999", 0),
                                       ("-10", "-10.5", 1), ("0", "0.0", 0), ("0", "0", 1),
+                                      ("10", "_10", 0), ("10", "1__0", 0), ("10", "1_0", 1),
                                       ("0", "0.001", 0), ("ABC", "aBc", 1), ("9", "NaN", 0)):
             assert relaxed_accuracy(ref, answer) == expected, (ref, answer)
 

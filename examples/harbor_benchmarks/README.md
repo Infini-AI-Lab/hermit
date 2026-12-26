@@ -49,7 +49,7 @@ training, validation and test data. A bundle needs at least one test task.
 | `alfworld` | [TextWorld release](adapters/alfworld/README.md). Issue up to 50 actions with `alf`. The verifier replays the trajectory. | 1200 | 1140 | 120 | 4 GiB |
 | `chartqa` | [ChartQA directory](adapters/chartqa/README.md). Relaxed accuracy with a 5% tolerance for nonzero numbers. | 300 | 270 | 30 | 2 GiB |
 | `docvqa` | [Single-page DocVQA directory](adapters/docvqa/README.md). ANLS on the labelled validation set as a local holdout. | 300 | 270 | 30 | 2 GiB |
-| `osworld` | [Ubuntu evaluation_examples](https://github.com/xlang-ai/OSWorld/tree/824274da89357f35f0be3d2dcb5c1f568c0ebf80/evaluation_examples), including test_all.json and examples/. Use `desktop` to act on a guest. Upstream evaluators score its state. | 900 | 840 | 900 | 8 GiB |
+| `osworld` | Use `evaluation_examples/` inside a [pinned OSWorld checkout](adapters/upstream/README.md). Some tasks also need the adjacent evaluator modules and fixtures. Use `desktop` to act on a guest. | 900 | 840 | 900 | 8 GiB |
 | `metaworld` | [Manifest](adapters/metaworld/ml45.json). Mean MuJoCo success across seeds. [Custom goal-observable policy coding](adapters/metaworld/README.md) differs from original ML45. | 1800 | 1740 | 600 | 4 GiB |
 
 Hermit reserves the smaller of 60 seconds or 10% of each Harbor agent phase for
@@ -158,8 +158,10 @@ cfg=build/meta/run.yaml
 
 The optional `--trained` check requires a nonempty proposal distinct from the original
 prompt after trimming whitespace and scores for both on every training and validation
-task, even when the seed wins. It also verifies the validation winner and tie breaks. OPRO can finalize the seed after a failed
-optimizer call or a duplicate reply. Inspect the private run state if the check fails.
+task, even when the seed wins. It also verifies the validation winner, tie breaks
+and the instructions committed to the final adapter. OPRO can finalize the seed
+after a failed optimizer call or a duplicate reply. Inspect the private run state
+if the check fails.
 Ensure that Harbor's cache (`XDG_CACHE_HOME`) and the learner's CLI work directories
 (`HERMIT_HOMES`) have space. Use private directories outside the checkout.
 

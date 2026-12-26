@@ -101,12 +101,12 @@ timeout_sec = 30.0
 
 
 def package(benchmark: str, dest: Path, groups: dict[str, Iterable[Question]],
-            limit: int | None) -> dict[str, list[str]]:
+            limit: int | None, *, release_overlaps: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """Keep the original split membership when selecting a bounded smoke run."""
     if limit is not None and limit <= 0:
         raise ValueError("limit must be positive")
     result: dict[str, list[str]] = {"train": [], "val": [], "test": []}
-    fingerprints: dict[str, str] = {}
+    fingerprints: dict[str, dict[str, set[str]]] = {}
     ordered = (
         (split, task)
         for group in zip_longest(*(groups.get(s, ()) for s in result))
@@ -117,8 +117,13 @@ def package(benchmark: str, dest: Path, groups: dict[str, Iterable[Question]],
         if folder.exists():
             raise ValueError(f"Duplicate task {task.name}")
         fp = write_task(folder, benchmark, task)
-        if fingerprints.setdefault(fp, split) != split:
-            raise ValueError(f"Image shared across splits: {task.image}")
+        uses = fingerprints.setdefault(fp, {})
+        uses.setdefault(split, set()).add(task.name)
+        if len(uses) > 1:
+            # Only the published ChartQA duplicates may cross split boundaries.
+            allowed = (release_overlaps or {}).get(fp, [])
+            if not all(names.issubset(allowed) for names in uses.values()):
+                raise ValueError(f"Image shared across splits: {task.image}")
         result[split].append(task.name)
     if not fingerprints:
         raise ValueError(f"No labelled {benchmark} tasks found, check the dataset root")

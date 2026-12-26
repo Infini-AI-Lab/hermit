@@ -9,11 +9,14 @@ import sys
 
 def number(value: str) -> Decimal | None:
     try:
-        x = Decimal(value.removesuffix("%"))
+        raw = value.rstrip("%")
+        # Match Pix2Struct's float syntax. Decimal alone ignores stray underscores.
+        float(raw)
+        x = Decimal(raw)
         if not x.is_finite() or abs(x.adjusted()) > 10000:
             return None
         return x / 100 if value.endswith("%") else x
-    except DecimalException:
+    except (DecimalException, ValueError):
         return None
 
 

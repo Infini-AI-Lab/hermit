@@ -1,5 +1,6 @@
 """Small command-line bridge between a container CLI and OSWorld's Ubuntu guest."""
 import asyncio
+from datetime import datetime, timezone
 import fcntl
 import json
 from pathlib import Path
@@ -21,6 +22,14 @@ async def run(action, logs=LOGS, factory=OSWorldSession.from_local_vm):
                 raise RuntimeError("episode has ended")
         else:
             await session.wait_ready()
+            # The Verified age task publishes a host UTC date before other setup.
+            steps = getattr(session, "task", {}).get("config") or []
+            if steps and steps[0]["type"] == "host_reference_date":
+                path = steps.pop(0)["parameters"]["path"]
+                date = datetime.now(timezone.utc).date().isoformat()
+                await session.client.setup_upload(
+                    path, f"Reference date (UTC): {date}\n".encode(), filename=Path(path).name)
+                Path("/run/osworld-reference-date").write_text(date)
             await session.run_initial_setup()
             session.write_trajectory()
         if action:

@@ -48,6 +48,9 @@ score. Generate a separate bundle with `--full --research` for complete adaptati
 targets count groups, so task proportions vary. Report the realized split counts.
 Do not tune on the primary evaluation and then present its subset as unseen.
 Freeze both designs before accessing outcomes and keep their learners isolated.
+ChartQA retains the [official cross-split duplicates](adapters/chartqa/README.md).
+The default sample has no image overlap. Disclose the repeated images and
+questions when reporting the full split.
 The DocVQA holdout has no standing on the private test leaderboard. The
 Meta-World task measures program synthesis under a specified observation model.
 
@@ -93,7 +96,9 @@ a checkpoint, prompt, split, stopping point or retry based on test scores.
 The report checks the frozen files again and reads Hermit's local evaluation
 records. It requires exactly one verified reward per test ID per arm, including
 genuine zeros. For OPRO it also checks complete candidate scores, selection,
-training completion and the exact commit evaluated against the trained commit.
+successful finalization and whether the evaluated commit matches the trained
+commit. Both `--trained` and `--report` check that the committed instructions
+match the validation winner.
 Hermit may move the final tag one commit forward to update only the adapter
 card after evaluation. Other tag changes invalidate the report.
 It reports means in [0,1] and the

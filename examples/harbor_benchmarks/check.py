@@ -46,7 +46,7 @@ def check_training(state, splits):
         raise ValueError("OPRO selection disagrees with validation scores")
 
 
-def trained_commit(tree, run_name, training):
+def trained_commit(tree, run_name, training, selected):
     """Eval records the trained commit before it updates the card and moves the final tag."""
     from hermit.adapter.manifest import CARD
     from hermit.tree import git
@@ -54,11 +54,15 @@ def trained_commit(tree, run_name, training):
     commit = training.get("final_commit")
     if training.get("stop_reason") != "completed all epochs" or training.get("steps") != 1 or not commit:
         raise ValueError("expected one completed OPRO step and its final commit")
+    if training.get("finalize", "").startswith("finalize failed"):
+        raise ValueError("OPRO did not finish selecting an adapter")
     tagged = tree.resolve(run_name + "/final")
     if tagged != commit:
         parents = git(tree.repo, "show", "-s", "--format=%P", tagged)
         if parents != commit or tree.changed(commit, tagged) != [CARD]:
             raise ValueError("final tag differs from the trained adapter")
+    if git(tree.repo, "show", f"{commit}:ADAPTER.md") != selected.strip():
+        raise ValueError("trained adapter differs from the OPRO validation winner")
     return commit
 
 
@@ -100,21 +104,22 @@ def check(folder, *, trained=False, freeze=None, results=None):
                 f.write("\n")
         elif json.loads(results.read_text()) != frozen:
             raise ValueError("bundle differs from the frozen plan")
+    commit = None
     if trained or (results and expected == "opro"):
+        from hermit.adapter.manifest import read_manifest
+        from hermit.tree import Tree
+
         if expected != "opro":
             raise ValueError("evaluation-only bundle has no OPRO comparison")
         state = json.loads((run / "workspace/state/opro.json").read_text())
         check_training(state, data.splits)
+        template = read_manifest(cfg.template_dir())["template"]
+        training = json.loads((run / "summary.json").read_text())
+        selected = state["candidates"][state["final"]]["text"]
+        commit = trained_commit(Tree(cfg.tree_dir(template["id"])), cfg.run_name(), training, selected)
         if not results:
             print(f"OPRO compared two candidates and selected index {state['final']}")
     if results:
-        commit = None
-        if expected == "opro":
-            from hermit.adapter.manifest import read_manifest
-            from hermit.tree import Tree
-            template = read_manifest(cfg.template_dir())["template"]
-            training = json.loads((run / "summary.json").read_text())
-            commit = trained_commit(Tree(cfg.tree_dir(template["id"])), cfg.run_name(), training)
         summary = report(run, frozen, data.splits["test"], commit)
         summary["plan_sha256"] = hashlib.sha256(results.read_bytes()).hexdigest()
         print(json.dumps(summary, sort_keys=True))

@@ -106,18 +106,25 @@ def test_eval_card_update_preserves_the_trained_commit_check(tmp_path):
     tree = Tree(checkout)
     (checkout / CARD).parent.mkdir(exist_ok=True)
     (checkout / CARD).write_text("# Adapter\n")
+    (checkout / "ADAPTER.md").write_text("Chosen prompt.\n")
     original = Tree.commit(checkout, "trained")
     tree.tag("study/final", original)
     training = dict(stop_reason="completed all epochs", steps=1, final_commit=original)
-    assert trained_commit(tree, "study", training) == original
+    assert trained_commit(tree, "study", training, "Chosen prompt.") == original
+
+    with pytest.raises(ValueError, match="validation winner"):
+        trained_commit(tree, "study", training, "Another prompt.")
+    failed = dict(training, finalize="finalize failed (timeout); the last adapter is final")
+    with pytest.raises(ValueError, match="did not finish"):
+        trained_commit(tree, "study", failed, "Chosen prompt.")
 
     summary = dict(tasks=2, repeats=1, mean_score=0.5, solved_once=0.5, cost_usd=None)
     _update_card(tree, "study", tmp_path, summary)
     assert tree.resolve("study/final") != original
-    assert trained_commit(tree, "study", training) == original
+    assert trained_commit(tree, "study", training, "Chosen prompt.") == original
 
     git(checkout, "checkout", "-q", "--detach", original)
     (checkout / "prompt.md").write_text("different instructions")
     _update_card(tree, "study", tmp_path, dict(summary, mean_score=1.0))
     with pytest.raises(ValueError, match="final tag"):
-        trained_commit(tree, "study", training)
+        trained_commit(tree, "study", training, "Chosen prompt.")
