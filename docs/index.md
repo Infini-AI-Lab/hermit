@@ -101,6 +101,7 @@ recipes/officeqa
 recipes/officeqa_harbor
 recipes/hotpotqa
 recipes/libero
+recipes/musique
 recipes/agentdyn
 recipes/agentdojo
 recipes/dtap

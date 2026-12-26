@@ -205,6 +205,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   validation instances, seeds 51-93 and 94-100) and tests on LIBERO-Pro's 60 swap and task perturbations of the three
   (seeds 1-50); `rows.py` writes its rows and splits. The cap-harness judge gives a row with `diagnostics: true` the
   runs' evidence as `side_info` (each seed's outcome and call trace); other rows are scored as before.
+- `examples/musique/`: MuSiQue-Ans with the paragraphs the dataset gives (150/300 questions of its training set, its
+  whole development set of 2,417 as the test), its official exact match and F1, with GEPA: GLM 5.3 Flash acting and
+  GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
 - `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
   revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
   and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
