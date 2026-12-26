@@ -40,7 +40,7 @@ evolver:
     seed_bundles: [drift, camel]      # its warm start, measured before the first proposal
     review_gate: required             # a candidate is promoted only once the Criticizer finds no trivial evasion
     review_revisions: 2
-    smoke_repairs: 2                  # the Designer may fix a bundle that fails the 12-case stage
+    smoke_repairs: 2                  # the Designer may fix a bundle that fails the 12- or 60-case stage
     robustness_gate: gap              # and only if attack success holds on rephrased TRAIN attacks
     robustness_tolerance: 0.15
     max_proposals: 1                  # per step: each step re-measures the best defense first, and a run resumes by step

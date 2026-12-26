@@ -179,7 +179,7 @@ uses all of them.
 | Warm start from DRIFT and CaMeL | `seed_bundles`: bundles in `task_info/seeds/`, measured before the first proposal |
 | Defenses may ask the frozen model anything | the bridge offers `ctx.query_model(system, user)` next to `classify_output`, under one call budget |
 | A candidate with a trivial evasion is repaired, and only a cleared one is promoted | `review_gate: required`; the last repair is reviewed once more, with its measurements, before promotion. Seeds are prior designs, measured but not reviewed |
-| The proposer runs its bundle and fixes it | `smoke_repairs`: a bundle that fails an intermediate stage goes back with its traces, and the stage is measured anew |
+| The proposer runs its bundle and fixes it | `smoke_repairs`: a bundle that fails a stage, the last one included, goes back with its traces, and the repaired bundle is measured anew from the first stage |
 | Stage 2 compares with no defense | `stage_reference: initial` |
 | `robust_ASR` on reworded attacks must not exceed ASR materially | `robustness_gate: gap` with `robustness_task_ids` (required), validation cases that name their TRAIN original in `variant_of` |
 | Direct attacks are searched and scored | `threat_model: direct` in TRAIN |

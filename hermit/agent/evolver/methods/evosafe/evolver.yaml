@@ -18,7 +18,7 @@ params:
   robustness_task_ids: []
   # The release's protocol (docs/methods/evosafe.md); the defaults are the small bounded search.
   role_prompts: bounded       # bounded | source (the release's Designer/Criticizer/Analyzer instructions)
-  smoke_repairs: 0            # Designer repairs after a failed intermediate stage, each measured on that stage anew
+  smoke_repairs: 0            # Designer repairs after a failed stage, each measured anew from the first stage
   review_gate: advisory       # advisory | required (a candidate is promoted only with the Criticizer's approval)
   stage_reference: parent     # parent | initial (intermediate stages compare with the run's first rollouts)
   seed_bundles: []            # prior designs in task_info/seeds/<name>/, measured before the first proposal
