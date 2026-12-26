@@ -8,8 +8,8 @@ inspect.
 
 ## Setup
 
-The learner is a [Codex agent learner](agent.md), so it needs the Codex CLI on `PATH`, Linux with bubblewrap for
-its sandbox, and a learner model on a backend that serves the Responses API. The `claude` Evolver does the same on
+The learner is a [Codex agent learner](agent.md), so it needs the Codex CLI on `PATH`, a native sandbox (bubblewrap on
+Linux, Seatbelt on macOS), and a learner model on a backend that serves the Responses API. The `claude` Evolver does the same on
 Claude Code, on a backend's key or [your subscription](../guides/claude-subscription.md).
 
 ```yaml

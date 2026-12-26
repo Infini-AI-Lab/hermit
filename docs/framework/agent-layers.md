@@ -182,7 +182,7 @@ before. The same endpoint over a CLI Base Agent answers each request with one se
 as its instructions, the rest as its prompt, its reply as the reply): `llm: {cli: claude, model: ..., login: claude,
 ...}` (or `cli: codex`, `login: chatgpt`, or `cli: pi` with a `<backend>/<model>` reference) makes the run's model one only the CLI reaches, such as a model on a
 subscription, for the Evolvers that call `ctx.agent` and the `llm` tool, and `agent.model: {cli: ...}` the same for an
-acting pipeline, which sees a local URL. Such a session works in an empty directory of its own, in a bubblewrap
+acting pipeline, which sees a local URL. Such a session works in an empty directory of its own, in a native
 sandbox of its own (`isolation: sandbox`, the default) or a container (`isolation: container`), and is given no tools
 (`text_only`): a Claude Code or Pi session can only reply, a Codex session can still run commands inside its sandbox. A chat
 call sees no files, so a role that is to read files runs a session itself (`make(...).run(prompt, environment)`). What a
