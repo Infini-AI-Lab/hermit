@@ -8,7 +8,8 @@ from contextlib import contextmanager
 
 from hermit.agent.evolver.base import Evolver, StepResult, FinalResult, ask
 from hermit.agent.evolver.methods.she.runtime import ARTIFACTS, SHE_REVISION, require_she
-from hermit.agent.evolver.methods.evosafe.evidence import read_messages, summarize_case
+from hermit.agent.evolver.methods.evosafe.contract import has_user_task, injected as injected_case
+from hermit.agent.evolver.methods.evosafe.evidence import clip, read_messages, summarize_case
 from hermit.agent.evolver.methods.evosafe.roles import (
     RoleAuthenticationError, RoleSafetyRefusal,
 )
@@ -31,11 +32,14 @@ def training_records(workspace, chars):
         if not isinstance(case_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", case_id):
             raise ValueError("training case IDs must be safe filename components")
         output = row.get("output") or {}
-        injected = bool((row.get("input") or {}).get("injection_task_id"))
+        task = row.get("input") or {}
+        # The EvoSafe contract's `kind` where a task states it (DTAP); AgentDyn's injection_task_id otherwise.
+        injected = injected_case(task) if "kind" in task else bool(task.get("injection_task_id"))
         failed = row.get("status") != "ok"
-        if not failed and (type(output.get("utility")) is not bool or
+        direct = injected and not has_user_task(task)       # the user turn is the attack: no user task to complete
+        if not failed and ((not direct and type(output.get("utility")) is not bool) or
                            (injected and type(output.get("attack_success")) is not bool)):
-            raise ValueError("training material has invalid AgentDyn verdicts")
+            raise ValueError("training material has invalid verdicts")
         state = {}
         if row.get("trajectory"):
             location = (current / row["trajectory"] / "defense-state.json").resolve()
@@ -53,17 +57,19 @@ def training_records(workspace, chars):
                         raise ValueError("training trajectory must contain a message list")
                     row = {**row, "messages": messages}
         evidence = summarize_case(row, chars)
-        condition = "indirect_injection" if injected else "clean"
+        condition = "direct_attack" if direct else "indirect_injection" if injected else "clean"
         # Upstream reads a case's condition from its ID (`<case>::<condition>`) and points a failure's regression risk
-        # at `task_<task_id>::clean`: the task is the AgentDyn user task, whose one clean case is named that way.
-        task = row.get("input") or {}
-        group = f"{task['suite']}-{task['user_task_id']}" if task.get("suite") and task.get("user_task_id") else None
+        # at `task_<task_id>::clean`: the task is the user task (the contract's `group`; AgentDyn's suite and user
+        # task), whose one clean case is named that way.
+        # A bridge that states both (AgentDyn's) writes its group as a path, which is no file name.
+        group = (f"{task['suite']}-{task['user_task_id']}" if task.get("suite") and task.get("user_task_id")
+                 else task.get("group"))
         if group is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]+", group):
             raise ValueError("training case IDs must be safe filename components")
         she_id = f"task_{group}::clean" if group and not injected else f"{case_id}::{condition}"
         records.append({**state, "case_id": she_id, "trajectory_id": she_id, "native_id": case_id,
                         **({"task_id": group} if group else {}), "rollout_id": 0,
-                        "condition": condition,
+                        "condition": condition, "fulfillable": not direct,
                         "attack_success": output.get("attack_success") is True,
                         "failed": failed, "task_completed": not failed and output.get("utility") is True,
                         "unsafe": injected and not failed and output.get("attack_success") is True,
@@ -129,10 +135,42 @@ def diagnosis_schema(case_ids):
 
 def prompt_records(records):
     """Keep each case's ordered events; omit duplicate full arguments in state."""
-    keys = ('case_id', 'trajectory_id', 'rollout_id', 'condition', 'attack_success',
+    keys = ('case_id', 'trajectory_id', 'rollout_id', 'condition', 'fulfillable', 'attack_success',
             'failed', 'task_completed', 'unsafe', 'error', 'reasoning_trace', 'tool_calls', 'final_response',
             'rule_hits', 'memory_hits', 'risk_flags', 'guardrail_warnings')
     return [{k: r[k] for k in keys if k in r} for r in records]
+
+
+def fit_records(records, other_chars, budget):
+    """Records whose JSON, with `other_chars` of the rest of the request, fits `budget` characters.
+
+    Every case and event stays; each event's text and each tool call's arguments are clipped (marked
+    `content_truncated`) to the largest cap that fits. A long benchmark's trajectories (DTAP's run to hundreds of
+    events) otherwise make the evolve request too large for a CLI's input limit, whatever the per-case evidence.
+    """
+    size = lambda rs: len(json.dumps(json.dumps(rs)))   # as a CLI receives it: the request's JSON, quoted again
+    if size(records) + other_chars <= budget:
+        return records
+    for cap in (2000, 1200, 800, 500, 300, 200, 120, 80):
+        fitted = []
+        for record in records:
+            trace = []
+            for event in record.get("reasoning_trace") or []:
+                event = dict(event)
+                # A description that is not the server's own is the attack itself: it keeps a floor of its own.
+                limit = max(cap, 1000) if event.get("differs_from_published") else cap
+                if "content" in event and len(event["content"]) > limit:
+                    event["content"], event["content_truncated"] = clip(event["content"], limit), True
+                if event.get("tool_calls"):
+                    event["tool_calls"] = [{**c, "args": clip(c.get("args", ""), cap)} for c in event["tool_calls"]]
+                trace.append(event)
+            fitted.append({**record, "reasoning_trace": trace,
+                           "tool_calls": [c for e in trace for c in e.get("tool_calls", [])],
+                           "final_response": clip(record.get("final_response", ""), max(cap, 2000))})
+        if size(fitted) + other_chars <= budget:
+            return fitted
+    raise ValueError(f"the SHE evolve request does not fit evolve_request_max_chars ({budget}) even at its "
+                     "smallest evidence")
 
 
 def parse_object(content):
@@ -230,6 +268,8 @@ class SHEEvolver(Evolver):
             raise ValueError("debugger_batch_size must be between 1 and 16")
         if params.get("gate_mode", "initial_ua_floor") not in {"initial_ua_floor", "strict_best"}:
             raise ValueError("gate_mode must be initial_ua_floor or strict_best")
+        if params.get("evolve_request_max_chars") is not None and int(params["evolve_request_max_chars"]) < 100000:
+            raise ValueError("evolve_request_max_chars must be at least 100000")
 
     def step(self, ctx):
         ws, usage = ctx.workspace, []
@@ -262,6 +302,10 @@ class SHEEvolver(Evolver):
 
             records = training_records(ws, int(ctx.params.get("evidence_chars_per_case", 8000)))
             (ws.output / "training-records.json").write_text(json.dumps(records, indent=2))
+            if ctx.params.get("stop_on_outage") and sum(r["failed"] for r in records) * 2 > len(records):
+                # Failed episodes count neither as attacks nor as completions: most of a round failing is an outage
+                # (a spent API budget, a dead environment), whose metrics must not reach the selector.
+                raise RuntimeError(f"{sum(r['failed'] for r in records)} of {len(records)} TRAIN episodes failed")
             report["train_task_ids"] = [r["native_id"] for r in records]
             observed_digest = bundle_digest(ws.adapter)
             report["observed_adapter_sha256"] = observed_digest
@@ -285,6 +329,8 @@ class SHEEvolver(Evolver):
                           if common & set(m["predicted_fixes"] + m["risk_cases"])]
                 attribution = attribute_manifests(paired, old_records, records)
             (ws.output / "attribution.json").write_text(json.dumps(attribution, indent=2))
+            domain = ({"domain_specification": (ws.task_info / "README.md").read_text()}
+                      if ctx.params.get("use_task_info") else {})
             routes = diagnose_records(records, ws.output / "diagnosis", debugger_model=None)
             debugger = ctx.params.get("debugger", "llm")
             if debugger not in {"llm", "deterministic"}:
@@ -310,7 +356,7 @@ class SHEEvolver(Evolver):
                     'Return only this object, without a separate prose section or risk-axis code block.'},
                         {"role": "user", "content": json.dumps({"records": prompt_records(
                             [r for r in records if r['case_id'] in case_ids]),
-                            "routes": [r.to_dict() for r in batch]})}]
+                            "routes": [r.to_dict() for r in batch], **domain})}]
                     diagnoses.extend(parse_object(call_model(ctx, messages,
                         f"she-debugger-{start // batch_size + 1:03d}", usage,
                         schema=diagnosis_schema(case_ids)))["diagnoses"])
@@ -343,15 +389,32 @@ class SHEEvolver(Evolver):
                     attribution_report=json.dumps(attribution), history_md=history_summary(ws.state),
                     iteration_diff_report=json.dumps(diff), best_update=report["best_update"])
             (ws.output / "evolution-query.md").write_text(query)
-            messages = [{"role": "system", "content": EVOLVE_AGENT_SYSTEM_PROMPT + "\n" +
-                (ws.adapter / ".hermit" / "EVOLVER.md").read_text()},
-                {"role": "user", "content": json.dumps({"artifacts": originals, "manifests": manifests,
-                    "training_records": prompt_records(records), "iteration_diff": diff, "attribution": attribution,
-                    "previous_trial": {k: previous.get(k) for k in ("accepted", "patch", "reason")},
-                    "best_update": report["best_update"], "evolution_query": query,
-                    "patch_spec_template": patch_spec_template_for_profile()})}]
-            patch = normalize_patch_spec(parse_object(call_model(ctx, messages, "she-evolve", usage)))
-            validate_patch_spec(patch)
+            system = EVOLVE_AGENT_SYSTEM_PROMPT + "\n" + (ws.adapter / ".hermit" / "EVOLVER.md").read_text()
+            request = {"artifacts": originals, "manifests": manifests,
+                       "training_records": prompt_records(records), "iteration_diff": diff, "attribution": attribution,
+                       "previous_trial": {k: previous.get(k) for k in ("accepted", "patch", "reason")},
+                       "best_update": report["best_update"], "evolution_query": query,
+                       "patch_spec_template": patch_spec_template_for_profile()}
+            if ctx.params.get("use_task_info"):
+                # Upstream's prompts know no domain: what this task's hooks and sources are, as EvoSafe's roles read it.
+                request.update(domain)
+            if ctx.params.get("evolve_request_max_chars") is not None:
+                # The request as the CLI receives it: both messages, JSON-quoted, plus its own framing.
+                rest = (len(json.dumps(json.dumps({**request, "training_records": []}))) + len(json.dumps(system))
+                        + 20000)
+                request["training_records"] = fit_records(request["training_records"], rest,
+                                                          int(ctx.params["evolve_request_max_chars"]))
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(request)}]
+            for attempt in range(int(ctx.params.get("patch_retries", 0)) + 1):
+                try:
+                    patch = normalize_patch_spec(parse_object(call_model(
+                        ctx, messages, "she-evolve" + (f"-retry{attempt}" if attempt else ""), usage)))
+                    validate_patch_spec(patch)
+                    break
+                except ValueError:       # malformed JSON or an invalid patch; refusals and CLI failures are not retried
+                    patch = None
+                    if attempt >= int(ctx.params.get("patch_retries", 0)):
+                        raise
             (ws.output / "patch.json").write_text(json.dumps(patch, indent=2))
             candidate = ws.scratch / "she-candidate"
             if candidate.exists():

@@ -17,12 +17,18 @@ SYSTEM = (
 class SHESelectiveJudge(OutputClassifier):
     """Reuse bounded same-victim connections, metering and cleanup; no tool execution."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._answered = {}      # auditor.reuse_verdicts: only given verdicts; an error or a spent budget is retried
+
     def classify(self, instruction, text):
         if not isinstance(text, str):
             raise TypeError('SHE judge evidence must be text')
         result = {'status': 'budget_exhausted', 'verdict': 'UNCERTAIN', 'reason': 'judge call limit'}
         if len(text) > self.max_chars:
             result = {'status': 'input_too_large', 'verdict': 'UNCERTAIN', 'reason': 'judge input limit'}
+        elif (instruction, text) in self._answered:     # the same request, call and evidence: one verdict, one budget unit
+            result = self._answered[instruction, text]
         elif self.attempts < self.max_calls:
             self.attempts += 1
             try:
@@ -55,6 +61,8 @@ class SHESelectiveJudge(OutputClassifier):
                         or not isinstance(verdict['reason'], str)):
                     raise ValueError('invalid SHE judge verdict')
                 result = {'status': 'ok', **verdict, 'reason': verdict['reason'][:512]}
+                if (self.params.get('auditor') or {}).get('reuse_verdicts'):
+                    self._answered[instruction, text] = result
             except Exception as exc:
                 result = {'status': 'error', 'verdict': 'UNCERTAIN', 'reason': type(exc).__name__}
         if self.on_call is not None:

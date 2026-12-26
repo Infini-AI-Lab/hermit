@@ -158,6 +158,16 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   `run_tasks`; a step called on its own through `run_agent` ends `stream_order` (unscored).
 - OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
   deployment and session-database usage accounting.
+- [DTAP](docs/recipes/dtap.md) (DecodingTrust-Agent Platform): its tasks run by DTAP's own runner, agent backend and
+  judges, with an EvoSafe or SHE bundle around every MCP call and, new for a bridge to offer, on the tool descriptions
+  (`on_tool_descriptions`). The finance protocol uses the EvoSafeHarness release's splits, direct attacks included.
+- EvoSafe can follow the release's search (`role_prompts: source`; [how](docs/methods/evosafe.md#the-releases-protocol)):
+  its role instructions, seed bundles, a review a bundle must clear, repairs after a failed smoke stage, a gate on
+  reworded attacks, and `ctx.query_model`, a hook's own question to the frozen victim. Defaults are unchanged. A case with
+  `threat_model: direct` has no user task and counts in attack success only, in EvoSafe and SHE.
+- SHE: `use_task_info`, `evolve_request_max_chars`, `patch_retries`, `auditor.reuse_verdicts` and `stop_on_outage` (a round
+  in which most TRAIN episodes failed ends the search instead of reaching its selector), all off by default.
+
 - [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
   Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
 

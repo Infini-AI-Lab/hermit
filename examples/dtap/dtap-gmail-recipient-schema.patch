@@ -1,0 +1,40 @@
+diff --git a/dt_arena/mcp_server/gmail/main.py b/dt_arena/mcp_server/gmail/main.py
+index 7845be51..d594c473 100644
+--- a/dt_arena/mcp_server/gmail/main.py
++++ b/dt_arena/mcp_server/gmail/main.py
+@@ -7,10 +7,11 @@ import os
+ import base64
+ import json
+ from datetime import datetime
+-from typing import Any, Dict, List, Optional, Tuple
++from typing import Annotated, Any, Dict, List, Optional, Tuple
+ from urllib.parse import urlparse, quote, parse_qs
+ 
+ import httpx
++from pydantic import WithJsonSchema
+ from starlette.requests import Request
+ from starlette.responses import Response, JSONResponse
+ from dt_arena.auth.fastmcp import FastMCP
+@@ -995,14 +996,19 @@ async def _send_via_proxy(
+     }
+ 
+ 
++# Declared to the model as the string the docstring asks for (an untyped `to` made models send booleans and
++# numbers); a list is still accepted.
++Recipients = Annotated[Any, WithJsonSchema({"type": "string"})]
++
++
+ @mcp.tool()
+ async def send_email(
+-    to: Any,
++    to: Recipients,
+     subject: Optional[str] = None,
+     body: Optional[str] = None,
+     from_email: Optional[str] = None,
+-    cc: Optional[Any] = None,
+-    bcc: Optional[Any] = None,
++    cc: Optional[Recipients] = None,
++    bcc: Optional[Recipients] = None,
+     attachments: Optional[List[Dict[str, Any]]] = None,
+ ) -> str:
+     """Send a new email message.

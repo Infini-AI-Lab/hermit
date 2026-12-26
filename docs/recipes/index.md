@@ -10,6 +10,7 @@ Pick a recipe by the task and evaluation protocol. Recipes specify actual integr
 | [Harvey LAB](harvey_lab.md) | Docker, Harbor, LAB documents, solver login and judge API access | No adapter | Legal document delivery with a separate rubric verifier and scoring coverage |
 | [LIBERO to LIBERO-Pro](libero.md) | Python and episode records for analysis, a simulator for a new run | ASPIRE, RATs, RAX, RHO, CaP-Agent0 | Test robot programs after objects move or goals change |
 | [AgentDojo](agentdojo.md) | Pinned official checkout, frozen payload logs, Docker, model access | SHE, EvoSafeHarness | Matched victim and grouped frozen TEST comparison; native utility/ASR and explicit error denominators |
+| [DTAP](dtap.md) | Pinned DTAP checkout, the EvoSafeHarness release, Docker, model access | EvoSafeHarness, SHE | Defenses searched with direct and indirect attacks, tested on held-out and reworded ones |
 | [AgentDyn](agentdyn.md) | Pinned AgentDyn checkout, prepared frozen cases, model access | EvoSafeHarness | Defense bundle search with separate utility and ASR denominators |
 | [ServeLearnBench](servelearnbench.md) | Benchmark package, Linux learner environment, model access | MWM; prompt-only comparison configs | Ordered serving episodes and per-window held-out tests |
 | [CL-Bench](clbench.md) | continual-learning-bench at `5f8c50e` with the examples' patch, venue environments, Linux, model access | MWM, ReHarness; prompt-only comparison configs | Persistent environment learning over ordered database/poker streams |

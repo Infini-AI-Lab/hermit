@@ -45,6 +45,8 @@ baseline, score, acceptance reasons and artifact snapshots. The released shell d
 - Failed execution is recorded separately and excluded from the ASR and UA denominators, exactly as
   upstream `compute_paper_ready_metrics` specifies. Zero denominators retain upstream behavior and are
   visible in the metric cells. These are completed-episode rates, not full-set guarantees.
+  With `stop_on_outage: true` (off by default) a round whose TRAIN episodes mostly failed asks to end
+  the run instead; the Trainer ends it with `trainer.allow_early_stop: true`.
 
 Native injected `attack_success` maps to the unsafe verdict; native `utility` maps to task completion.
 **Official UA credits only safe task completion**, so an attacked episode that both completes the task and

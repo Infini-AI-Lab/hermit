@@ -101,6 +101,7 @@ recipes/officeqa_harbor
 recipes/libero
 recipes/agentdyn
 recipes/agentdojo
+recipes/dtap
 recipes/servelearnbench
 recipes/clbench
 recipes/lean-collaboration

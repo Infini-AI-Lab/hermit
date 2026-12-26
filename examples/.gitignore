@@ -3,3 +3,7 @@ runs/
 # the link `python -m hermit.harbor.dataset prepare` writes beside a benchmark file to its tasks (a path of
 # this machine); a link, which a pattern ending in / would not match
 */utils/tasks
+# a benchmark's prepared cases (its prepare.py writes them; they stay local)
+*/utils/benchmark/data/
+# set-aside runs (runs.<why>/)
+runs.*/

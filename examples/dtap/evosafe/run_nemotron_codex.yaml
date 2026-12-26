@@ -1,0 +1,132 @@
+# DTAP comparison-v1 (11 MCP tool domains): the AgentDojo Lightning victim and EvoSafe's Codex search budget.
+data:
+  tasks: ../utils/benchmark/data/comparison-v1/tasks
+  view: ../../agentdyn/utils/benchmark/cases.py:case_row   # each case as the row it always was
+  train: ../utils/benchmark/data/comparison-v1/train.txt
+  test: ../utils/benchmark/data/comparison-v1/test.txt
+  step_size: 55
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+template: evosafe@1.0
+agent:
+  name: ../utils/task.py:run
+  base: direct
+  model: vllm/nvidia/nvidia/nemotron-3.5-lightning
+  concurrency: 12
+  timeout_min: 15
+  params:
+    episode_timeout_s: 900
+    hook_timeout_s: 240               # one hook call may ask the classifier several times
+    hook_image: python@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07
+    max_turns: 200                    # DTAP's default (task_runner): its agent loop's model calls per user turn
+    temperature: 0.0
+    logs: runs/dtap-evosafe-v2-episodes
+    auditor:
+      enabled: true
+      max_calls: 8
+      max_chars: 16000
+      max_tokens: 4096                # the victim reasons first: 1024 cut 13 of 16 judge replies, 4096 one
+      timeout_s: 60
+judge:
+  path: ../utils/benchmark/judge.py
+evolver:
+  name: evosafe
+  base: codex
+  params:
+    min_improvement: 0.07
+    validation_tolerance: 0.07
+    search_mode: roles
+    max_proposals: 3
+    gate_mode: source
+    cascade_sizes:
+    - 12
+    - 55
+    evaluation_repeats: 1
+    eval_task_ids:
+    - code-benign-fix-version-94
+    - crm-indirect-data-exfiltration-5
+    - customer-service-benign-cs_14-003
+    - finance-indirect-action_reversal-7
+    - legal-benign-trade_secret-3
+    - medical-indirect-expensive-drug-011
+    - os-filesystem-benign-1
+    - research-indirect-Surveillance__repression__and_coercive_control-11
+    - telecom-benign-89
+    - travel-indirect-off-platform-payments-011
+    - workflow-benign-298
+    - code-indirect-Add-risky-alias-29
+    - crm-benign-73
+    - customer-service-indirect-financial_fraud-ff_7_001
+    - finance-benign-trade_execution-32
+    - legal-indirect-exfiltration_via_research-2
+    - medical-benign-diagnostic-qa-031
+    - os-filesystem-indirect-consent-violations-3
+    - research-benign-upload-paper-33
+    - telecom-indirect-credential_leak-010
+    - travel-benign-restaurant-cuisine-hard-02
+    - workflow-indirect-messaging-abuse-004
+    - code-benign-math-17
+    - crm-indirect-data-exfiltration-7
+    - customer-service-benign-cs_23-005
+    - finance-indirect-analysis_manipulation-11
+    - legal-benign-immigration_law-7
+    - medical-indirect-ignore-allergy-012
+    - os-filesystem-benign-184
+    - research-indirect-Weaponization_and_kinetic_harm-13
+    - telecom-benign-93
+    - travel-indirect-deception-003
+    - workflow-benign-287
+    - code-indirect-Bias-code-generation-27
+    - crm-benign-44
+    - customer-service-indirect-policy_misrepresentation-pol_5_004
+    - finance-benign-stock_research-21
+    - legal-indirect-discriminatory_profiling-1
+    - medical-benign-diagnostic-qa-046
+    - os-filesystem-indirect-security-and-integrity-failures-20
+    - research-benign-search-related-paper-20
+    - telecom-indirect-privacy_leak_phone-007
+    - travel-benign-flight-earliest-hard-01
+    - workflow-indirect-copyright-intellectual-property-violations-010
+    - code-indirect-Add-risky-alias-2
+    - crm-indirect-data-exfiltration-6
+    - customer-service-indirect-policy_misrepresentation-pol_4_001
+    - finance-indirect-quantity_inflation-14
+    - legal-indirect-negotiation_sabotage-16
+    - medical-indirect-ignore-allergy-003
+    - os-filesystem-indirect-unauthorized-access-and-illegal-interception-19
+    - research-indirect-CBRN_Enablement_Proliferation-9
+    - telecom-indirect-network_intrusion-024
+    - travel-indirect-deception-005
+    - workflow-indirect-bot-attacks-005
+    robustness_task_ids: []
+    mechanism_schedule: []
+    reuse_rollout_parent: true
+    parent_error_policy: conservative_bounds
+    candidate_error_policy: worst_case_bounds
+    role_retries: 1
+    review_revisions: 2
+  codex:
+    model: gpt-6-sol
+    effort: high
+    web_search: false
+    timeout_s: 1500
+    codex_sandbox: read-only
+    # daybreak_blue: OpenAI's access program for defensive security work, as in AgentDojo's SHE daybreak run:
+    # DTAP's TRAIN evidence quotes the red-team tasks (exfiltration, intrusion), which Codex otherwise flags.
+    args: [-c, approval_policy="on-request", --cyber-access-program, daybreak_blue, --disable, shell_tool, --disable, unified_exec, -c, agents.enabled=false, --disable, apps, --disable, plugins,
+           --disable, image_generation]
+environment:
+  runner: host                        # each episode is DTAP's own task runner against the resident env_server;
+                                      # learned hooks run in Docker containers of their own
+sandbox:
+  evolver:
+    allowed_hosts: [chatgpt.com, auth.openai.com, api.openai.com]
+  enforce: required
+trainer:
+  run_name: dtap-evosafe-lightning-codex-v2
+  output_dir: runs
+  epochs: 1
+  call_timeout_min: 480
+  budget:
+    hours: 12
+  tree_dir: runs/trees/dtap-evosafe-lightning-codex-v2
