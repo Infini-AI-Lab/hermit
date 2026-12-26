@@ -138,8 +138,10 @@ def refuse_unsupported(box):
         raise ValueError(f"Seatbelt (macOS) cannot enforce {' or '.join(asked)}: remove it from the config, or run on "
                          "Linux")
     for path in box.writable:
-        if os.path.islink(path) and not os.path.exists(path):
-            raise ValueError(f"the writable path {path} is a link to {os.readlink(path)}, which does not exist")
+        for link in _hops(path):
+            if not os.path.exists(link):
+                raise ValueError(f"the writable path {path} leads through {link}, a link to {os.readlink(link)}, which "
+                                 "does not exist")
 
 
 def prepare_layout(box):

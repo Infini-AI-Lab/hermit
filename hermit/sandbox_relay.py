@@ -198,8 +198,8 @@ PIDS = 100_000               # macOS numbers processes in order, below this, the
 
 
 def _numbers(command: int, recent: bool) -> list[int]:
-    """What the processes started since `command` can be numbered. All 100,000 numbers take a Mac 11 s to use up, and
-    30 ms to try: after each of many short commands at once that is more than it can do, and they pile up."""
+    """What the processes started since `command` can be numbered. All 100,000 numbers take a Mac 4 s or more to use
+    up, and 30 ms to try: after each of many short commands at once that is more than it can do, and they pile up."""
     with contextlib.suppress(OSError):                   # no process to be had: every number, then
         if recent:
             newest = os.fork()
@@ -220,7 +220,7 @@ def _end_all(command: int, confined: bool, began: float) -> None:
         pass
     ended, new = {os.getpid()}, confined
     while new:
-        new = {pid for pid in _numbers(command, recent=time.monotonic() - began < 5)
+        new = {pid for pid in _numbers(command, recent=time.monotonic() - began < 2)
                if pid not in ended and _asked(pid, signal.SIGKILL) is None}
         ended |= new
 

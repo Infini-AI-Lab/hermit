@@ -64,7 +64,9 @@ A process already in a Seatbelt sandbox may be unable to start another profile.
   A task's data mounted in an Acting Agent's workspace is a link too.
   The original authorized paths remain accessible. macOS cannot mount a directory at an arbitrary absolute path.
 - A writable directory cannot be renamed or replaced from inside, nor can a directory in it that holds something
-  hidden, read-only or granted by itself. A directory that holds something hidden cannot be cloned (`cp -c`).
+  hidden, read-only or granted by itself. A file granted by itself in a writable directory can be edited in place but
+  not replaced, which `sed -i`, `git stash` and editors that save by renaming do: grant the directory alone. A
+  directory that holds something hidden cannot be cloned (`cp -c`).
 - In isolated mode only the declared loopback ports and framework sockets are reachable. The host's allowlist
   proxy mediates access to model providers. The Trainer starts adapter servers separately and gives the worker
   a per-call Unix socket for that frozen adapter. A worker cannot add evidence or learning-material paths.

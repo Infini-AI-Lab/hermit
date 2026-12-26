@@ -1303,16 +1303,18 @@ open("read.txt", "w").write("after")
 def test_a_writable_directory_is_no_link_but_the_users(tmp_path):
     root = tmp_path / "root"
     root.symlink_to(tmp_path / "disk")
-    with pytest.raises(ValueError, match="does not exist"):            # a disk that is not there
-        Sandbox(env_allow=[], writable=[root])
+    for path in (root, root / "out"):
+        with pytest.raises(ValueError, match="does not exist"):        # a disk that is not there
+            Sandbox(env_allow=[], writable=[path])
     root.unlink()
     root.mkdir()
     (tmp_path / "disk").mkdir()
     box = Sandbox(env_allow=[], writable=[root])
     root.rmdir()
     root.symlink_to(tmp_path / "disk")
-    with pytest.raises(ValueError, match="symbolic link"):
-        _confined(tmp_path, "", box=box)
+    for later in (box.view(writable=[root]), box):                     # a method's, made after a session
+        with pytest.raises(ValueError, match="symbolic link"):
+            _confined(tmp_path, "", box=later)
 
 
 @mac

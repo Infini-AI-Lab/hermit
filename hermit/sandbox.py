@@ -1574,6 +1574,7 @@ class Sandbox:
                                   writable=list(writable),
                                   framework=self.framework if framework is None else framework,
                                   role=role or self.role)
+        box._linked = self._linked                       # a link made since then may be a session's
         return box
 
     def abandon(self, args: list[str]) -> None:
