@@ -6,42 +6,75 @@ only the canonical sources are granted. A confined child cannot install a second
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
+import fnmatch
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 
-from hermit.sandbox import SEATBELT, Bind, _Bridges, _copies, _covered, _names, _venv_bases
+from hermit.sandbox import LOCAL_ANY, PROXY_VARS, SEATBELT, Bind, _Bridges, _copies, _covered, _names, _venv_bases
 
-# Keep kernel process inspection and signalling inside this sandbox. In particular never open all
-# kern.proc.* sysctls, all Unix sockets, /System/Volumes/Data, user preferences or arbitrary Mach services.
+# Keep kernel process inspection and signalling inside this sandbox. `(deny default)` does not cover
+# process-info*: without its own deny, sysctl(KERN_PROCARGS2) returns the arguments and the environment (the model
+# keys) of every process of this user. In particular never open all kern.proc.* sysctls, all Unix sockets,
+# /System/Volumes/Data, user preferences or arbitrary Mach services.
 BASE = """(version 1)
 (deny default)
 (allow process-exec process-fork)
-(allow signal process-info* (target same-sandbox))
+(deny process-info*)
+(deny signal (with no-log))
+(allow signal process-info* system-sched (target same-sandbox))
 (allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "machdep.cpu.")
   (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion") (sysctl-name "kern.osproductversion")
   (sysctl-name "kern.ostype") (sysctl-name "kern.version") (sysctl-name "kern.argmax")
-  (sysctl-name "kern.hostname") (sysctl-name "kern.maxfilesperproc") (sysctl-name "kern.usrstack64"))
+  (sysctl-name "kern.hostname") (sysctl-name "kern.maxfilesperproc") (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.sysv.semmns") (sysctl-name "vm.loadavg")
+  (sysctl-name-prefix "sysctl."))
+; Python's multiprocessing: its semaphores (/mp-*) and shared_memory (/psm_*), whose names every sandbox shares
+(allow ipc-posix-sem* (ipc-posix-name-prefix "/mp-"))
+(allow ipc-posix-shm* (ipc-posix-name-prefix "/psm_"))
 (allow file-read* file-map-executable
   (subpath "/System/Library") (subpath "/Library/Apple/System/Library")
   (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin")
   (subpath "/private/var/db/timezone") (subpath "/private/etc/ssl")
   (literal "/") (literal "/dev/urandom") (literal "/dev/random")
-  (literal "/private/etc/localtime") (literal "/private/etc/protocols") (literal "/private/etc/services"))
+  (literal "/private/etc/localtime") (literal "/private/etc/protocols") (literal "/private/etc/services")
+  (literal "/private/etc/hosts"))
 (allow file-read* (literal "/opt/homebrew/etc/openssl@3/openssl.cnf")
   (literal "/usr/local/etc/openssl@3/openssl.cnf") (literal "/opt/homebrew/etc/ca-certificates/cert.pem")
   (literal "/usr/local/etc/ca-certificates/cert.pem"))
 (allow file-read-metadata (subpath "/opt/homebrew/opt") (subpath "/usr/local/opt"))
 (allow file-read* file-map-executable
   (regex #"^/(opt/homebrew|usr/local)/(opt|Cellar)/[^/]+/([^/]+/)?lib/[^/]+[.]dylib$"))
-(allow file-read* file-write-data (literal "/dev/null") (literal "/dev/zero"))
+(allow file-read* file-write-data (literal "/dev/null") (literal "/dev/zero")
+  (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))
 (allow file-read-metadata (literal "/tmp") (literal "/var") (literal "/etc"))
+; /usr/bin/git, make and cc are shims that start the tool in the developer directory, by its real path
+(allow file-read* file-map-executable (subpath "/Library/Developer/CommandLineTools"))
+(allow file-read-metadata (literal "/Library") (literal "/Library/Developer") (literal "/System"))
+(allow file-read* file-map-executable (subpath "/Library/Ruby"))
+(allow file-read* (literal "/private/var/db/xcode_select_link") (literal "/private/var/select/sh"))
 """
 
 
 SYSTEM_CA = Path("/private/etc/ssl/cert.pem")
+DEVELOPER_TOOLS = "/Library/Developer/CommandLineTools"
+
+# `public`: any IP address, and the resolver's socket. Never a bare (allow network*): it also admits every Unix socket
+# of the host (Docker's, the ssh agent's), which no file rule covers.
+# The certificate service (trustd) only here: it fetches the URLs a certificate names, from outside the sandbox, so
+# under any other network a certificate made for it would reach a host the run does not allow.
+OPEN_NETWORK = """(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
+(allow network-bind network-inbound (local ip))
+(allow mach-lookup (global-name "com.apple.mDNSResponder") (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.TrustEvaluationAgent"))
+(allow file-read* (literal "/private/etc/resolv.conf"))
+"""
+
+LOOPBACK_PORTS = "HA_LOOPBACK_PORTS"      # the ports a worker's own tool servers may listen on (ToolServer)
+TOOL_PORTS = 8                            # how many: one a session, for a pipeline that runs several at once
 
 # Codex calls CFPreferencesAppSynchronize at thread/start. Give only its process tree
 # the synchronization channels, without general preference reads, writes or plist access.
@@ -62,6 +95,18 @@ def _rule(action, path):
     return f"({action} (subpath {_literal(path)}))"
 
 
+def _hops(path):
+    """Each link on the way to what `path` leads to, by the name the kernel checks: its directory resolved (a Homebrew
+    opt/ is a link itself), the link not."""
+    out = []
+    for name in map(str, (path, *Path(path).parents)):
+        while os.path.islink(name) and len(out) < 40:
+            folder = os.path.realpath(os.path.dirname(name))
+            out.append(os.path.join(folder, os.path.basename(name)))
+            name = os.path.join(folder, os.readlink(name))
+    return out
+
+
 def _alias(root, target, source):
     """Only create aliases under a host-owned directory, never through an earlier alias."""
     target = Path(target)
@@ -75,6 +120,21 @@ def _alias(root, target, source):
     if target.is_symlink() and target.readlink() == Path(source).absolute():
         return
     target.symlink_to(Path(source).absolute())
+
+
+def developer_env():
+    """The Command Line Tools for the shims in /usr/bin, also where Xcode's are selected: those are not shown."""
+    return {"DEVELOPER_DIR": DEVELOPER_TOOLS} if os.path.isdir(DEVELOPER_TOOLS) else {}
+
+
+def refuse_unsupported(box):
+    """What a config can ask and this backend cannot hold. Raised where the sandbox is made: a run stops at its start,
+    not with a failed call for every task."""
+    asked = [name for name, value in (("an NVIDIA GPU", box.gpu), ("a memory_mb limit", box.limits.get("memory_mb")))
+             if value]
+    if asked:
+        raise ValueError(f"Seatbelt (macOS) cannot enforce {' or '.join(asked)}: remove it from the config, or run on "
+                         "Linux")
 
 
 def prepare_layout(box):
@@ -96,12 +156,13 @@ def prepare_layout(box):
 
 
 def wrap(box, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports,
-         adapter_socket, codex_session):
+         adapter_socket, codex_session, tool_port=False, outputs=()):
     """Compile a deny-by-default profile and run the shared probe before exec, with no namespace relay."""
     from hermit.sandbox import PACKAGE, RELAY, _python_paths
 
-    if box.gpu or box.sockets or box.limits.get("memory_mb"):
-        raise ValueError("Seatbelt cannot enforce NVIDIA GPU, socket remapping or memory_mb requests")
+    refuse_unsupported(box)
+    if box.sockets:
+        raise ValueError("Seatbelt (macOS) cannot remap a socket to a port")
     if os.environ.get("HA_SEATBELT") == "1":
         raise RuntimeError("macOS cannot nest Seatbelt profiles; launch this sandbox from the Trainer")
     # Sandboxed.exec supplies its workspace as a writable directory. At a layout root the
@@ -162,14 +223,18 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
             env["CODEX_CA_CERTIFICATE"] = str(SYSTEM_CA)
     # Resolve grants before compiling. An allowed directory does not grant the targets of links in it.
     ro = sorted({name for p in ro for name in _names(p)})
+    given = [name for p in rw for name in _names(p)]
     rw = sorted({os.path.realpath(p) for p in rw})
     # realpath(3), Node and symlink traversal stat each parent. Never grant directory listings.
-    parents = {p for path in ro + rw for p in Path(path).parents}
-    for p in sorted(parents):
+    hops = {Path(h) for p in [*ro, *given] for h in _hops(p)}
+    parents = {p for path in [*ro, *given, *rw, *hops] for p in Path(path).parents}
+    for p in sorted(parents | hops):
         action = "file-read*" if p.is_symlink() else "file-read-metadata"
         policy.append(f"(allow {action} (literal {_literal(p)}))")
     policy.extend(_rule("allow file-read* file-map-executable", p) for p in ro)
     policy.extend(_rule("allow file-read* file-write* file-map-executable", p) for p in rw)
+    policy.extend(f"(allow file-read-metadata (literal {_literal(os.path.realpath(p))}))" for p in outputs)
+    policy.extend(_rule("allow network*", p) for p in rw)      # Unix sockets of its own (multiprocessing's), by path
     for b in named:
         if not b.writable and any(b.source.resolve().is_relative_to(w) for w in rw):
             policy.append(_rule("deny file-write*", b.source.resolve()))
@@ -180,8 +245,26 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         for p in [RELAY, *box.readable, *readable, *(b.source for b in named if not b.writable)]:
             if Path(p).resolve().is_relative_to(PACKAGE):
                 policy.append(_rule("allow file-read* file-map-executable", Path(p).resolve()))
+    for p in map(Path, box.earlier):
+        # An agent's .logs: closed, except the directories of this call that lie in it
+        policy.append(_rule("deny file-read* file-write* file-map-executable", p.resolve()))
+        for own in (Path(w) for w in rw if Path(w).is_relative_to(p.resolve())):
+            for q in (q for q in own.parents if q.is_relative_to(p.resolve())):
+                policy.append(f"(allow file-read-metadata (literal {_literal(q)}))")
+            policy.append(_rule("allow file-read* file-write* file-map-executable", own))
     for p in hidden:
         policy.append(_rule("deny file-read* file-write* file-map-executable", Path(p).resolve()))
+    # Rules name paths. On Linux these are mount points: a writable root stays where it is, and what is covered or
+    # read-only in one stays so when a directory above it is renamed. Here a root moved away and replaced by a link
+    # would be followed by the host, with the host's rights, and a covered file would be readable under a new name.
+    fixed = {Path(p).resolve() for p in (*rw, *(b.source for b in named if not b.writable), *hidden, *box.earlier)}
+    for p in sorted({q for p in fixed for q in (p, *p.parents) if any(q.is_relative_to(w) for w in rw)}):
+        policy.append(f"(deny file-write-create file-write-unlink (literal {_literal(p)}))")
+    # clonefile(2) of a directory asks about that directory alone, and copies what is covered in it with the rest
+    covered = {Path(p).resolve() for p in (*hidden, *box.earlier, *([] if box.framework else _copies("hermit")),
+                                           *([] if box.framework else [PACKAGE]))}
+    for p in sorted({q for p in covered for q in (p, *p.parents)}):
+        policy.append(f"(deny file-clone (literal {_literal(p)}))")
 
     if adapter_socket:
         from hermit.adapter.sibling import ENDPOINT
@@ -189,18 +272,26 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         env[ENDPOINT] = adapter_socket
     ports = []
     if box.network == "open":
-        policy.append("(allow network*)")
-        policy.append('(allow mach-lookup (global-name "com.apple.mDNSResponder"))')
-        policy.append('(allow file-read* (literal "/private/etc/resolv.conf"))')
+        policy.append(OPEN_NETWORK)
     else:
         ports = box.forwarded_ports(command, env, forward, env_ports)
         for port in ports:
             if type(port) is not int or not 0 < port <= 65535:
                 raise ValueError(f"invalid Seatbelt port: {port!r}")
             policy.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
-    if box.network == "open" or ports:
-        policy.append('(allow mach-lookup (global-name "com.apple.trustd.agent") '
-                      '(global-name "com.apple.TrustEvaluationAgent"))')
+    listen = []
+    if tool_port and box.network != "open":
+        # There is no loopback of the sandbox's own to listen on, and `localhost:*` would open every service of the
+        # host: a few free ports, for this launch, to listen on and to reach.
+        with ExitStack() as stack:
+            for _ in range(TOOL_PORTS):
+                probe = stack.enter_context(socket.socket())
+                probe.bind(("127.0.0.1", 0))
+                listen.append(probe.getsockname()[1])
+        for port in listen:
+            policy.append(f'(allow network-bind network-inbound (local ip "localhost:{port}"))')
+            policy.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
+        env[LOOPBACK_PORTS] = ",".join(map(str, listen))
     if chdir is None:
         cwd = Path.cwd()
         chdir = cwd if any(cwd.is_relative_to(p) for p in rw + ro) else tmp
@@ -208,7 +299,14 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         env["HOME"] = str(home)
     else:
         env["HOME"] = str(box.writable[0] if box.writable else tmp)
-    env.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp), HA_SEATBELT="1")
+    # Whatever TMPDIR says, Claude Code makes its temporary directory under /tmp, and exits when it cannot, and zsh,
+    # which both CLIs run their commands in, writes each here-document there
+    env.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp), CLAUDE_CODE_TMPDIR=str(tmp), TMPPREFIX=f"{tmp}/zsh",
+               HA_SEATBELT="1")
+    env = {**developer_env(), **env}
+    if home and box.layout and str(home) != box.layout[1]:
+        # A learner's home keeps its own name: Codex refuses to open its last-message file through a linked directory
+        binds = [*binds, Bind(Path(home), str(home), True)]
     env = {k: box.translate(str(v), binds) for k, v in env.items()}
     if box.framework:
         # Import the package without opening the checkout to directory scans by Python's finder.
@@ -222,11 +320,12 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     name = f"{box.role}-{next(box._count)}"
     record = box._record(command, {"backend": "seatbelt", "enforced": False, "network": box.network,
                                   "preferences_sync": codex_session,
-                                  "read_only": ro, "read_write": rw, "hidden": list(map(str, hidden)),
+                                  "read_only": ro, "read_write": rw,
+                                  "hidden": [*map(str, hidden), *map(str, box.earlier)],
                                   "binds": [{"source": str(b.source), "target": b.target, "writable": b.writable}
                                             for b in named],
-                                  "forwarded": ports, "proxy": box.proxy_url, "allow": list(box.allow),
-                                  "limits": dict(box.limits), "probe": None}, env, name=name)
+                                  "forwarded": ports, "tool_ports": listen, "proxy": box.proxy_url,
+                                  "allow": list(box.allow), "limits": dict(box.limits), "probe": None}, env, name=name)
     report = bridges.report_listener(tmp.name, lambda result: box._probe_result(record, result))
     policy.append(f"(allow network-outbound (literal {_literal(report)}))")
     profile = bridges.dir / f"{tmp.name}.sb"
@@ -254,13 +353,18 @@ def cleanup_links(profile, links, aliases):
 
 
 @contextmanager
-def worker_view(box, job, work, readable, binds):
+def worker_view(box, job, work, readable, binds, env):
     """Give a worker the native equivalents of its task-specific mounts for the life of the call."""
     with ExitStack() as stack:
         native = {"chdir": work}
         if job["kind"] == "agent" and job.get("adapter"):
             from hermit.adapter.sibling import serve
-            native["adapter_socket"] = stack.enter_context(serve(job["adapter"], box.record_dir))
+            native["tool_port"] = True
+            # As on Linux (hermit.adapter.session._adapter_sandbox): the loopback endpoints the worker's environment
+            # names, chosen here from the run's config, never by a request over the socket.
+            loopback = [k for k, v in env.items() if k not in PROXY_VARS and LOCAL_ANY.search(str(v)) and
+                        (box.env_allow is None or any(fnmatch.fnmatchcase(k, p) for p in box.env_allow))]
+            native["adapter_socket"] = stack.enter_context(serve(job["adapter"], box.record_dir, loopback))
         logs = [b for b in binds if Path(b.target).name == ".logs"]
         if logs:
             stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/private/tmp")))

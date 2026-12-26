@@ -1,15 +1,21 @@
 """Native process sandbox selection and macOS enforcement. Only local files, pipes and loopback sockets."""
+import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
+import yaml
 
 from hermit.config import Config
-from hermit.isolate import SandboxedAgent
+from hermit.isolate import SandboxedAgent, SandboxedJudge
 from hermit.sandbox import Bind, Sandbox, resolve_backend
 from toy_task import make_sandboxed_task
 
@@ -145,14 +151,18 @@ def run(task, adapter):
 
 
 @mac
-def test_unsupported_limits_are_refused_even_under_best_effort():
-    for options in ({"gpu": [0]}, {"limits": {"memory_mb": 10}}, {"sockets": {1234: "/tmp/example"}}):
-        box = Sandbox(enforce="best_effort", **options)
-        try:
-            with pytest.raises(ValueError, match="Seatbelt cannot enforce"):
-                box.wrap(["true"])
-        finally:
-            box.close()
+def test_unsupported_limits_are_refused_before_any_call_even_under_best_effort(tmp_path):
+    """Refused per call instead, an eval would score every task 0."""
+    for options in ({"gpu": [0]}, {"limits": {"memory_mb": 10}}):
+        with pytest.raises(ValueError, match="Seatbelt .* cannot enforce"):
+            Sandbox(enforce="best_effort", **options)
+        Sandbox(enabled=False, **options)                       # nothing is confined, nothing is refused
+    box = Sandbox(enforce="best_effort", sockets={1234: "/tmp/example"})
+    with pytest.raises(ValueError, match="cannot remap"):
+        box.wrap(["true"])
+    config = Config.load(make_sandboxed_task(tmp_path), ["environment.resources={memory_mb: 4096}"])
+    with pytest.raises(ValueError, match="cannot enforce a memory_mb limit"):
+        SandboxedAgent(config, "eval", records=None)
 
 
 @mac
@@ -267,58 +277,147 @@ def test_codex_ca_default_preserves_overrides_and_file_grants(tmp_path, monkeypa
         box.close()
 
 
-@mac
-@pytest.mark.integration
-def test_codex_starts_a_real_thread_and_completes_a_local_turn(tmp_path, monkeypatch):
-    """--version skips managed preferences. Exercise thread/start using only a loopback Responses API."""
+@contextlib.contextmanager
+def _model(command):
+    """A loopback model on both dialects: it runs `command` in the session's shell once, then answers DONE. Yields
+    (config overrides naming it, the paths asked, the prompts, the command's outputs)."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    import shutil
-    import threading
+    paths, prompts, outputs = [], [], []
 
-    if not shutil.which("codex"):
-        pytest.skip("requires Codex CLI")
-    monkeypatch.delenv("HERMIT_SMOKE_BASE_URL", raising=False)
-    monkeypatch.delenv("HERMIT_SMOKE_API_KEY", raising=False)
-    monkeypatch.delenv("CODEX_CA_CERTIFICATE", raising=False)
-    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
-    requests = []
+    def responses(body):
+        ran = [str(i["output"]) for i in body["input"] if i.get("type") == "function_call_output"]
+        outputs.extend(ran)
+        text = {"type": "output_text", "text": "DONE"}
+        item = {"id": "m1", "type": "message", "role": "assistant", "content": [text]}
+        if not ran:                                  # the shell tool this release offers (0.177: exec_command)
+            offered = {tool.get("name") for tool in body["tools"]}
+            name = next(n for n in ("exec_command", "shell_command", "shell") if n in offered)
+            arguments = {"exec_command": {"cmd": command}, "shell_command": {"command": command},
+                         "shell": {"command": ["bash", "-c", command]}}[name]
+            item = {"id": "f1", "type": "function_call", "call_id": "c1", "name": name,
+                    "arguments": json.dumps(arguments)}
+        usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        return [{"type": "response.created", "response": {"id": "r1"}},
+                {"type": "response.output_item.done", "item": item},
+                {"type": "response.completed", "response": {"id": "r1", "status": "completed", "usage": usage}}]
 
-    class Responses(BaseHTTPRequestHandler):
+    def messages(body):
+        blocks = [b for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]]
+        ran = [str(b.get("content")) for b in blocks if b.get("type") == "tool_result"]
+        outputs.extend(ran)
+        if ran:
+            block, stop = {"type": "text", "text": ""}, "end_turn"
+            delta = {"type": "text_delta", "text": "DONE"}
+        else:
+            block, stop = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}, "tool_use"
+            delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": command})}
+        return [{"type": "message_start", "message": {
+                    "id": "m1", "type": "message", "role": "assistant", "model": body["model"], "content": [],
+                    "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+                {"type": "content_block_start", "index": 0, "content_block": block},
+                {"type": "content_block_delta", "index": 0, "delta": delta},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                 "usage": {"output_tokens": 1}},
+                {"type": "message_stop"}]
+
+    class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            requests.append(self.path)
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            paths.append(self.path)
+            prompts.append(json.dumps(body))
+            events = responses(body) if self.path.endswith("/responses") else messages(body)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            message = {"id": "m1", "type": "message", "role": "assistant",
-                       "content": [{"type": "output_text", "text": "A NEW TASK"}]}
-            for event in [{"type": "response.created", "response": {"id": "r1"}},
-                          {"type": "response.output_item.done", "item": message},
-                          {"type": "response.completed", "response": {"id": "r1", "status": "completed"}}]:
+            for event in events:
                 self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Responses) as stub:
-        config = Config.load(make_sandboxed_task(tmp_path), [
-            "agent.name=codex", "agent.base=codex", "agent.model={ref: hermit_smoke/gpt-5.4}",
-            "agent.codex={web_search: false, timeout_s: 15, retries: 1}",
-            f"backends={{hermit_smoke: {{base_url: http://127.0.0.1:{stub.server_port}/v1, "
-            "apis: [responses], key_required: false}}",
-        ])
-        agent = SandboxedAgent(config, "eval", records=tmp_path / "records")
-        thread = threading.Thread(target=stub.serve_forever, daemon=True)
-        thread.start()
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield [f"backends={{hermit_smoke: {{base_url: {url}/v1, messages_url: {url}, "
+                   "apis: [responses, messages], key_required: false}}"], paths, prompts, outputs
+        finally:
+            server.shutdown()
+
+
+def _cli(monkeypatch, name):
+    if not shutil.which(name):
+        pytest.skip(f"requires the {name} CLI")
+    for variable in ("HERMIT_SMOKE_BASE_URL", "HERMIT_SMOKE_API_KEY", "CODEX_CA_CERTIFICATE", "SSL_CERT_FILE"):
+        monkeypatch.delenv(variable, raising=False)
+
+
+@mac
+@pytest.mark.integration
+@pytest.mark.parametrize("cli, asked", [("codex", "/v1/responses"), ("claude", "/v1/messages")])
+def test_a_cli_agent_starts_and_runs_a_command_inside(tmp_path, monkeypatch, cli, asked):
+    """--version skips what fails inside a sandbox: Codex's managed preferences at thread/start and its own command
+    sandbox, a second Seatbelt profile; the directory Claude Code makes under /tmp whatever TMPDIR says."""
+    _cli(monkeypatch, cli)
+    with _model("cat > file <<END\nmade\nEND\ncat file") as (model, paths, _, outputs):
+        agent = SandboxedAgent(Config.load(make_sandboxed_task(tmp_path), [
+            f"agent.name={cli}", f"agent.base={cli}", "agent.model={ref: hermit_smoke/gpt-5.4}",
+            f"agent.{cli}={{web_search: false, timeout_s: 40, retries: 1}}", *model]), "eval",
+            records=tmp_path / "records")
         try:
             result = agent({"id": "t1", "prompt": "Uppercase a new task. Reply with only the answer."}, None)
         finally:
             agent.close()
-            stub.shutdown()
-            thread.join()
-    assert requests == ["/v1/responses"]
-    assert result.output == "A NEW TASK"
+    assert [path.partition("?")[0] for path in paths] == [asked] * 2
+    assert "made" in outputs[0] and "sandbox_apply" not in outputs[0]
+    assert result.output == "DONE"
     record = json.loads((tmp_path / "records/eval-1.json").read_text())
-    assert record["preferences_sync"] and record["enforced"] and record["probe"]["passed"]
-    if Path("/private/etc/ssl/cert.pem").is_file():
+    assert record["enforced"] and record["probe"]["passed"]
+    assert record["preferences_sync"] is (cli == "codex")
+    if cli == "codex" and Path("/private/etc/ssl/cert.pem").is_file():
         assert "CODEX_CA_CERTIFICATE" in record["environment"]
+
+
+@mac
+@pytest.mark.integration
+@pytest.mark.parametrize("cli", ["codex", "claude"])
+def test_a_cli_learner_edits_the_adapter(tmp_path, monkeypatch, cli):
+    """Its home lies under the workspace's links, its material behind one: a failed session ends its step, not the
+    run, which then ends with the adapter it started from."""
+    from hermit.trainer.trainer import Trainer
+    _cli(monkeypatch, cli)
+    look = "find . -type f | wc -l; find material/current/ -type f | wc -l"          # as the prompt says
+    with _model(f"{look}; echo noted > output/report.md; cat >> adapter/ADAPTER.md <<END\nlearned\nEND") as (
+            model, _, prompts, outputs):
+        config = Config.load(make_sandboxed_task(tmp_path), [
+            f"evolver.name={cli}", "evolver.params={model: hermit_smoke/gpt-5.4}", "trainer.epochs=1", *model])
+        Trainer(config).train()
+    steps = [json.loads(line) for line in (tmp_path / "runs/toy-run/steps.jsonl").read_text().splitlines()]
+    assert steps and all(step["evolver"]["status"] == "done" for step in steps)
+    assert "learned" in (tmp_path / "runs/toy-run/checkout/ADAPTER.md").read_text()
+    above, inside = (int(n) for n in outputs[0].split("Output:")[-1].split()[:2])
+    assert above == 0 < inside and "find material/current/" in prompts[0]
+
+
+@mac
+@pytest.mark.integration
+@pytest.mark.parametrize("cli", ["codex", "claude"])
+def test_a_text_session_starts_with_its_log_among_the_runs_records(tmp_path, monkeypatch, cli):
+    """node reads the status of its own descriptors at its start, and aborts when the policy refuses one."""
+    from hermit.agent.base.endpoint import cli_model
+    from hermit.isolate import cli_sandbox
+    _cli(monkeypatch, cli)
+    with _model("true") as (model, *_):
+        spec = Config.load(make_sandboxed_task(tmp_path), [
+            f"llm={{cli: {cli}, model: hermit_smoke/gpt-5.4, web_search: false}}", *model]).data["llm"]
+        box, _ = cli_sandbox(spec, records=tmp_path / "records")
+        client = cli_model(spec, log_dir=tmp_path / "logs", sandbox=box)
+        try:
+            assert client.chat([{"role": "user", "content": "Say DONE."}])[0]["content"] == "DONE"
+        finally:
+            client.close()
+            box.close()
 
 
 @mac
@@ -574,3 +673,545 @@ with open('/dev/null', 'w') as out:
             return
         time.sleep(.02)
     pytest.fail("renderer helper survived its owner")
+
+
+def _confined(tmp_path, code, *argv, box=None, **wrap):
+    """Run Python code in a sandbox of its own; its output, or the failure it printed."""
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    box = box or Sandbox(env_allow=[])
+    try:
+        args, env = box.wrap([sys.executable, "-c", code, *map(str, argv)],
+                             **{"writable": [work], "home": work, "chdir": work, **wrap})
+        run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0, run.stderr
+        return run.stdout.strip()
+    finally:
+        box.close()
+
+
+@mac
+def test_a_confined_process_cannot_read_another_processes_environment(tmp_path):
+    """The Trainer's environment holds the model keys. `(deny default)` leaves process-info* open, and
+    sysctl(KERN_PROCARGS2) then returns the environment of every process of this user."""
+    code = """
+import ctypes, sys
+libc = ctypes.CDLL(None)
+size, buf = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+rc = libc.sysctl((ctypes.c_int * 3)(1, 49, int(sys.argv[1])), 3, buf, ctypes.byref(size), None, 0)
+print('read' if rc == 0 and b'planted-' + b'key' in buf.raw[:size.value] else 'denied')
+"""
+    host = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, env={"MODEL_KEY": "planted-key"})
+    try:
+        control = [sys.executable, "-c", code, str(host.pid)]
+        assert subprocess.run(control, capture_output=True, text=True).stdout.strip() == "read"
+        for network in ("no-network", "public"):
+            box = Sandbox(env_allow=[], network=network)
+            assert _confined(tmp_path, code, host.pid, box=box) == "denied"
+    finally:
+        host.kill()
+        host.wait()
+
+
+@mac
+def test_a_public_network_reaches_addresses_but_no_unix_socket_of_the_host(tmp_path):
+    """Docker's socket or the ssh agent's would be a way out of the sandbox, whatever the file rules say."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as short, socket.socket(socket.AF_UNIX) as service, \
+            socket.socket() as listener:
+        service.bind(f"{short}/service.sock")
+        service.listen()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        out = _confined(tmp_path, """
+import socket, sys
+socket.create_connection(('127.0.0.1', int(sys.argv[2])), 2).close()
+own = socket.socket(socket.AF_UNIX)
+own.bind('own.sock')
+own.listen()
+socket.socket(socket.AF_UNIX).connect('own.sock')
+try:
+    socket.socket(socket.AF_UNIX).connect(sys.argv[1])
+    print('reached')
+except PermissionError:
+    print('denied')
+""", f"{short}/service.sock", listener.getsockname()[1], box=Sandbox(env_allow=[], network="public"))
+        assert out == "denied"
+
+
+@mac
+def test_multiprocessing_works_inside(tmp_path):
+    out = _confined(tmp_path, """
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
+from multiprocessing import shared_memory
+fork = multiprocessing.get_context('fork')
+with fork.Pool(2) as pool:
+    assert pool.map(abs, [-1, -2]) == [1, 2]
+with ProcessPoolExecutor(1, mp_context=fork) as pool:
+    assert list(pool.map(abs, [-3])) == [3]
+with fork.Manager() as manager:
+    assert list(manager.list([4])) == [4]
+block = shared_memory.SharedMemory(create=True, size=8)
+block.close()
+block.unlink()
+print('ok')
+""")
+    assert out == "ok"
+
+
+@mac
+def test_a_forwarded_service_answers_by_the_name_localhost(tmp_path):
+    """A model server on this machine is configured as http://localhost:8000 as often as by its number."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert _confined(tmp_path, "import socket, sys; socket.create_connection(('localhost', int(sys.argv[1])), 5); "
+                         "print('reached')", port, forward=[port]) == "reached"
+
+
+@mac
+def test_the_command_line_tools_run_inside(tmp_path):
+    """/usr/bin/git, cc and python3 start the tool of the selected developer directory, Xcode's on some machines."""
+    if not Path("/Library/Developer/CommandLineTools/usr/bin/git").is_file():
+        pytest.skip("requires the Command Line Tools")
+    assert _confined(tmp_path, """
+import subprocess
+print(subprocess.run(["/bin/sh", "-ec", "git init -q -b main repo && git -C repo status --short --branch; "
+    "echo 'int main(void) { return 0; }' > a.c; cc a.c -o a && ./a && echo compiled; /usr/bin/python3 -c 'print(1)'"],
+    capture_output=True, text=True))
+""").endswith("returncode=0, stdout='## No commits yet on main\\ncompiled\\n1\\n', stderr='')")
+
+
+@mac
+@pytest.mark.parametrize("shell", ["zsh", "bash", "sh"])
+def test_everyday_shell_lines_work_and_print_no_error(tmp_path, shell):
+    """zsh, which Codex and Claude Code run their commands in, writes here-documents under /tmp whatever TMPDIR says;
+    a command started by Python must not go on ignoring a closed pipe."""
+    box = Sandbox(env_allow=[])
+    try:
+        lines = "cat <<END\nhere\nEND\n(yes; echo $? >&2) | head -1; sleep 0 & wait"
+        args, env = box.wrap([f"/bin/{shell}", "-c", lines],
+                             writable=[tmp_path], home=tmp_path, chdir=tmp_path)
+        run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+        assert (run.returncode, run.stdout, run.stderr) == (0, "here\ny\n", "141\n")
+    finally:
+        box.close()
+
+
+@mac
+def test_a_grant_through_a_linked_directory_and_a_link_in_it_is_readable(tmp_path):
+    """Homebrew's python: opt/python -> Cellar/<version>, whose bin/python is itself a link."""
+    keg = tmp_path / "Cellar" / "1.0"
+    (keg / "bin").mkdir(parents=True)
+    (keg / "lib").mkdir()
+    (keg / "lib" / "tool").write_text("tool")
+    (keg / "bin" / "tool").symlink_to("../lib/tool")
+    (tmp_path / "opt").symlink_to(keg)
+    (keg / "lib" / "beside").write_text("not granted")
+    tool = tmp_path / "opt" / "bin" / "tool"
+    out = _confined(tmp_path, """
+import os, sys
+print(open(sys.argv[1]).read(), os.access(sys.argv[2], os.R_OK))
+""", tool, keg / "lib" / "beside", readable=[tool])
+    assert out.split() == ["tool", "False"]
+
+
+def test_codex_leaves_its_own_command_sandbox_off_only_under_seatbelt(tmp_path, monkeypatch):
+    from hermit.agent.base.interface import make
+
+    def mode(**settings):
+        command = make("codex", {"web_search": False, **settings}).command("prompt", tmp_path, tmp_path / "last")
+        return command[command.index("-s") + 1]
+    monkeypatch.delenv("HA_SEATBELT", raising=False)
+    assert mode() == "workspace-write"
+    monkeypatch.setenv("HA_SEATBELT", "1")
+    assert mode() == "danger-full-access" and mode(codex_sandbox="read-only") == "read-only"
+
+
+@mac
+def test_a_worker_with_an_adapter_serves_tools_to_several_sessions_at_once(tmp_path):
+    """mini-swe-agent, OpenCode and Hermes get an adapter's tools from a server the worker itself starts, one a session:
+    a pipeline that runs two together needs two ports."""
+    from hermit.isolate import _run_worker
+    from test_session_sandbox import adapter_copy
+
+    script = tmp_path / "serve.py"
+    script.write_text("""
+import json, socket, urllib.request
+from hermit import Session
+from hermit.agent.base.tool_server import ToolServer
+from hermit.task import RunOutput
+
+def run(task, adapter):
+    with Session(adapter) as session, ToolServer(session.as_tools()) as one, ToolServer(session.as_tools()) as two:
+        said = []
+        for server in (one, two):
+            request = urllib.request.Request(server.url + '/call/count_words', json.dumps({'text': 'a b'}).encode())
+            said.append(json.loads(urllib.request.urlopen(request, timeout=10).read()))
+    refused = 0
+    for reach in (lambda: socket.create_connection(('127.0.0.1', task['port']), 2),
+                  lambda: socket.socket().bind(('127.0.0.1', 0))):
+        try:
+            reach()
+        except PermissionError:
+            refused += 1
+    return RunOutput(output=[said, refused])
+""")
+    root, work = adapter_copy(tmp_path), tmp_path / "work"
+    work.mkdir()
+    box = Sandbox(env_allow=[])
+    try:
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            job = {"kind": "agent", "name": "serve.py:run", "base": str(tmp_path), "adapter": str(root),
+                   "task": {"port": other.getsockname()[1]}}
+            out = _run_worker(box, job, work, home=work, readable=[script, root], timeout=30)["output"]
+        assert out["output"] == [[{"result": {"count": 2}}] * 2, 2]
+    finally:
+        box.close()
+
+
+@mac
+def test_adapter_tools_reach_the_loopback_services_the_run_declares(tmp_path, monkeypatch):
+    """ReHarness's and OfficeQA's readers call an embedding relay their environment names (environment.env)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from hermit.isolate import _run_worker
+    from test_session_sandbox import adapter_copy
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"embedded")
+
+        def log_message(self, *args):
+            pass
+
+    root, work = adapter_copy(tmp_path), tmp_path / "work"
+    work.mkdir()
+    (root / "tools.py").write_text("""
+import json, os, urllib.request
+def count_words(text):
+    return {'count': 0}
+def snoop(path):
+    said = urllib.request.urlopen(os.environ['EMBED_URL'], timeout=5).read().decode()
+    return {'text': json.dumps([said, 'OTHER_URL' in os.environ, 'EMBED_KEY' in os.environ])}
+""")
+    script = tmp_path / "ask.py"
+    script.write_text("""
+import json
+from hermit import Session
+from hermit.task import RunOutput
+def run(task, adapter):
+    with Session(adapter) as session:
+        return RunOutput(output=json.loads(session.call('snoop', {'path': ''})['text']))
+""")
+    box = Sandbox(env_allow=["EMBED_*"])
+    with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        monkeypatch.setenv("EMBED_URL", f"http://127.0.0.1:{relay.server_port}/")
+        monkeypatch.setenv("OTHER_URL", "http://127.0.0.1:9/")       # not declared
+        monkeypatch.setenv("EMBED_KEY", "secret")                    # declared, but no loopback address
+        job = {"kind": "agent", "name": "ask.py:run", "base": str(tmp_path), "adapter": str(root), "task": {}}
+        try:
+            out = _run_worker(box, job, work, home=work, readable=[script, root], timeout=30)["output"]
+        finally:
+            box.close()
+            relay.shutdown()
+    assert out["output"] == ["embedded", False, False]
+
+
+@mac
+def test_a_writable_root_cannot_be_replaced_and_a_covered_file_stays_covered(tmp_path):
+    """The host follows a link left in place of a root with its own rights: the Trainer committed what it led to."""
+    hidden = tmp_path / "work/deep/hidden"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("gold")
+    own = tmp_path / "work/between/own"                             # a writable root in another
+    own.mkdir(parents=True)
+    out = _confined(tmp_path, """
+import ctypes, os, sys
+from pathlib import Path
+work, tmp = os.getcwd(), os.environ["TMPDIR"]
+swap = ctypes.CDLL(None, use_errno=True).renamex_np
+Path("inside").mkdir(); Path(tmp, "other").mkdir()
+for step in (lambda: os.rename(work, tmp + "/gone"), lambda: os.rename(tmp, work + "/gone"),
+             lambda: os.rename("deep", "moved"), lambda: os.rename("between", "moved"),
+             lambda: Path("deep/hidden").read_text()):
+    try: step()
+    except PermissionError: continue
+    raise AssertionError("allowed")
+assert swap(work.encode(), (tmp + "/other").encode(), 2) and ctypes.get_errno() == 1        # RENAME_SWAP
+Path("deep/file").write_text("x")
+os.rename("deep/file", "inside/file")                           # what lies in a root is free
+os.remove("inside/file"); os.rmdir("inside")
+print("held")
+""", box=Sandbox(hide=[hidden], writable=[own], env_allow=[]))
+    assert out == "held"
+
+
+@mac
+def test_a_directory_is_not_cloned_with_what_is_covered_in_it(tmp_path):
+    """clonefile(2) of a directory copies all of it: a hidden scoring module was read under the clone's name."""
+    shown = tmp_path / "Shown"
+    (shown / "deep").mkdir(parents=True)
+    (shown / "open").mkdir()
+    (shown / "deep/hidden").write_text("gold")
+    out = _confined(tmp_path, """
+import ctypes, os, sys
+shown, libc = sys.argv[1], ctypes.CDLL(None)
+names = [shown, shown + "/deep", shown.replace("Shown", "sHOWN"), "/System/Volumes/Data" + shown]
+print([libc.clonefile(n.encode(), str(i).encode(), 0) for i, n in enumerate([*names, shown + "/open"])], os.listdir())
+""", shown, box=Sandbox(hide=[shown / "deep/hidden"], env_allow=[]), readable=[shown])
+    assert out == "[-1, -1, -1, -1, 0] ['4']"
+
+
+@mac
+def test_the_certificate_service_reaches_no_host_the_run_does_not_allow(tmp_path):
+    """trustd fetches the issuer a certificate names, from outside the sandbox."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    other, model = (server.server_port for server in servers)
+
+    (tmp_path / "work").mkdir()
+    (tmp_path / "ext").write_text(f"authorityInfoAccess=caIssuers;URI:http://127.0.0.1:{other}/issuer.cer\n")
+    try:
+        for args in ("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -subj /CN=ca",
+                     "req -new -newkey rsa:2048 -nodes -keyout key -out csr -subj /CN=probe.example",
+                     "x509 -req -in csr -CA ca.pem -CAkey ca.key -CAcreateserial -extfile ext -out pem",
+                     "x509 -in pem -outform DER -out work/der"):
+            subprocess.run(["/usr/bin/openssl", *args.split()], cwd=tmp_path, check=True, capture_output=True)
+        out = _confined(tmp_path, """
+import ctypes
+frameworks = "/System/Library/Frameworks/%s.framework/%s"
+cf, sec = (ctypes.CDLL(frameworks % (n, n)) for n in ("CoreFoundation", "Security"))
+P, new = ctypes.c_void_p, ctypes.c_void_p()
+for f in (cf.CFDataCreate, sec.SecCertificateCreateWithData, sec.SecPolicyCreateBasicX509): f.restype = P
+cf.CFDataCreate.argtypes = [P, ctypes.c_char_p, ctypes.c_long]
+sec.SecCertificateCreateWithData.argtypes = [P, P]
+sec.SecTrustCreateWithCertificates.argtypes = [P, P, P]
+sec.SecTrustSetNetworkFetchAllowed.argtypes = [P, ctypes.c_bool]
+sec.SecTrustEvaluateWithError.argtypes = [P, P]
+der = open("der", "rb").read()
+certificate = sec.SecCertificateCreateWithData(None, cf.CFDataCreate(None, der, len(der)))
+policy = sec.SecPolicyCreateBasicX509()
+assert certificate and not sec.SecTrustCreateWithCertificates(certificate, policy, ctypes.byref(new))
+sec.SecTrustSetNetworkFetchAllowed(new, True)
+sec.SecTrustEvaluateWithError(new, None)
+print("evaluated")
+""", forward=[model])
+        assert out == "evaluated" and not seen
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+@mac
+@pytest.mark.parametrize("to_group, sig", [(True, signal.SIGINT), (False, signal.SIGKILL), (True, signal.SIGKILL)])
+def test_a_worker_ends_with_the_process_that_launched_it(tmp_path, to_group, sig):
+    """Ctrl-C in a terminal reaches the Trainer's process group; a kill, the Trainer alone or that group. A worker's CLI
+    runs in a session of its own, out of reach of both, and would go on calling the model."""
+    (make_sandboxed_task(tmp_path).parent / "agent/pipeline.py").write_text("""
+import os, subprocess, time
+
+def run(task, adapter):
+    beat = "i=0; while [ $i -lt 300 ]; do echo >> $HOME/%s; sleep .05; i=$((i+1)); done"
+    subprocess.Popen(["/bin/sh", "-c", beat % "cli.beat"], start_new_session=True)
+    subprocess.run(["/bin/sh", "-c", beat % "beat"])
+""")
+    launcher = subprocess.Popen([sys.executable, "-c", """
+import signal, sys
+from pathlib import Path
+from hermit.config import Config
+from hermit.isolate import SandboxedAgent
+signal.signal(signal.SIGINT, signal.default_int_handler)
+SandboxedAgent(Config.load(Path(sys.argv[1]), []), "rollout", records=None)({"id": "t"}, None)
+""", str(tmp_path / "run.yaml")], start_new_session=True, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(200):
+            if len(beats := list(tmp_path.glob(".logs/rollout/*/home/*beat"))) == 2:
+                break
+            time.sleep(0.05)
+        (os.killpg if to_group else os.kill)(launcher.pid, sig)
+        launcher.wait(5)
+        assert len(beats) == 2
+        for _ in range(10):                                     # of the 15 s and more they would go on for
+            sizes = [beat.stat().st_size for beat in beats]
+            time.sleep(0.5)
+            if [beat.stat().st_size for beat in beats] == sizes:
+                return
+        raise AssertionError("still running")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(launcher.pid, signal.SIGKILL)
+
+
+@mac
+def test_what_a_command_leaves_running_ends_with_it_and_nothing_else_does(tmp_path):
+    box, others = Sandbox(env_allow=[]), []
+    sleeper = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(15)"]
+    try:
+        args, env = box.wrap(sleeper, writable=[tmp_path], home=tmp_path, chdir=tmp_path)     # the same box's next call
+        others = [subprocess.Popen(args, env=env, stdout=subprocess.PIPE),
+                  subprocess.Popen(sleeper, stdout=subprocess.PIPE)]
+        assert [other.stdout.readline() for other in others] == [b"up\n"] * 2
+        args, env = box.wrap([sys.executable, "-c", """
+import subprocess, sys
+for own in (False, True):
+    print(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"], stdout=subprocess.DEVNULL,
+                           start_new_session=own).pid)
+"""], writable=[tmp_path], home=tmp_path, chdir=tmp_path)
+        left = subprocess.run(args, env=env, capture_output=True, text=True, check=True).stdout.split()
+        assert len(left) == 2
+        for _ in range(60):
+            if subprocess.run(["/bin/ps", "-p", ",".join(left)], capture_output=True).returncode:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("still running")
+        time.sleep(0.3)
+        assert [other.poll() for other in others] == [None, None]
+    finally:
+        for other in others:
+            other.kill()
+            other.wait()
+            other.stdout.close()
+        box.close()
+
+
+@mac
+def test_a_stopped_session_has_the_time_to_write_what_it_has(tmp_path):
+    """A CLI's timeout sends its group SIGTERM, and SIGKILL 15 s later."""
+    box = Sandbox(env_allow=[])
+    try:
+        args, env = box.wrap([sys.executable, "-c", """
+import signal, sys, time
+def save(*_):
+    time.sleep(.3)
+    print("saved", flush=True)
+    sys.exit(3)
+signal.signal(signal.SIGTERM, save)
+print("up", flush=True)
+time.sleep(15)
+"""], writable=[tmp_path], home=tmp_path, chdir=tmp_path)
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True) as run:
+            assert run.stdout.readline() == "up\n"
+            os.killpg(run.pid, signal.SIGTERM)
+            assert (run.stdout.read(), run.wait(10)) == ("saved\n", 3)
+    finally:
+        box.close()
+
+
+@mac
+@pytest.mark.parametrize("grant, mode", [("read", "shared"), ("read", "separate"), ("write", "shared")])
+def test_a_grant_of_the_agents_folder_keeps_this_calls_logs_and_no_others(tmp_path, grant, mode):
+    """The agent file beside the config: the call's own directory lies in the .logs it may not read or replace. Its
+    judge reads the call's log."""
+    project = tmp_path / "project"
+    project.mkdir()
+    config = make_sandboxed_task(project)
+    (project / "pipeline.py").write_text("""
+import os
+from pathlib import Path
+from hermit.task import RunOutput
+
+def run(task, adapter):
+    log, role = Path(__file__).parent / ".logs/log", Path(task["earlier"]).parents[1]
+    log.write_text("this call")
+    try:
+        os.rename(role, role.with_name("moved"))
+    except PermissionError:
+        return RunOutput(output=os.path.exists(task["earlier"]), log=log)
+""")
+    moved = {"data.tasks": "tasks.jsonl", "data.train": "train.txt", "data.val": "val.txt", "data.test": "test.txt",
+             "judge.path": "judge.py"}                          # a grant may not cover them
+    for name in moved.values():
+        (project / name).rename(tmp_path / name)
+    (tmp_path / "judge.py").write_text("""
+from pathlib import Path
+
+def judge(task, out):
+    return {"score": float(Path(out.log).read_text() == "this call")}
+""")
+    config = Config.load(config, [
+        "agent.name=pipeline.py:run", f"environment.{grant}=['.']", f"trainer.output_dir={tmp_path / 'runs'}",
+        "judge.name=judge", f"judge.mode={mode}", *(["judge.collect=['logs']"] if mode == "separate" else []),
+        *(f"{key}={tmp_path / name}" for key, name in moved.items())])
+    agent = SandboxedAgent(config, "eval", records=None)
+    judge = SandboxedJudge(config, agent)
+    try:
+        earlier = agent.work_root / "earlier/log"
+        earlier.parent.mkdir(parents=True)
+        earlier.write_text("another call")
+        task = {"id": "t", "earlier": str(earlier)}
+        out = agent(task, None)
+        assert out.output is False and out.log.read_text() == "this call"
+        assert judge(task, out)["score"] == 1.0
+    finally:
+        agent.close()
+
+
+@mac
+def test_a_writable_path_given_through_links_is_usable_by_that_name(tmp_path):
+    real = tmp_path / "real"
+    (real / "work").mkdir(parents=True)
+    (tmp_path / "one").symlink_to(real)
+    (tmp_path / "two").symlink_to(tmp_path / "one")
+    for name in ("one", "two"):
+        work = tmp_path / name / "work"
+        assert _confined(tmp_path, "import sys; open(sys.argv[1] + '/out', 'w'); print('ok')", work,
+                         writable=[work], home=work, chdir=work) == "ok"
+
+
+@mac
+def test_the_shells_own_descriptors_open_by_name(tmp_path):
+    assert _confined(tmp_path, """
+import subprocess
+print(subprocess.run(["/bin/bash", "-c", "echo a >/dev/stdout; echo b >/dev/stderr; cat <(echo c)"],
+                     capture_output=True, text=True))
+""").endswith("stdout='a\\nc\\n', stderr='b\\n')")
+
+
+@mac
+def test_a_program_in_usr_local_is_granted_without_its_neighbours(tmp_path, monkeypatch):
+    """node's installer puts node there, npm its links; the profile shows none of /usr/local as the system's."""
+    from hermit import sandbox
+    program = Path("/usr/local/bin/tool")
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name, **_: str(program))
+    assert sandbox.program_paths("tool") == [program]
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name, **_: "/usr/bin/tool")
+    assert sandbox.program_paths("tool") == []
+
+
+@mac
+def test_a_command_may_read_the_status_of_an_output_file_it_cannot_open(tmp_path):
+    (tmp_path / "work").mkdir()
+    log = tmp_path / "log"
+    box = Sandbox(env_allow=[])
+    try:
+        with open(log, "w") as out:
+            args, env = box.wrap([sys.executable, "-c", """
+import os, sys
+assert os.fstat(1).st_ino == os.stat(sys.argv[1]).st_ino
+try: open(sys.argv[1])
+except PermissionError: print("status only")
+""", str(log)], env={}, chdir=tmp_path / "work", writable=[tmp_path / "work"], outputs=[log])
+            subprocess.run(args, env=env, stdout=out, check=True, timeout=20)
+        assert log.read_text() == "status only\n"
+    finally:
+        box.close()

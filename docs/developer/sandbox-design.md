@@ -86,8 +86,8 @@ uses `hermit/seatbelt.py` and the same sandbox policy, environment filtering, pr
   and the template).
 - `view(...)` gives a method the run's sandbox (network, proxies, environment, enforcement, records, limits) with a
   view of its own in place of the run's binds.
-- `enforce: required` refuses to run without bubblewrap; `best_effort` runs unconfined and records that. With the
-  sandbox off (`sandbox.enabled: false`) nothing is confined and nothing is held back.
+- `enforce: required` refuses to run without the native sandbox; `best_effort` runs unconfined and records that. With
+  the sandbox off (`sandbox.enabled: false`) nothing is confined and nothing is held back.
 
 ## Task sandbox
 

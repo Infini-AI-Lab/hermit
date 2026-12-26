@@ -41,7 +41,7 @@ from hermit.agent.base import login as codex_login
 from hermit.agent.base.interface import LoginFailed, Result, make
 from hermit.environment import placed
 from hermit.agent.evolver.base import Usage
-from hermit.sandbox import confined_command
+from hermit.sandbox import confined_command, in_seatbelt
 
 ROLE_MODULES = ("rrsi.analyst", "rrsi.digester", "rrsi.critic")
 DIGESTER_TOOLS = ["Read", "Grep", "Glob"]   # Claude Code's tools that only read, as Codex's read-only sandbox allows
@@ -210,6 +210,10 @@ class Roles:
         box = None
         if self.ctx.sandbox is not None and getattr(self.ctx.sandbox, "enabled", False):
             box = self.ctx.sandbox.view(readable=[Path(cwd)] if Path(cwd) != work else [], writable=[call])
+            if digester and self.backend == "codex" and in_seatbelt(box):
+                # macOS holds no second sandbox: Codex's read-only one would fail every command. The view already
+                # shows the traces read-only.
+                settings["codex_sandbox"] = "danger-full-access"
         started = time.time()
         try:
             agent, text = make(self.backend, settings).instructed(system, prompt)

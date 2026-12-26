@@ -98,13 +98,14 @@ hermit eval  --config examples/claude_subscription/run.yaml --adapter final
 | Session | What holds it | Network | Sees |
 |---|---|---|---|
 | Acting, in a workspace, `environment.image` | a Docker container of its own, started from a worker on the host, as Codex's; Claude Code's own sandbox holds the session's commands inside it | the container's egress proxy: `api.anthropic.com` only; the commands: none | its workspace, a home of its own, the task's data read-only at its target; the commands see no process but their own and write only the workspace and `/tmp` |
-| Acting, in a workspace, in the task sandbox | the task sandbox (bubblewrap), built from `environment` | `environment.network`: `no-network` by default, where `api.anthropic.com` (the login's host) passes its allowlist proxy by itself; `allowlist` adds `environment.allowed_hosts`; `public` is the host's network (warned) | what `environment.read` shows, its workspace (a task's data mounted in it is bound there, read-only, a real directory as in a container: a search that walks the tree, `grep -r`, `find` or Claude Code's Glob and Grep, does not follow a link), a home of its own |
+| Acting, in a workspace, in the task sandbox | the task sandbox (bubblewrap; Seatbelt on macOS), built from `environment` | `environment.network`: `no-network` by default, where `api.anthropic.com` (the login's host) passes its allowlist proxy by itself; `allowlist` adds `environment.allowed_hosts`; `public` is the host's network (warned) | what `environment.read` shows, its workspace (a task's data mounted in it is bound there, read-only, a real directory as in a container: a search that walks the tree, `grep -r`, `find` or Claude Code's Glob and Grep, does not follow a link), a home of its own |
 | Learning, in a workspace | the evolver sandbox | its models' hosts (`api.anthropic.com` on the login), the Trainer's tool endpoint and `sandbox.evolver.allowed_hosts` | `/w` (the adapter, the learning material, the task description, ...), a home of its own |
 | A text reply (`cli: claude`) | no tools at all: `--restricted`, `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`, no settings or memory files, `@path` left as text, an empty directory; a session reporting tools or MCP servers has failed. `isolation: sandbox` (the default) runs it in a bubblewrap sandbox of its own (`sandbox/llm-<n>.json`, an acting pipeline's `agent-model-<n>.json`: its empty workspace and home, nothing of the run, no variable of the shell but the token, by name), as Codex's text session runs in its; `isolation: container` in a container of its own | `api.anthropic.com` only | nothing |
 
-A text session's `isolation` is `sandbox` by default, as Codex's, and needs Linux with bubblewrap; `container` needs
-Docker and Claude Code's image. `none` is refused: with the run's sandbox off (`sandbox.enabled: false`, macOS) it runs
-unconfined as everything else does, and `sandbox.enforce: best_effort` runs it unconfined where bubblewrap is missing.
+A text session's `isolation` is `sandbox` by default, as Codex's, and needs a native sandbox (bubblewrap on Linux,
+Seatbelt on macOS); `container` needs Docker and Claude Code's image. `none` is refused: with the run's sandbox off
+(`sandbox.enabled: false`) it runs unconfined as everything else does, and `sandbox.enforce: best_effort` runs it
+unconfined where the native sandbox is missing.
 A Codex text session can still run commands inside its sandbox; a Claude Code one has no tools at all. `cli_problems` in
 `hermit/agent/base/endpoint.py` has the rule for each.
 
@@ -303,10 +304,10 @@ Codex still gets a task's mounts as links. The recorded results in these pages a
 third column (below) is the one on Claude.
 
 Platforms: Linux with bubblewrap for everything above, and Docker for `environment.image` and `isolation: container`.
-On macOS the token works without the Keychain, and `sandbox.enabled: false` runs everything unconfined, a text session
-too; this has not been run on macOS. Windows has not been run. On a machine that reaches the internet only through an
-egress proxy (`HTTPS_PROXY`), the sandboxes' allowlist proxies go out through it
-([How the sandbox works](sandbox.md#network)).
+On macOS [Seatbelt](sandbox.md#native-macos-execution) confines the sessions: Claude Code starts, runs commands and
+answers a text session inside it, but a session on the login itself has not been run there. Windows has not been run.
+On a machine that reaches the internet only through an egress proxy (`HTTPS_PROXY`), the sandboxes' allowlist proxies
+go out through it ([How the sandbox works](sandbox.md#network)).
 
 ## What was checked, and how
 

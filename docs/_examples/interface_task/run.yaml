@@ -14,7 +14,7 @@ template: prompt-only@1.0
 evolver:
   name: ../record_only
 sandbox:
-  enforce: best_effort          # bubblewrap where it is installed; elsewhere unconfined, recorded and warned
+  enforce: best_effort          # the native sandbox where there is one; elsewhere unconfined, recorded and warned
 environment:
   read: [pipeline.py]           # the agent's code; the data, the judge and the runs stay outside
 trainer:

@@ -150,6 +150,10 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- Sandboxes on macOS: `sandbox.backend: auto` selects Seatbelt (`/usr/bin/sandbox-exec`) there, with the grants, the
+  environment filtering, the network modes and the launch records bubblewrap has on Linux. A run that asks for
+  `memory_mb` or a GPU is refused. What else differs: [Native macOS
+  execution](docs/guides/sandbox.md#native-macos-execution).
 - WorkBuddy v1.0 Code, Office, Web and Security integrations, with pinned releases, baseline configs, scalar
   learning feedback and the complete 60-task Security view (51 single-step and 9 two-step tasks) using native
   scorers.

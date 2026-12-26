@@ -396,7 +396,7 @@ def check(adapter_path: str) -> list[dict]:
 Save it as `.hermit/check.py` and declare it as `check: .hermit/check.py:check`. The checker is loaded from the
 template root. Return a nonempty issue list
 to reject a candidate; a dictionary with an `issues` list is also accepted. It runs in a subprocess with a
-120-second limit and network isolation when bubblewrap is available.
+120-second limit and network isolation when the native sandbox is available.
 
 ## Minimal example
 

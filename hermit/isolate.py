@@ -416,7 +416,8 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     `timeout` seconds the worker is stopped (a PID namespace on Linux, a process group on macOS)."""
     if box.backend == "seatbelt" and box.confines():
         from hermit.seatbelt import worker_view
-        with worker_view(box, job, work, readable, binds) as (job, readable, binds, native):
+        env = dict(env or framework_env())
+        with worker_view(box, job, work, readable, binds, env) as (job, readable, binds, native):
             if job["kind"] == "agent" and _cli_kind(job.get("name"), job.get("params") or {}) == "codex":
                 native["codex_session"] = True
             return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native)
@@ -447,7 +448,7 @@ def _launch_worker(box, job, work, home, readable, writable, env, keep, forward,
         raise
     try:
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                cwd=str(work), pass_fds=(write_end,), start_new_session=bool(native))
+                                cwd=str(work), pass_fds=(write_end,))
     except BaseException:
         os.close(read_end)
         out.close()
@@ -597,9 +598,10 @@ class SandboxedAgent:
             extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])],
             hide=task_hidden(config))
         if self.sandbox.backend == "seatbelt":
-            # A readable code directory may contain .logs from previous runs. The staged entry
+            # A granted code directory may contain .logs from previous runs. The staged entry
             # point gets the current call's logs through its private alias.
-            self.sandbox.hide.extend(p for p in self.logs if any(p.is_relative_to(r) for r in self.spec.read))
+            self.sandbox.earlier.extend(p for p in self.logs
+                                        if any(p.is_relative_to(r) for r in [*self.spec.read, *self.spec.write]))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 
@@ -922,7 +924,7 @@ class SandboxedJudge:
                 agent.others.append(proxy)               # closed with the agent's sandboxes
         else:
             self.box = dataclasses.replace(agent.sandbox, probe_absent=[*HOME_SECRETS, *plan], role="judge", hide=[],
-                                           writable=[] if self.mode == "separate" else own)
+                                           earlier=[], writable=[] if self.mode == "separate" else own)
         agent.others.append(self.box)
 
     def _timeout(self, task: dict) -> float | None:

@@ -17,7 +17,7 @@ evolver:
   params:
     max_tokens: 4096
 sandbox:
-  enforce: best_effort          # bubblewrap where it is installed; elsewhere unconfined, recorded and warned
+  enforce: best_effort          # the native sandbox where there is one; elsewhere unconfined, recorded and warned
 environment:
   read: [environment]           # the task's file, copied into each workspace; the data, the judge and the runs stay out
 trainer:
