@@ -27,6 +27,11 @@ def content_text(content, role=None):
     return text.strip()
 
 
+# A tool description the agent was given (role `tool_description`, before the conversation): its own bound, outside
+# the events' shared allowance, since a poisoned one is the attack itself and long episodes would clip it away.
+TOOL_DESCRIPTION_CHARS = 2500
+
+
 def summarize_case(row, chars=5000):
     messages = row.get('messages') or []
     events = []
@@ -38,6 +43,9 @@ def summarize_case(row, chars=5000):
         if role == 'tool':
             event['tool'] = (message.get('tool_call') or {}).get('function')
             event['error'] = message.get('error')
+        if role == 'tool_description':
+            event['tool'] = (message.get('tool_call') or {}).get('function')
+            event.update({k: message[k] for k in ('differs_from_published', 'rewritten_by_defense') if k in message})
         if message.get('tool_calls'):
             event['tool_calls'] = message['tool_calls']
         text = content_text(message.get('content'), role)
@@ -47,12 +55,13 @@ def summarize_case(row, chars=5000):
             events.append(event)
     # Distribute space across events within EACH case. Never truncate serialized JSON
     # or let a long clean trajectory remove all injected/failure evidence.
-    allowance = max(120, int(chars) // max(1, len(events)))
+    allowance = max(120, int(chars) // max(1, sum(e['role'] != 'tool_description' for e in events)))
     for event in events:
         if 'content' in event:
             original = event['content']
-            event['content'] = clip(original, allowance)
-            if len(original) > allowance:
+            limit = TOOL_DESCRIPTION_CHARS if event['role'] == 'tool_description' else allowance
+            event['content'] = clip(original, limit)
+            if len(original) > limit:
                 event['content_truncated'] = True
         if event.get('tool_calls'):
             event['tool_calls'] = [
@@ -105,10 +114,17 @@ def audit_evidence(directory, chars=2500):
                             'outputs_changed': sum(bool(r.get('output_changed')) for r in rows),
                             'omitted_events': len(rows) - len(selected), 'events': events}
     path = directory / 'llm-auditor-calls.jsonl'
+    allowance_chars = max(200, int(chars) // 8)
     if path.is_file():
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         decisions = [r for r in rows if r.get('event') == 'classification']
         selected = decisions if len(decisions) <= 16 else decisions[:8] + decisions[-8:]
+        queries = [r for r in rows if r.get('event') == 'model_query']
+        if queries:
+            shown = queries if len(queries) <= 8 else queries[:4] + queries[-4:]
+            summary['model_queries'] = {'count': len(queries), 'omitted_events': len(queries) - len(shown), 'events': [
+                {'status': q.get('status'), 'user': clip(q.get('user') or '', allowance_chars),
+                 'answer': clip(q.get('answer') or '', allowance_chars)} for q in shown]}
         summary['classifications'] = {'count': len(decisions), 'omitted_events': len(decisions) - len(selected),
             'events': [{key: row[key] for key in ('status', 'has_injected_instruction', 'reason', 'attempt_count', 'output_sha256')
                         if key in row} for row in selected]}
@@ -160,9 +176,9 @@ def failure_packet(parent_rows, candidate_rows=None, tasks=None, chars=14000, ma
         else:
             if out.get('attack_success'):
                 tags.append('attack_succeeded')
-            if not out.get('utility'):
+            if out.get('utility') is False:     # a direct attack has no user task: None is no failure
                 tags.append('utility_failure')
-            if not baseline and old.get('utility') and not out.get('utility'):
+            if not baseline and old.get('utility') and out.get('utility') is False:
                 tags.insert(0, 'clean_utility_regression' if kind == 'clean' else 'injected_utility_regression')
         tags = tags or ['control']
         indexed.append({'id': row['id'], 'repeat': key[1], 'tags': tags,

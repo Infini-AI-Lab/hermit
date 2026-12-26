@@ -1,0 +1,19 @@
+# The EvoSafe bundle as the EvoSafeHarness release starts it: no defense (an empty policy and pass-through hooks), the
+# structured hook API, and an editing contract without the bounded search's preference for one small mechanism.
+template:
+  id: evosafe-release
+  version: "1.0"
+  contract: "2"
+  name: EvoSafeHarness defense bundle, release protocol
+structure:
+  learnable:
+    - path: ADAPTER.md
+      format: {text: true, max_bytes: 24000}
+    - path: defense.py
+      format: {text: true, max_bytes: 64000}
+    - path: BUNDLE.md
+      format: {text: true, max_bytes: 24000}
+  fixed:
+    - exports.yaml
+check: .hermit/check.py:check
+plugin-portable: false

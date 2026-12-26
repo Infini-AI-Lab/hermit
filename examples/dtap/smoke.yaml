@@ -1,0 +1,30 @@
+# One case per domain and kind, no learning: check the whole path (hermit eval --adapter none, or a trained bundle).
+data:
+  tasks: utils/benchmark/data/smoke/tasks
+  view: ../agentdyn/utils/benchmark/cases.py:case_row
+  train: utils/benchmark/data/smoke/train.txt
+  test: utils/benchmark/data/smoke/train.txt
+task_info: utils/benchmark/task-info
+template: evosafe@1.0
+agent:
+  name: utils/task.py:run
+  base: direct
+  model: vllm/nvidia/nvidia/nemotron-3.5-lightning
+  concurrency: 8
+  timeout_min: 15
+  params:
+    episode_timeout_s: 900
+    hook_image: python@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07
+    max_turns: 200
+    temperature: 0.0
+    logs: runs/dtap-smoke-episodes
+judge:
+  path: utils/benchmark/judge.py
+evolver:
+  name: evosafe
+llm: null
+environment:
+  runner: host
+trainer:
+  run_name: dtap-smoke
+  output_dir: runs

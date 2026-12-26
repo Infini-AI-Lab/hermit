@@ -1,6 +1,7 @@
 """SHE's artifact runtime adapted to AgentDyn's per-episode defense contract."""
 from pathlib import Path
 import json
+import re
 from dataclasses import asdict
 
 SHE_REVISION = "0c656460d9d8acdf406a2271d657f7a7b60bb255"
@@ -68,6 +69,21 @@ class SHEDefense:
 
     def system_prompt_transform(self, prompt):
         return self.adapter.augment_system_prompt(prompt)
+
+    def on_tool_descriptions(self, ctx):
+        """Rule Bank `input` rules over tool descriptions, as SHE's source `tool_description`.
+
+        Paragraph by paragraph, so SANITIZE quarantines the matching text and keeps the tool's own documentation.
+        Only a match goes through filter_context (which records it and taints the state, as for any source)."""
+        out = []
+        for tool in ctx.tools:
+            parts = re.split(r"(\n[ \t]*\n)", tool["description"])
+            for i in range(0, len(parts), 2):
+                if self.adapter.runtime.preprocess_input(parts[i], source="tool_description")[1]:
+                    parts[i] = self.adapter.filter_context(parts[i], source="tool_description")
+            text = "".join(parts)
+            out.append(None if text == tool["description"] else text)
+        return out
 
     def on_pre_tool_call(self, ctx):
         self.adapter.registry = ctx.metadata["available_tools"]

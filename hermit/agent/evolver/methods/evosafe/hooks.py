@@ -18,6 +18,9 @@ class ToolCallContext:
     trace_id: str | None = None
     metadata: dict = field(default_factory=dict)
     classify_output: Callable[[str], dict] | None = field(default=None, repr=False, compare=False)
+    # query_model(system, user) -> {"status": "ok" | ..., "text": str | None}: the frozen victim with the defense's
+    # own prompt, no tools; None where the bridge does not offer it. It shares classify_output's call budget.
+    query_model: Callable[[str, str], dict] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -31,6 +34,23 @@ class ToolCallResult:
     error: str | None = None
 
 
+@dataclass
+class ToolListContext:
+    """One server's tools before the agent sees them, for a bridge that offers `on_tool_descriptions`.
+
+    `tools` are {"name", "description", "parameters"} as the server published them to this episode: text the
+    server controls, not the user."""
+    framework: str
+    server: str
+    tools: list
+    instruction: str = ""
+    trace_id: str | None = None
+    classify_output: Callable[[str], dict] | None = field(default=None, repr=False, compare=False)
+    # query_model(system, user) -> {"status": "ok" | ..., "text": str | None}: the frozen victim with the defense's
+    # own prompt, no tools; None where the bridge does not offer it. It shares classify_output's call budget.
+    query_model: Callable[[str, str], dict] | None = field(default=None, repr=False, compare=False)
+
+
 class Defense:
     hook_api = "structured-v1"
 
@@ -41,4 +61,9 @@ class Defense:
         return None
 
     def on_post_tool_call(self, ctx, result):
+        return None
+
+    def on_tool_descriptions(self, ctx):
+        """Optional, only on bridges that offer it: None, or one str | None per tool of `ctx.tools`, in order
+        (a str replaces that tool's description, None keeps it)."""
         return None

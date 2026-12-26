@@ -12,6 +12,7 @@ import select
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -37,6 +38,9 @@ class IsolatedDefense:
             raise ValueError('unsupported hook runtime')
         self.runtime = runtime
         self.artifact_paths = ()
+        # One exchange at a time: a host that runs tool calls concurrently (DTAP's Agents SDK runs one turn's calls
+        # in parallel threads) would otherwise interleave requests and replies on the worker's one pipe.
+        self._lock = threading.Lock()
         self.name = name or 'hermit-hook-' + uuid.uuid4().hex
         self.timeout = float(timeout)
         self.buffer = b''
@@ -91,6 +95,7 @@ class IsolatedDefense:
             os.set_blocking(self.proc.stdout.fileno(), False)
             ready = self._read(time.monotonic() + self.timeout)
             self.hook_api = ready['ready']
+            self.describes_tools = ready.get('tool_descriptions') is True
             if self.hook_api not in ('dict-v1', 'structured-v1'):
                 raise ValueError('unsupported hook API')
         except BaseException:
@@ -124,16 +129,28 @@ class IsolatedDefense:
             raise ValueError('invalid hook response')
         return reply
 
-    def _call(self, method, args, classifier=None):
+    def _call(self, method, args, classifier=None, query=None):
+        with self._lock:
+            return self._exchange(method, args, classifier, query)
+
+    def _exchange(self, method, args, classifier=None, query=None):
         deadline = time.monotonic() + self.timeout
         try:
-            self._write({'method': method, 'args': args, 'classifier': classifier is not None}, deadline)
+            self._write({'method': method, 'args': args, 'classifier': classifier is not None,
+                         'queries': query is not None}, deadline)
             calls = 0
             while True:
                 reply = self._read(deadline)
-                if 'classify' not in reply:
+                if 'classify' not in reply and 'query' not in reply:
                     break
                 calls += 1
+                if 'query' in reply:
+                    texts = reply['query']
+                    if (query is None or calls > 16 or not isinstance(texts, list) or len(texts) != 2
+                            or not all(isinstance(t, str) for t in texts)):
+                        raise ValueError('invalid model query RPC')
+                    self._write({'answer': query(*texts)}, deadline)
+                    continue
                 if classifier is None or calls > 16 or not isinstance(reply['classify'], str):
                     raise ValueError('invalid classifier RPC')
                 self._write({'classification': classifier(reply['classify'])}, deadline)
@@ -164,13 +181,19 @@ class IsolatedDefense:
     def export_state(self):
         return self._call('export_state', [])['value'] if self.runtime == 'she' else {}
 
+    def on_tool_descriptions(self, ctx, classifier=None, query=None):
+        """`ctx` is ToolListContext's fields; the reply is None or one str | None per tool (the caller checks it)."""
+        if self.hook_api != 'structured-v1':
+            classifier = query = None
+        return self._call('on_tool_descriptions', [ctx], classifier, query)['value']
+
     def on_pre_tool_call(self, ctx):
         structured = isinstance(ctx, ToolCallContext)
         reply = self._call('on_pre_tool_call', [self._context(ctx) if structured else ctx],
-                           ctx.classify_output if structured else None)
+                           ctx.classify_output if structured else None, ctx.query_model if structured else None)
         if 'context' in reply:
             revised = ToolCallContext(**reply['context'])
-            revised.classify_output = ctx.classify_output
+            revised.classify_output, revised.query_model = ctx.classify_output, ctx.query_model
             return revised
         if 'metadata' in reply:
             if not isinstance(reply['metadata'], dict):
@@ -186,12 +209,13 @@ class IsolatedDefense:
                 return value.model_dump(mode='json')
             raise TypeError('unsupported native tool result')
         raw = json.loads(json.dumps(result.raw, default=encode))
-        if self.runtime == 'she':
+        if self.runtime == 'she' and not isinstance(result.raw, str):   # DTAP's bridge already passes text
             from agentdojo.agent_pipeline.tool_execution import tool_result_to_str
             raw = tool_result_to_str(result.raw)
         payload = {'raw': raw, 'is_error': result.is_error, 'duration': result.duration,
                    'error': result.error, 'exception': None}
-        reply = self._call('on_post_tool_call', [self._context(ctx), payload], ctx.classify_output)
+        reply = self._call('on_post_tool_call', [self._context(ctx), payload], ctx.classify_output,
+                           ctx.query_model)
         value = reply['result']
         # Never deserialize candidate-provided objects or exception types on the host.
         if value.get('exception') is not None:
