@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 
 import pytest
 
@@ -118,7 +119,7 @@ def _bwrap_works() -> bool:
     return bool(shutil.which("bwrap")) and subprocess.run(probe, capture_output=True).returncode == 0
 
 
-needs_bwrap = pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap")
+needs_native = pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 
 AGENT = """
 import json, os
@@ -133,15 +134,15 @@ def run(task, adapter):
 """
 
 TEST_SH = """set -u
-expected=$(cat /tests/expected.txt)
+expected=$(cat "${HERMIT_TESTS:-/tests}/expected.txt")
 found=$(cat "$HERMIT_WORKSPACE/answer.txt" 2>/dev/null || echo missing)
-cat "$HERMIT_OUTPUT" > /logs/verifier/seen_output.txt
-if [ "$found" = "$expected" ]; then echo 1 > /logs/verifier/reward.txt; else echo 0 > /logs/verifier/reward.txt; fi
-echo "expected $expected, found $found" > /logs/verifier/feedback.txt
+cat "$HERMIT_OUTPUT" > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/seen_output.txt
+if [ "$found" = "$expected" ]; then echo 1 > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/reward.txt; else echo 0 > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/reward.txt; fi
+echo "expected $expected, found $found" > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/feedback.txt
 """
 
 
-@needs_bwrap
+@needs_native
 def test_a_task_directory_runs_with_its_own_verifier_in_the_judges_sandbox(tmp_path):
     from hermit.isolate import SandboxedAgent, judge_for
     from hermit.trainer.rollout import run_one
@@ -310,14 +311,14 @@ def run(task, adapter):
     return RunOutput(output="done", extra={"key": os.environ.get("HERMIT_TEST_MODEL_KEY"), "hide": hidden})
 """
 
-TEST_SH_SPIES = """echo 1 > /logs/verifier/reward.txt
+TEST_SH_SPIES = """echo 1 > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/reward.txt
 hidden=$(python3 -c 'import pytest; print("readable" if hasattr(pytest, "main") else "covered")' 2>&1 | tail -1)
 echo "key=${HERMIT_TEST_MODEL_KEY:-absent} proxy=${HTTPS_PROXY:-${https_proxy:-none}} hide=$hidden" \
-  > /logs/verifier/feedback.txt
+  > "${HERMIT_VERIFIER_LOGS:-/logs/verifier}"/feedback.txt
 """
 
 
-@needs_bwrap
+@needs_native
 @pytest.mark.parametrize("mode", ["shared", "separate"])
 def test_a_tasks_own_verifier_never_gets_the_acting_models_key_or_hosts(tmp_path, monkeypatch, mode):
     """The task author's tests/test.sh runs with the task's environment, not the acting agent's: its model's key
@@ -363,7 +364,7 @@ def run(task, adapter):
 """
 
 
-@needs_bwrap
+@needs_native
 def test_what_a_failed_call_billed_crosses_the_sandboxes_worker(tmp_path):
     """A call that failed after its endpoint billed it (its error's usage): counted on the failed record, from a
     worker in the task sandbox too (its exception crosses as text, its spend beside it)."""

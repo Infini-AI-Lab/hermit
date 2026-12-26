@@ -43,7 +43,8 @@ guarantee that their consumer supports arbitrary fields.
 | `pipeline.concurrency` | integer / null | Legacy concurrency override when the legacy pipeline alias is used |
 | `pipeline.params` | mapping / {} | Legacy parameters merged into `agent.params` when the pipeline alias is used |
 | `judge.path` | file/module / null; required | Module containing the scoring callable |
-| `judge.name` | string / `score` | Callable accepting `(task, RunOutput)` |
+| `judge.name` | string / `score` | Callable accepting `(task, RunOutput)`; with `judge.factory`, one that builds it |
+| `judge.factory` | boolean / `false` | Host judges only: call `judge.name` once with `(config, pipeline)` to obtain the judge |
 
 Split ids must exist in the task data. Use disjoint train/validation/test splits; `check` reports overlaps.
 Task row fields become training material, so private labels require judge-owned storage.
@@ -110,7 +111,7 @@ the Base Agent's setting (`hermit/agent/base/cli.py`).
 | `cli` | `codex`, `claude`, `pi` | The Base Agent. Pi takes a `<backend>/<model>` reference, `isolation: sandbox` and no `login` |
 | `model` | string | The CLI's model name; required with `login: claude`. A `<backend>/<model id>` reference binds it to that backend's key instead |
 | `login` | `chatgpt`, `claude` | The user's subscription on that CLI |
-| `isolation` | string / `sandbox` | `sandbox`: a bubblewrap sandbox of its own (role `llm`, an acting pipeline's `agent-model`: its empty workspace and home, its model's or login's hosts through a proxy of its own, its key or token, nothing of the run); `container`: a Docker container of its own. With `sandbox.enabled: false` it runs unconfined |
+| `isolation` | string / `sandbox` | `sandbox`: a native sandbox of its own (role `llm`, an acting pipeline's `agent-model`: its empty workspace and home, its model's or login's hosts through a proxy of its own, its key or token, nothing of the run); `container`: a Docker container of its own. With `sandbox.enabled: false` it runs unconfined |
 | `container` | mapping / {} | With `isolation: container`: `image`, `network`, `proxy` (else `HERMIT_CODEX_*` or `HERMIT_CLAUDE_*`) |
 | `web_search` | boolean | Required on Codex; on Claude Code false by default, and it cannot be on |
 | `effort` | string / null | The default reasoning effort; a request's `reasoning_effort` overrides it |
@@ -161,13 +162,14 @@ Checkpoint frequency controls tags; completed steps still have records and accep
 | `judge.tests` | list / [] | `shared`, `separate`: paths only the judge sees (its own file is shown; a file beside it is not unless listed here) |
 | `judge.collect` | list / [] | `separate`: paths of the agent's work directory carried to the judge |
 | `sandbox.enabled` | boolean / true | False runs everything unconfined |
-| `sandbox.enforce` | string / `required` | `required` or `best_effort` (run unconfined without bubblewrap, recorded) |
-| `sandbox.hide` | list / [] | Modules or packages of the framework's environment covered in every sandbox but the judge's |
+| `sandbox.backend` | string / `auto` | `auto`, `bwrap` (Linux) or `seatbelt` (macOS); a backend for another platform is refused |
+| `sandbox.enforce` | string / `required` | `required` or `best_effort` (run unconfined without the backend, recorded) |
+| `sandbox.hide` | list / [] | Modules or packages of the framework's environment covered in every sandbox but the judge's (and the acting agent's, for a package `environment.packages` names too) |
 | `sandbox.evolver.allowed_hosts` | list / [] | More hosts the learner reaches, through the proxy |
 | `sandbox.evolver.env` | list / [] | Variables passed to the learner (names or patterns) |
 | `sandbox.evolver.resources` | mapping / {} | `memory_mb`, `file_mb`, `cpu_s` per process (positive whole numbers; null: no limit) |
 
-The backend is Linux/bubblewrap (Docker for `environment.image`). A sandbox holds its models' keys, as Harbor's agents
+The backend is bubblewrap on Linux and Seatbelt on macOS (Docker for `environment.image`). A sandbox holds its models' keys, as Harbor's agents
 do; what the run keeps is scrubbed of them. An arbitrary in-process Python Evolver's own code runs in the Trainer; what
 it starts runs in the learner's sandbox. Read [the boundary description](../framework/configuration.md#sandboxes) before
 granting resources.

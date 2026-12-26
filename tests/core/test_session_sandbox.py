@@ -64,7 +64,7 @@ def test_other_resources_are_refused(tmp_path):
         Session(EXAMPLE, resources={"db": object()}, sandbox=True)
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="needs a working bubblewrap (unprivileged user namespaces)")
+@pytest.mark.skipif(sys.platform != "darwin" and not _bwrap_works(), reason="needs a native sandbox")
 def test_tools_run_in_the_sandboxed_server(tmp_path, monkeypatch):
     """Run with `mcp` unimportable here: a benchmark's own interpreter holds the Session (clbench's host runs in its
     venv, without `mcp`), so the client side must work with the standard library alone; only the server imports it.
@@ -104,7 +104,7 @@ def test_tools_run_in_the_sandboxed_server(tmp_path, monkeypatch):
             s.resources
         assert len(s.call("big", {"n": 300_000})["text"]) == 300_000
         assert s.call("count_words", {"text": "a b"}) == {"count": 2}          # the channel is still fine afterwards
-    assert seen["read"] == "ERR FileNotFoundError"                  # outside the grant: absent inside
+    assert seen["read"] == ("ERR PermissionError" if sys.platform == "darwin" else "ERR FileNotFoundError")                  # outside the grant: absent inside
     assert seen["write_adapter"].startswith("ERR") and not (root / "planted.txt").exists()
     assert seen["deployment"] == "call it"
     assert (tmp_path / "ev" / "note.txt").read_text() == "seen"     # the evidence store is writable

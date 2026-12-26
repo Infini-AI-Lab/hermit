@@ -1,0 +1,2 @@
+mashumaro-flattened-dataclass-fields#0
+tengo-callable-instance-isolation#0

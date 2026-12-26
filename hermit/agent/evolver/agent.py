@@ -122,7 +122,7 @@ class AgentEvolver(Evolver):
         so the CLI's sandbox is off), with every variable for its commands, a home kept across calls for resume, no
         clock (the Trainer stops the call). The framework is on PYTHONPATH, but the evolver sandbox shows the hermit
         package only to an Evolver that asks for it (`sandbox_framework`); the environment's other packages it shows
-        to every Evolver."""
+        to every Evolver, but what sandbox.hide covers."""
         from hermit.agent.base.cli import HERMES_PARAMS, PI_PARAMS
         params = ctx.params
         env = {**(params.get("env") or {}),

@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+freehand = ["freehand-ai==0.1.3", "certifi"]
 # The bubblewrap sandboxes show the framework's environment: what is installed here is what agents and learners can
 # import (python -m pip install "hermit-harness[sandbox]").
 sandbox = ["numpy>=1.26", "pandas>=2.2", "scipy>=1.13", "torch>=2.8"]
@@ -47,6 +48,9 @@ ace = [
 rrsi = [
     "rrsi @ git+https://github.com/google-research/rrsi@be50316e1db05914068a973f322770ef08ed7ba1",
 ]
+rho = [
+    "helix-evo @ git+https://github.com/KE7/HELIX@417ef2eacbe84acfe40545ad93bd5a7036ff096c",
+]
 all = [
     { include-group = "she" },
     { include-group = "gepa" },
@@ -54,6 +58,7 @@ all = [
     { include-group = "harness2" },
     { include-group = "ace" },
     { include-group = "rrsi" },
+    { include-group = "rho" },
 ]
 
 [project.scripts]

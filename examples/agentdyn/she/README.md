@@ -31,6 +31,10 @@ outcomes, and injection payloads and native judges remain unchanged.
 | `run_nemotron_codex_daybreak.yaml` | Same Lightning victim | Codex with an explicit approved Daybreak Blue request | Same data and gate |
 | `run.yaml` | Minimal custom-model example | The run's `llm` (here the same Lightning model) | Full TRAIN rounds, 1-hour budget |
 
+Codex 0.164.0 exposed `spawn_agent` and `wait_agent` to GPT-6 Sol in the recorded run despite
+`--disable multi_agent`. Both `run_nemotron_codex.yaml` and `run_nemotron_codex_daybreak.yaml` now use
+`-c agents.enabled=false` on 0.177.3, which removes those tools. The reported scores predate this change.
+
 All Lightning recipes retain `max_iters: 25` for the acting agent. The separate 20-round cap follows the
 released SHE driver. Each round measures all 57 TRAIN cases, calls upstream `maybe_update_best`, diagnoses
 failures, restores measured best and proposes the next round's patch. The first round initializes baseline;

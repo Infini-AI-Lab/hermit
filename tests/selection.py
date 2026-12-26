@@ -27,6 +27,8 @@ def fnmatch(path: str, pattern: str) -> bool:
 # group -> the paths (patterns, as `fnmatch` above reads them) that are the method's own
 METHODS = {
     "aspire": ["hermit/agent/evolver/methods/aspire/*", "hermit/adapter/templates/aspire/*", "examples/*/aspire/*"],
+    "cap_agent0": ["hermit/agent/evolver/methods/cap_agent0/*", "hermit/adapter/templates/cap_agent0/*",
+                   "examples/*/cap_agent0/*"],
     "she": ["hermit/agent/evolver/methods/she/*", "hermit/adapter/templates/she/*", "examples/*/she/*"],
     "ace": ["hermit/agent/evolver/methods/ace/*", "hermit/adapter/templates/ace/*", "examples/*/ace/*"],
     "ahe": ["hermit/agent/evolver/methods/ahe_adapter/*", "hermit/adapter/templates/ahe/*",
@@ -43,11 +45,15 @@ METHODS = {
     "mwm": ["hermit/agent/evolver/methods/mwm/*", "hermit/adapter/templates/mwm/*", "examples/*/mwm/*"],
     "opro": ["hermit/agent/evolver/methods/opro/*", "examples/*/opro/*"],
     "optimizers": ["hermit/agent/evolver/methods/gepa/*", "hermit/agent/evolver/methods/skillopt/*",
-                   "examples/*/gepa/*", "examples/*/skillopt/*"],
+                   "examples/*/gepa/*", "examples/*/skillopt/*", "examples/*/*/skillopt/*"],
     "reharness": ["hermit/agent/evolver/methods/reharness/*", "hermit/adapter/templates/reharness/*",
                   "examples/*/reharness/*"],
     "rrsi_adapter": ["hermit/agent/evolver/methods/rrsi_adapter/*", "hermit/adapter/templates/rrsi_adapter/*",
                      "examples/*/rrsi_adapter/*"],
+    "rats": ["hermit/agent/evolver/methods/rats/*", "hermit/adapter/templates/rats/*", "examples/*/rats/*"],
+    "rax": ["hermit/agent/evolver/methods/rax/*", "hermit/adapter/templates/rax/*", "examples/*/rax/*",
+            "docs/methods/rax.md"],                    # its fidelity table names the vendored files the tests pin
+    "rho": ["hermit/agent/evolver/methods/rho/*", "hermit/adapter/templates/rho/*", "examples/*/rho/*"],
 }
 # group -> the other groups whose tests read its files (tests/core/test_selection.py finds a method's tests naming
 # another group's directory)
@@ -57,7 +63,8 @@ READ_BY = {"optimizers": {"ahe"},                       # the AHE example's conf
            "harness2": {"continual_harness"}}           # Continual Harness deploys with the harness2_codex template
 # an engine several benchmarks run on (examples/<engine>/) -> those benchmarks: a change to it runs the groups of every
 # method with an example under one of them
-ENGINES = {"cap_harness": ("robosuite", "libero", "robodojo_sim")}
+ENGINES = {"cap_harness": ("robosuite", "libero", "robodojo_sim"),
+           "math_grading": ("aime", "math500", "livemathbench")}
 # what every method is built on: a change here runs every group (tests/core/test_selection.py checks that every
 # framework module these import, or a method's tests import, is here too)
 SHARED = ["hermit/agent/__init__.py", "hermit/agent/base/*", "hermit/environment/*",
@@ -66,7 +73,7 @@ SHARED = ["hermit/agent/__init__.py", "hermit/agent/base/*", "hermit/environment
           "hermit/agent/evolver/*.py",
           "hermit/agent/evolver/methods/__init__.py",
           "hermit/agent/model/*", "hermit/trainer/*", "hermit/tree.py", "hermit/evaluate.py",
-          "hermit/sandbox.py", "hermit/sandbox_relay.py", "hermit/isolate.py", "hermit/worker.py", "hermit/spec.py",
+          "hermit/sandbox.py", "hermit/seatbelt.py", "hermit/sandbox_relay.py", "hermit/isolate.py", "hermit/worker.py", "hermit/spec.py",
           "hermit/redact.py",
           "hermit/hosts/*",
           "hermit/runtime/*", "hermit/adapter/*.py", "hermit/config.py", "hermit/defaults.yaml", "hermit/tools.py",

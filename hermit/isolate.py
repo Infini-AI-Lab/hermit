@@ -1,6 +1,6 @@
 """The task sandbox, the judge's sandboxes and the declared tools' sandbox (docs/developer/sandbox-design.md).
 
-The acting agent runs in the task sandbox: a worker process (`worker.py`) inside bubblewrap that runs the agent on
+The acting agent runs in the task sandbox: a worker process (`worker.py`) in the native sandbox that runs the agent on
 one task and hands the result back, so nothing the agent or the adapter's code starts runs with the framework's
 access. What the sandbox shows is the run config's `environment` section and nothing else:
 
@@ -31,10 +31,12 @@ model's hosts, nothing of the run.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 import dataclasses
 import fnmatch
 import json
 import os
+import signal
 from pathlib import Path
 import re
 import shutil
@@ -49,9 +51,10 @@ from hermit.agent.base.credentials import held
 from hermit.agent.base.cli import CLIS
 from hermit.agent.base.endpoint import cli_endpoint, endpoint_spec
 from hermit.redact import redact_name, redact_tree
-from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, framework_env,
-                            gpu_list, hidden_paths, model_access, network_mode, owner_readable, package_closure,
-                            program_paths, sandbox_fault, sanitized_copy, set_hidden)
+from hermit.sandbox import (LIMITS, NETWORK_MODES, PACKAGE, AllowlistProxy, Bind, Sandbox, cache_dirs,
+                            framework_env, gpu_list, hidden_paths, model_access, network_mode, owner_readable,
+                            package_closure, program_paths, resolve_backend, backend_fault, sandbox_fault, sanitized_copy,
+                            set_hidden)
 from hermit.environment.bwrap import task_sandbox
 from hermit.environment.spec import EnvironmentSpec
 from hermit.task import RunOutput, load_callable, output_record
@@ -96,6 +99,7 @@ def validate(config) -> None:
     """The sandbox sections of a run config: types, modes, and the declared paths against the run's secrets."""
     d = config.data
     s, env, judge = d["sandbox"], d["environment"], d["judge"]
+    resolve_backend(s.get("backend", "auto"))
     if not isinstance(s.get("enabled", True), bool):
         raise ValueError("sandbox.enabled must be true or false")
     if s.get("enforce", "required") not in ("required", "best_effort"):
@@ -155,6 +159,8 @@ def validate(config) -> None:
     mode = judge.get("mode") or "host"
     if mode not in JUDGE_MODES:
         raise ValueError(f"judge.mode must be one of {list(JUDGE_MODES)}, not {mode!r}")
+    if judge.get("factory") and mode != "host":
+        raise ValueError("judge.factory requires judge.mode: host")
     for key in ("tests", "collect"):
         if judge.get(key) is not None and not isinstance(judge[key], list):
             raise ValueError(f"judge.{key} must be a list")
@@ -266,6 +272,20 @@ def run_secrets(config) -> list[Path]:
     directory that holds a bound path)."""
     hard, runs = _secrets(config)
     return [*hard, *([runs] if runs is not None else [])]
+
+
+def task_hidden(config) -> list[Path]:
+    """What sandbox.hide covers in the agent's task sandbox: all of it but a package environment.packages names too
+    (`servelearnbench` in both), which the agent's own code imports: a benchmark whose environment and scoring are one
+    package. A module of it named by itself stays covered. Every other sandbox but the judge's covers the package:
+    the learner's, the adapter's, where code the learner wrote runs, and a task's declared tools, which the learner
+    calls (they take the run's whole list, set_hidden). Such a module's __pycache__ is made here: the run's list
+    names the package's directory alone."""
+    d = config.data
+    own = {re.sub(r"[-.]+", "_", str(p)).lower() for p in d["environment"].get("packages") or []}
+    hidden = hidden_paths([n for n in d["sandbox"].get("hide") or [] if n.lower() not in own])
+    cache_dirs(hidden)
+    return hidden
 
 
 def config_paths(config, where: str, values) -> list[Path]:
@@ -393,14 +413,24 @@ def _log_binds(work: Path, logs: list[Path], own: list[Path], existing: bool = F
 def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(), writable=(), env=None,
                 keep=(), forward=(), timeout: float | None = None, binds=()) -> dict:
     """Run worker.py in the sandbox with `job`; return its payload, or raise with what it left behind. After
-    `timeout` seconds the sandbox is stopped (everything in it goes with it: its own process namespace)."""
-    read_end, write_end = os.pipe()
+    `timeout` seconds the worker is stopped (a PID namespace on Linux, a process group on macOS)."""
+    if box.backend == "seatbelt" and box.confines():
+        from hermit.seatbelt import worker_view
+        with worker_view(box, job, work, readable, binds) as (job, readable, binds, native):
+            if job["kind"] == "agent" and _cli_kind(job.get("name"), job.get("params") or {}) == "codex":
+                native["codex_session"] = True
+            return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native)
+    return _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, {})
+
+
+def _launch_worker(box, job, work, home, readable, writable, env, keep, forward, timeout, binds, native):
     env = dict(env or framework_env())
+    read_end, write_end = os.pipe()
     env["HA_RESULT_FD"] = str(write_end)
     try:
         args, env = box.wrap([sys.executable, str(WORKER)], readable=list(readable), writable=[work, *writable],
                              env=env, home=home, keep=["PYTHONPATH", "HA_RESULT_FD", *keep], forward=list(forward),
-                             binds=list(binds))
+                             binds=list(binds), **native)
     except BaseException:
         os.close(read_end)
         os.close(write_end)
@@ -417,7 +447,7 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
         raise
     try:
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                cwd=str(work), pass_fds=(write_end,))
+                                cwd=str(work), pass_fds=(write_end,), start_new_session=bool(native))
     except BaseException:
         os.close(read_end)
         out.close()
@@ -440,6 +470,9 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     reader.start()
     reader.join(timeout)
     if reader.is_alive():
+        if native:
+            from hermit.environment.base import _kill_group
+            _kill_group(proc)
         proc.kill()
         proc.wait()
         reader.join(10)
@@ -453,6 +486,9 @@ def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(),
     except subprocess.TimeoutExpired:
         proc.kill()
         code = proc.wait()
+    if native:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
     box.abandon(args)                                    # ended: a report that never came is not waited for
     if not data:
         out.seek(max(0, os.fstat(out.fileno()).st_size - 1500))
@@ -551,14 +587,19 @@ class SandboxedAgent:
             if self.cli and codex_login.LOGINS.get(login) == self.cli else None
         if self.plan is not None:
             self.plan.mkdir(parents=True, exist_ok=True)
-        # The task sandbox is the bwrap backend's (hermit.environment.bwrap), with what is the agent's own added: its
+        # The task sandbox is the native backend's (hermit.environment.bwrap), with what is the agent's own added: its
         # model's hosts and key variable, a login's plan and its hosts, the CLI's installation.
         self.records = records
         self.sandbox, self.allow_proxy = task_sandbox(
             self.spec, enforce=self.enforce, records=records, role=role,
             probe_absent=[*HOME_SECRETS, *run_secrets(config)], extra_readable=program,
             extra_writable=[self.plan] if self.plan is not None else [], extra_env=model_keys,
-            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])])
+            extra_hosts=[*model_hosts, *(codex_login.hosts(login) if self.plan is not None else [])],
+            hide=task_hidden(config))
+        if self.sandbox.backend == "seatbelt":
+            # A readable code directory may contain .logs from previous runs. The staged entry
+            # point gets the current call's logs through its private alias.
+            self.sandbox.hide.extend(p for p in self.logs if any(p.is_relative_to(r) for r in self.spec.read))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 
@@ -641,6 +682,9 @@ class SandboxedAgent:
             # The log is copied into the learner's material outside any sandbox: it must lie where this call could
             # write (its work directory, its logs, the declared write paths), never a file it merely names.
             confined = self.sandbox.confines()            # best_effort without bubblewrap: no bind was applied
+            if confined and self.sandbox.backend == "seatbelt":
+                # The staged .logs alias is gone by now. The worker resolved it before returning.
+                binds = []
             log = _owned_log(rec.get("log"), [work, *self.sandbox.writable, *([] if confined else self.logs)],
                              binds if confined else [])
             extra = dict(rec.get("extra") or {})
@@ -729,20 +773,21 @@ class ContainerAgent:
 
 def cli_sandbox(spec: dict, *, records: Path | None = None, enabled: bool = True, enforce: str = "required",
                 probe_absent=(), role: str = "llm") -> tuple[Sandbox | None, AllowlistProxy | None]:
-    """(the sandbox every session of a model only a CLI reaches runs in, its allowlist proxy or None): the run's `llm:
-    {cli: ...}` (role llm, the Trainer's) and an acting pipeline's `agent.params.model: {cli: ...}` (role agent-model,
-    agent_pipeline's). Each session sees its empty workspace and home (granted per call) and nothing of the run, holds
-    its model's key variable, and reaches only its model: its provider's hosts or its login's, through a proxy of its
-    own, and a model server or meter on the loopback. A Claude login's token is not among the sandbox's variables: the
-    Base Agent passes it by name with each session. The login's plan stays outside (the Base Agent waits for it and
-    reports to it from this process); the isolation check proves it absent, and the user's own Claude Code sign-in.
-    Its callers give it the run's `enabled`, `enforce` and secrets to probe (`run_secrets`, HOME_SECRETS). (None, None)
+    """(the sandbox every session of a model only a CLI reaches runs in, its allowlist proxy or None): the run's
+    `llm: {cli: ...}` (role llm, the Trainer's), an acting pipeline's `agent.params.model: {cli: ...}` (role
+    agent-model, agent_pipeline's), and a judge that grades through the CLI (examples/math_grading, role
+    math-judge). Each session sees its empty workspace and home (granted per call) and nothing of the run, holds its
+    model's key variable, and reaches only its model: its provider's hosts or its login's, through a proxy of its
+    own, and a model server or meter on the loopback. A Claude login's token is not among the sandbox's variables:
+    the Base Agent passes it by name with each session. The login's plan stays outside (the Base Agent waits for it
+    and reports to it from this process); the isolation check proves it absent, and the user's own Claude Code
+    sign-in. Its callers give it the run's `enabled`, `enforce` and secrets to probe (`run_secrets`, HOME_SECRETS). (None, None)
     with `isolation: container`: the container is the boundary."""
     if (spec.get("isolation") or "sandbox") != "sandbox":
         return None, None
-    if enabled and enforce == "required" and not shutil.which("bwrap"):      # refused before anything is started
-        raise ValueError(f"a model through {spec.get('cli')} runs each session in a bubblewrap sandbox of its own "
-                         "(isolation: sandbox, the default), and bubblewrap (bwrap) is not installed: install it, give "
+    if enabled and enforce == "required" and (fault := backend_fault()):
+        raise ValueError(f"a model through {spec.get('cli')} runs each session in a sandbox of its own "
+                         f"(isolation: sandbox, the default), and {fault}: install it, give "
                          "the model isolation: container, or set sandbox.enforce: best_effort (unconfined, recorded)")
     keys, hosts, ports = model_access([spec.get("binding")])
     login = spec.get("login")
@@ -912,6 +957,7 @@ class SandboxedJudge:
             binds, writable = [Bind(fresh, str(work), True)], []
         # The log the agent returned is a sanitized copy beside its work directory: the judge reads it there.
         log_copy = [out.log.parent] if out.log and Path(out.log).parent.name == f"{work.name}.log" else []
+        readable = [*self.readable, *log_copy]
         env, keep = framework_env(), []
         if self.script:
             private = task.get("_private") or {}
@@ -927,10 +973,16 @@ class SandboxedJudge:
                 tests = place / "tests"
                 shutil.copytree(private["tests"], tests, symlinks=True)
                 shutil.copytree(private["step_tests"], tests, symlinks=True, dirs_exist_ok=True)
-            binds = [*binds, Bind(tests, TESTS), Bind(logs, LOGS, True)]
             env[SANDBOX_ENV], keep = "1", [SANDBOX_ENV]
+            if self.box.backend == "seatbelt" and self.box.confines():
+                # Portable verifier scripts use these names instead of Linux mount points.
+                env.update(HERMIT_TESTS=str(tests), HERMIT_VERIFIER_LOGS=str(logs))
+                keep += ["HERMIT_TESTS", "HERMIT_VERIFIER_LOGS"]
+                readable.append(tests)
+            else:
+                binds = [*binds, Bind(tests, TESTS), Bind(logs, LOGS, True)]
         try:
-            payload = _run_worker(self.box, job, place, home=home, readable=[*self.readable, *log_copy],
+            payload = _run_worker(self.box, job, place, home=home, readable=readable,
                                   writable=writable, env=env, keep=keep,
                                   forward=self.forward, timeout=self._timeout(task), binds=binds)
         finally:
@@ -964,17 +1016,19 @@ def task_environments(config, *, log=None):
         # by a sign-in of this machine's own it would carry there
         raise ValueError(f"agent {backend} in Harbor's environments needs a model binding (agent.model: <backend>/"
                          "<model>) or a login (login: chatgpt | claude)")
-    if backend in ("codex", "claude") and isinstance(binding, dict):
-        # the runner's check: a CLI runs in the task's container, which cannot reach this machine's loopback
+    freehand = d["agent"].get("name") == "freehand"
+    in_container = model if freehand else binding if backend in ("codex", "claude") else None
+    if isinstance(in_container, dict):
+        # An in-container model client cannot reach a model served on this machine's loopback.
         from urllib.parse import urlsplit
         from hermit.agent.model.backends import Binding
-        bound = Binding.from_spec(binding)
-        url = bound.base_url if backend == "codex" else bound.backend.messages_root
+        bound = Binding.from_spec(in_container)
+        url = bound.backend.messages_root if backend == "claude" else bound.base_url
         if (urlsplit(str(url)).hostname or "") in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
             raise ValueError(f"the model's endpoint {url} is on this machine's loopback, which a task container cannot "
                              "reach: serve it on an address the container reaches (<NAME>_BASE_URL); the answer and "
                              "ReAct agents, which call the model from this machine, may use the loopback")
-    _, hosts, _ = model_access([params.get("binding"), params.get("model")])
+    model_keys, hosts, _ = model_access([params.get("binding"), params.get("model")])
     login = params.get("login")
     hosts = [*hosts, *(h for h in codex_login.hosts(login) if h not in hosts)]     # a subscription's own hosts too
     # the driver (and Harbor's compose, which takes its environment as a base) never sees an ambient credential the
@@ -982,9 +1036,12 @@ def task_environments(config, *, log=None):
     # Claude subscription's token, and for Claude Code another bill's or a parent session's variables
     from hermit.agent.base.cli import CLAUDE_BILLING, CLAUDE_INHERITED
     drop = ["CODEX_FORCE_AUTH_JSON", "CODEX_AUTH_JSON_PATH", codex_login.TOKEN_ENV]
+    if freehand:
+        drop.extend(model_keys)
     if params.get("backend") in ("claude", "claude-code") or d["agent"].get("name") in ("claude-code", "claude"):
         drop += [*CLAUDE_BILLING, *CLAUDE_INHERITED, "CLAUDE_FORCE_OAUTH"]
-    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop)
+    environments = HarborEnvironments(section, base=Path(config.base), allowed_hosts=hosts, log=log, drop_env=drop,
+                                      task_image_skills=freehand, task_network_mcp=freehand)
     # what the agent needs installed before its phase (Agent.installs), which Harbor's setup installs: a built-in
     # agent's (a task's own class is not loaded on this machine; one in Harbor's environment brings what it needs)
     from hermit.agent.acting.agent import builtin
@@ -1032,7 +1089,8 @@ def judge_for(config, pipeline):
     d = config.data
     mode = d["judge"].get("mode") or "host"
     if mode == "host" or not isinstance(pipeline, SandboxedAgent):
-        return load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        judge = load_callable(f"{d['judge']['path']}:{d['judge']['name']}", config.base)
+        return judge(config, pipeline) if d["judge"].get("factory") else judge
     return SandboxedJudge(config, pipeline)
 
 

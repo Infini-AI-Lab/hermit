@@ -16,10 +16,11 @@ agent:
   concurrency: 4
   timeout_min: null           # a sandboxed task call that runs longer is stopped and recorded as an error; null: none
   params: {}                  # Layer 3: the Acting Agent's own settings (docs/framework/agent-layers.md)
-  base: null                  # Layer 2: codex | claude | pi | mini-swe-agent | opencode | dsh | hermes | react, or
+  base: null                  # Layer 2: codex | claude | pi | mini-swe-agent | opencode | dsh | hermes | freehand | react, or
                               # direct (Layer 1's single model call, for a task's own loop); its settings go in a
                               # section of its name
   model: null                 # Layer 1: a <backend>/<model> reference, or {ref | name, login, effort, price, ...}
+  freehand: null
   codex: null
   claude: null
   pi: null
@@ -56,6 +57,7 @@ environment:                   # the task sandbox, where the acting agent runs (
 judge:
   path: null
   name: score
+  factory: false               # host only: call name(config, pipeline) once to build the judge
   mode: host                   # host: on the host, from the answer | shared: in the task sandbox after the agent |
                                # separate: in a fresh judge sandbox holding the collected paths
   tests: []                    # shared, separate: paths only the judge sees, read-only (its answers, test files)
@@ -82,9 +84,11 @@ evolver_access:
   send_material_out: false
 sandbox:                       # docs/developer/sandbox-design.md
   enabled: true                # false: everything the run starts runs unconfined (a warning; not for reported results)
-  enforce: required            # required: refuse to run without bubblewrap | best_effort: run unconfined, recorded
+  backend: auto                # auto | bwrap (Linux) | seatbelt (macOS)
+  enforce: required            # required: refuse without the backend | best_effort: run unconfined if missing
   hide: []                     # modules or packages of the framework's environment covered in every sandbox but the
-                               # judge's (a benchmark's scoring the agent does not import): `pkg.scoring`
+                               # judge's (a benchmark's scoring the agent does not import): `pkg.scoring`; one that
+                               # environment.packages names too, the agent's task sandbox shows (it imports it)
   evolver:                     # the learner's sandbox: a fixed layout under /w, its models, the tool endpoint
     allowed_hosts: []          # more hosts the learner may reach, through the allowlist proxy
     env: []                    # environment variables passed to the learner's sessions (its models' keys pass anyway;

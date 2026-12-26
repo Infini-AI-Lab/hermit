@@ -62,6 +62,12 @@ ones still running when the phase ends. `upload` and `download` take the same pa
 Harbor's file copies (an upload is given to the agent user). Commands are accepted only during
 the agent phase.
 
+Freehand starts each bash tool in its own process group for per-command timeouts. Its launch sets
+`track_bash_groups=True` so the bridge also stops an active tool group before Harbor collects artifacts.
+The tool runs with its original arguments and shell search path. The Fireworks key in the example passes
+on a descriptor to Freehand's provider client. The driver removes the bound key variable from the environment
+it supplies to Docker Compose.
+
 ## Two kinds of agent
 
 The commands a CLI's model asks for do not pass through the bridge: the CLI runs in the container, like a terminal
@@ -130,5 +136,8 @@ teardown). Each of them had to match Harbor's behavior, and the differences kept
 own `Trial.run()` owning the trial, those steps are Harbor's code and cannot drift from it; Hermit keeps the agent
 and the outcome code it already had. One bridge serves every agent, so a new agent never touches Harbor.
 
-What a Harbor environment does not support yet (a multi-step task, the agent's mounts, ...) is refused rather than
-dropped: see [Benchmarks](../framework/task.md#benchmarks).
+What a Harbor environment does not support yet (the agent's mounts, adapter tools, ...) is refused rather than
+dropped: see [Benchmarks](../framework/task.md#benchmarks). A multi-step task runs as a stream: the driver builds
+Harbor's `MultiStepTrial`; the first bridge `run()` starts step one, and each `done` ends the agent phase, lets
+Harbor verify it, and either returns the step's verdict with the next step's instruction and budget or ends the
+trial. Hermit keeps the environment open across the rows and stops it after the last step.

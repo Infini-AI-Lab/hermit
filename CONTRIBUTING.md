@@ -68,7 +68,8 @@ GitHub Actions (`.github/workflows/tests.yml`) runs `python -m pytest --changed`
 pull request, and the complete suite on main, daily and on demand, on Ubuntu with bubblewrap. Tests whose
 dependencies it does not install (agent CLIs, AgentDyn, prepared benchmark data) skip there, as they do locally.
 
-Sandbox and MWM integration tests require Linux, bubblewrap, and usable namespaces; some tests do not yet skip
+The native sandbox job runs on macOS with Seatbelt. Bubblewrap and MWM integration tests require Linux
+and usable namespaces. Some tests do not yet skip
 automatically when those prerequisites are absent. On macOS, run the applicable core tests and identify the
 Linux checks that remain unverified. See [sandbox configuration](docs/framework/configuration.md) for the
 execution boundaries. CI and platform-test organization are tracked separately for follow-up work.

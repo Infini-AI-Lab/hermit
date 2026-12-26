@@ -52,6 +52,7 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 | Base Agent | What it does |
 |---|---|
 | `react` | The framework's tool loop: call the model, run the tools it asks for, call it again |
+| `freehand` | Freehand's released single-bash loop with its editable transcript, inside a Harbor task environment |
 | `codex` | The Codex CLI, working in a workspace |
 | `claude` | The Claude Code CLI, working in a workspace |
 | `pi` | The Pi CLI, working in a workspace (no roles, no web search) |
@@ -59,6 +60,10 @@ How a model takes steps. Layer 2 holds only the framework's agents:
 | `opencode` | The OpenCode CLI, working in a workspace (a model reference only; no roles, no web search) |
 | `dsh` | The DeepSeek Harness CLI, working in a workspace (no roles; web search only with a model on DeepSeek's own API) |
 | `hermes` | The Hermes Agent CLI, working in a workspace (a model reference only; no roles, no web search) |
+
+Freehand takes a chat-completions backend through `agent.model`. Its acting agent accepts static adapter context and a context tool. Its bash tool starts in the task's workspace by default. A benchmark can set `agent.params.workdir` to an absolute directory inside the task container. Freehand uses that directory for bash and names it in the task instruction. Install the `freehand` extra in Hermit's environment. The task image needs bash and Python 3.9 or newer.
+
+Set native limits under `agent.freehand`. Supported keys are `max_turns`, `max_cost_usd`, `bash_timeout_s`, `tool_output_max_chars`, `image_max_bytes`, `status_line`, `retry_budget_s`, `request_max_retries` and `stream_max_retries`. Freehand applies `max_cost_usd` using its benchmark status-line prices. Hermit accounts for reported tokens using the model binding's prices. A request interrupted before the provider returns usage leaves the total cost unknown.
 
 API, the only one Layer 3 sees:
 
@@ -177,7 +182,7 @@ before. The same endpoint over a CLI Base Agent answers each request with one se
 as its instructions, the rest as its prompt, its reply as the reply): `llm: {cli: claude, model: ..., login: claude,
 ...}` (or `cli: codex`, `login: chatgpt`, or `cli: pi` with a `<backend>/<model>` reference) makes the run's model one only the CLI reaches, such as a model on a
 subscription, for the Evolvers that call `ctx.agent` and the `llm` tool, and `agent.model: {cli: ...}` the same for an
-acting pipeline, which sees a local URL. Such a session works in an empty directory of its own, in a bubblewrap
+acting pipeline, which sees a local URL. Such a session works in an empty directory of its own, in a native
 sandbox of its own (`isolation: sandbox`, the default) or a container (`isolation: container`), and is given no tools
 (`text_only`): a Claude Code or Pi session can only reply, a Codex session can still run commands inside its sandbox. A chat
 call sees no files, so a role that is to read files runs a session itself (`make(...).run(prompt, environment)`). What a
@@ -256,7 +261,7 @@ agent:
     answer: ../utils/task.py:answer
   model: {name: gpt-6-luna, login: chatgpt, effort: medium}           # Layer 1
   codex: {web_search: false, timeout_s: 3600}         # Layer 2
-environment: {image: "officeqa-codex:0.164.0"}         # where it runs: a container of its own
+environment: {image: "officeqa-codex:0.177.3"}         # where it runs: a container of its own
 
 evolver:
   name: meta_harness_adapter                           # Layer 3
@@ -333,7 +338,7 @@ Configurations that name an agent, an Evolver or a template (`agent.name: codex`
 | `isolation`, `sandbox`, `container` in a Base Agent's settings | the environment: `Sandboxed(path, sandbox=box)`, `Container(path, settings={...})`; given as settings, refused |
 | `make("direct", settings, model)`, `hermit.agent.base.direct` | `Direct(settings, model)`, `hermit.agent.model.direct` (Layer 1); `make("direct")` is refused |
 | `hermit.agent.base.container` | `hermit.environment.docker` |
-| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, OpenCode, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
+| `agent.name: harbor` (Hermit's agents injected into `harbor run`) | Codex, Claude Code, OpenCode, `answer`, `react` or a custom agent that takes the `environment` argument, in the task's Harbor environment (`environment.harbor`; Pi, dsh, mini-swe-agent and Hermes refuse it), verified by Harbor's verifier (`judge: {path: hermit.task.verify, name: environment}`) |
 | `Mount`, `Limits` from `hermit.agent.base.interface` | `hermit.environment` (still importable from the interface) |
 | a benchmark's own copy of the tool loop | a `ReactAgent` subclass with `@tool` methods and hooks |
 | `@tool(description, parameters)` | also `@tool` alone: the description from the docstring, the schema from the signature |

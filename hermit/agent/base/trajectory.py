@@ -24,13 +24,14 @@ import re
 
 CODEX_STREAM = "agent-codex.jsonl"
 CLAUDE_STREAM = "agent-claude.jsonl"
+FREEHAND_STREAM = "agent-freehand.jsonl"
 PI_STREAM = "agent-pi.jsonl"
 MINI_SWE_AGENT_STREAM = "agent-mini-swe-agent.jsonl"
 OPENCODE_STREAM = "agent-opencode.jsonl"
 DSH_STREAM = "agent-dsh.jsonl"
 HERMES_STREAM = "agent-hermes.jsonl"
 # the file a host's log keeps its events under
-STREAM_HOSTS = {CODEX_STREAM: "codex", CLAUDE_STREAM: "claude", PI_STREAM: "pi",
+STREAM_HOSTS = {FREEHAND_STREAM: "freehand", CODEX_STREAM: "codex", CLAUDE_STREAM: "claude", PI_STREAM: "pi",
                 MINI_SWE_AGENT_STREAM: "mini-swe-agent", OPENCODE_STREAM: "opencode", DSH_STREAM: "dsh",
                 HERMES_STREAM: "hermes"}
 STREAMS = tuple(STREAM_HOSTS)
@@ -62,6 +63,18 @@ def events(path: Path) -> list[dict]:
             except ValueError:
                 continue
     return out
+
+
+# What Codex 0.162 to 0.165 say, twice a session, of the one setting Hermit writes that they do not know
+# (cli.CODEX_HOME_SETTINGS): no error of the session's, nor of the user's configuration. A notice that names another
+# setting, alone or beside that one, is kept.
+CODEX_OWN_SETTING = re.compile(r"Codex is ignoring 1 unrecognized configuration setting\b[^`]*"
+                               r"`features\.omit_skill_descriptions` is ignored\.\s*")
+
+
+def codex_own_notice(item: dict) -> bool:
+    """Whether an `error` item is an older Codex's notice of a setting of Hermit's own (CODEX_OWN_SETTING)."""
+    return item.get("type") == "error" and bool(CODEX_OWN_SETTING.fullmatch(str(item.get("message") or "")))
 
 
 def codex_steps(stream: list[dict]) -> list[Step]:
@@ -111,7 +124,7 @@ def codex_steps(stream: list[dict]) -> list[Step]:
                                                        "prompt": item.get("prompt"), "status": item.get("status")},
                                                       ensure_ascii=False),
                               output=json.dumps(item.get("agents_states") or {}, ensure_ascii=False, default=str)))
-        elif t == "error":
+        elif t == "error" and not codex_own_notice(item):
             steps.append(Step("error", str(item.get("message") or "")))
     return steps
 
@@ -469,10 +482,25 @@ def hermes_steps(stream: list[dict]) -> list[Step]:
     return steps
 
 
+def freehand_steps(stream: list[dict]) -> list[Step]:
+    """The upstream assistant journal and tool_end observer events (including the output the model saw)."""
+    steps = []
+    for event in stream:
+        kind = event.get("kind")
+        if kind == "assistant":
+            steps.append(Step("message", str(event.get("text") or "")))
+        elif kind == "tool_end":
+            steps.append(Step("command", command=str((event.get("args") or {}).get("command") or ""),
+                              output=str(event.get("result") or "")))
+        elif kind == "finish" and event.get("status") != "done":
+            steps.append(Step("error", str(event.get("summary") or event.get("status"))))
+    return steps
+
+
 # Each host's stream: the reader of its events, and the event types that mark it (tried in this order when a stream
 # is found by its events). A host's stream is added here and in STREAM_HOSTS.
-READERS = {"codex": codex_steps, "claude": claude_steps, "pi": pi_steps, "mini-swe-agent": mini_swe_agent_steps,
-           "opencode": opencode_steps, "dsh": dsh_steps, "hermes": hermes_steps}
+READERS = {"freehand": freehand_steps, "codex": codex_steps, "claude": claude_steps, "pi": pi_steps,
+           "mini-swe-agent": mini_swe_agent_steps, "opencode": opencode_steps, "dsh": dsh_steps, "hermes": hermes_steps}
 MARKS = (("codex", {"thread.started", "turn.started", "turn.completed", "turn.failed", "item.completed"}),
          ("mini-swe-agent", {"session.started"}),
          ("claude", {"system", "assistant", "user", "result"}),

@@ -1,11 +1,13 @@
-"""Generic Linux/bubblewrap Python execution. Never falls back to host execution.
+"""Native sandboxed Python execution. Never falls back to host execution.
 
 MWM owns discovery and admission policy; this module supplies the execution primitive: the framework's sandbox
 (hermit.sandbox) with no network, no environment variables but the interpreter's, the adapter read-only at /w and the
 tool's directory at /work, on the framework's interpreter (its environment's packages, as every sandbox shows them).
-macOS sandbox-exec is intentionally not treated as equivalent.
+Seatbelt uses the adapter's read-only host paths and a private temporary directory. A process already
+inside Seatbelt cannot itself start a second sandbox, so admission there remains unavailable.
 """
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +19,10 @@ class PythonSandbox:
         self.root = root.resolve()
 
     def status(self):
+        if sys.platform == "darwin":
+            from hermit.sandbox import backend_fault
+            fault = "Seatbelt cannot start inside another sandbox" if os.environ.get("HA_SEATBELT") else backend_fault()
+            return {"available": not fault, "backend": None if fault else "macos-seatbelt", "reason": fault or ""}
         available = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
         return {"available": available, "backend": "linux-bubblewrap" if available else None,
                 "reason": "" if available else "Linux bubblewrap is unavailable; executable admission and execution are disabled."}
@@ -32,7 +38,11 @@ class PythonSandbox:
             if not work.is_relative_to(self.root) or not work.is_dir():
                 raise ValueError("Sandbox work directory must be inside the bound adapter")
             binds, chdir = [Bind(self.root, "/w"), Bind(work, "/work")], work
-        box = Sandbox(network="no-network", binds=binds, env_allow=[], framework=False, enforce="required",
+        readable = []
+        if sys.platform == "darwin":
+            readable = [self.root] if directory is not None else []
+            binds, chdir = [], chdir if directory is not None else None
+        box = Sandbox(network="no-network", binds=binds, readable=readable, env_allow=[], framework=False, enforce="required",
                       role="python")
         try:
             env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}

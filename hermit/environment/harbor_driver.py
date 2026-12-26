@@ -3,10 +3,10 @@ library only (never hermit), and speaks JSON lines on its stdin and stdout.
 
     <harbor venv>/bin/python -I harbor_driver.py        # hermit.environment.harbor starts it, one per task
 
-Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check (a task's skills or MCP servers, a
-Windows container: refused for this bridge), the environment's start (the prebuilt image pulled or the Dockerfile
-built, its build timeout and multiplier, the healthcheck), the agent's setup (under Harbor's setup timeout, the
-baseline network policy, the agent user), the agent phase (the task's agent network policy, its user, its timeout),
+Harbor runs the whole trial with its own `Trial.run()`: Harbor's capability check, the environment's start (the
+prebuilt image pulled or the Dockerfile built, its build timeout and multiplier, the healthcheck), the agent's setup
+(under Harbor's setup timeout, the baseline network policy, the agent user), the agent phase (the task's agent network
+policy, its user, its timeout),
 the verifier (`[verifier] environment_mode` shared or separate, the tests uploaded only now, its timeout), the
 environment's stop, result.json and the scrub of the trial's files.
 The agent in it is HermitBridge, a Harbor agent with no logic of its own (an external agent, as Harbor calls one):
@@ -28,10 +28,12 @@ Requests, one JSON object a line: {"id": n, "op": <op>, ...}; each is answered, 
               `timeout` there, and `stdin` given through a file; only during the agent phase
     upload    {source, target}: a file or a folder of this machine to `target`, given to the agent user when it is not
               root (Hermit's provisioning, as the runner's); download {source, target}: the other way
-    done      {agent_logs} -> {rewards, exception, verifier_dir, verifier_mode, trial_dir}: the agent phase ends (the
-              process group of each command still running killed, the registered credential files removed,
+    done      {agent_logs} -> {rewards, exception, verifier_dir, verifier_mode, trial_dir, ...}: the agent phase ends
+              (the process group of each command still running killed, the registered credential files removed,
               `agent_logs`, a folder of this machine, copied scrubbed into the trial's agent logs, /logs/agent, which a
-              verifier may read), and the trial runs on to its end
+              verifier may read), and the trial runs on to its end. For a multi-step task the step is verified and the
+              reply carries that step's verdict plus `next` (the following phase's instruction, workspace and budgets)
+              when Harbor starts it; the last step carries `steps` and `steps_run` and no `next`
     secret    {paths}: credential files there (a CLI home's sign-in), removed at the agent phase's end
     stop      -> {result}: a trial still running is cancelled (Harbor's own teardown); the driver exits
 
@@ -56,11 +58,14 @@ import tempfile
 import time
 import traceback
 import uuid
+from urllib.parse import urlsplit
 
 from harbor.agents.base import BaseAgent
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
 from harbor.models.agent.name import AgentName
-from harbor.models.task.verifier_mode import resolve_task_verifier_mode
+from harbor.models.task.config import TaskConfig as TaskDefinition
+from harbor.models.task.verifier_mode import resolve_step_verifier_mode, resolve_task_verifier_mode
 from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig, TrialConfig, VerifierConfig
 from harbor.models.trial.paths import EnvironmentPaths
 from harbor.trial.trial import Trial
@@ -111,6 +116,32 @@ TOKEN = "hermit-mark-"                  # each agent command's own word on its c
 PIDS = "/tmp/hermit-pid-"               # where each running command's process group leader is written (the runner's)
 
 
+def track_bash_groups(command: str, mark: str) -> str:
+    """Register the foreground bash groups a harness creates with setsid. Keep its native per-tool timeout and
+    leave services from completed commands alone. The registered leader keeps its unique token in argv until the
+    original bash finishes. The model's shell receives its original PATH and arguments."""
+    guard = f'''file={PIDS}${{0#{TOKEN}}}
+printf '%s\\n' "$$" > "$file" || exit 1
+if [ "$PPID" != "$HERMIT_BASH_PARENT_PID" ] || ! kill -0 "$PPID" 2>/dev/null; then exit 1; fi
+unset HERMIT_BASH_PARENT_PID
+"$@"
+rc=$?
+rm -f -- "$file"
+exit "$rc"'''
+    shim = f'''#!/bin/sh
+PATH=${{PATH#*:}}
+export PATH
+real=$(command -v bash) || exit 127
+exec "$real" -c {shlex.quote(guard)} "{TOKEN}{mark}-$$" "$real" "$@"'''
+    return f'''bin=$(mktemp -d "${{TMPDIR:-/tmp}}/hermit-bash-XXXXXXXX") || exit 1
+printf '%s\\n' {shlex.quote(shim)} > "$bin/bash" && chmod 700 "$bin/bash" || exit 1
+( export PATH="$bin:$PATH" HERMIT_BASH_PARENT_PID="$BASHPID"; exec {command} )
+rc=$?
+rm -f -- "$bin/bash"
+rmdir -- "$bin"
+exit "$rc"'''
+
+
 def kill_groups(pattern: str) -> str:
     """A shell line (run as root) that kills the process group of each agent command whose pid file `pattern`
     matches, as the runner's _stop_session killed a session's (each command runs under setsid: its group holds what
@@ -123,7 +154,8 @@ def kill_groups(pattern: str) -> str:
             "c=$(tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null); "
             "case \"$c\" in *\"$t-$m\"*) kill -KILL -$p 2>/dev/null; groups=\"$groups $p\"; "
             "files=\"$files $f\";; *) rm -f -- \"$f\";; esac; done; "
-            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do l=$(cat $s 2>/dev/null) || continue; "
+            "[ -n \"$groups\" ] || exit 0; "
+            "n=0; while [ $n -lt 25 ]; do left=; for s in /proc/[0-9]*/stat; do IFS= read -r l 2>/dev/null < \"$s\" || continue; "
             "l=${l##*) }; set -- $l; for g in $groups; do [ \"$3\" = \"$g\" ] && [ \"$1\" != Z ] && [ \"$1\" != X ] "
             "&& left=1; done; done; if [ -z \"$left\" ]; then for f in $files; do rm -f -- \"$f\"; done; exit 0; fi; "
             "sleep 0.2; n=$((n+1)); done; exit 1")   # a group not confirmed gone keeps its file: tried again
@@ -359,16 +391,98 @@ class HermitBridge(BaseAgent):
         await DRIVER.phase(instruction, environment)
 
 
+class TaskImageSkillsBridge(HermitBridge):
+    """The agent reads a task image's skills in place with its shell. No agent-level skills are injected."""
+    capabilities = AgentCapabilities(skills=True)
+
+
+class TaskSidecarMCPBridge(TaskImageSkillsBridge):
+    """Give the shell runtime the task's registered, headerless HTTP endpoints on its Docker network."""
+    capabilities = AgentCapabilities(skills=True, mcp_servers=True)
+
+
+def task_sidecar_mcp_servers(req: dict) -> dict:
+    """Only task-declared Compose sidecars can be exposed through this shell bridge."""
+    env = req.get("environment") or {}
+    if not (req.get("task_network_mcp") and req.get("task_image_skills")) or env.get("type", "docker") != "docker":
+        return {}
+    task = Path(req["task_dir"])
+    compose = task / "environment" / "docker-compose.yaml"
+    if env.get("import_path") or not compose.is_file():
+        return {}
+    servers = TaskDefinition.model_validate_toml((task / "task.toml").read_text()).environment.mcp_servers
+    if not servers:
+        return {}
+    import yaml
+    try:
+        document = yaml.safe_load(compose.read_text())
+    except yaml.YAMLError:
+        return {}
+    if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
+        return {}
+    services = document["services"].keys() - {"main"}
+    registered = {}
+    for server in servers:
+        if server.transport not in ("sse", "streamable-http") or server.headers or server.command or server.args:
+            return {}
+        try:
+            url = urlsplit(server.url or "")
+            if (url.scheme not in ("http", "https") or url.hostname not in services or url.username is not None
+                    or url.password is not None or url.query or url.fragment or url.port == 0):
+                return {}
+        except ValueError:
+            return {}
+        registered[server.name] = {"url": server.url, "transport": server.transport}
+    return registered
+
+
+def copy_verifier_artifact(source: Path, target: Path) -> list[str]:
+    """Stage with Harbor's tar filter and retain the submitted directories' group/other read and search bits."""
+    from harbor.environments.tar_transfer import copy_via_tar
+
+    refused = copy_via_tar(source, target)
+    if source.is_symlink() or not source.is_dir():
+        return refused
+
+    # Python's tar data filter discards directory modes, leaving the host umask to decide whether the
+    # verifier's unprivileged workers can traverse the submission. Harbor keeps the staging parent private.
+    access = {os.path.relpath(path, source): os.fstat(fd).st_mode & 0o077
+              for path, _, _, fd in os.fwalk(source, follow_symlinks=False)}
+    copied = target / source.name
+    for path, _, _, fd in os.fwalk(copied, topdown=False, follow_symlinks=False):
+        original = access.get(os.path.relpath(path, copied))
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if original is not None:
+            # A shared host umask can also give the staged copy write access absent from the submission.
+            writable = mode & original & 0o022
+            desired = (mode & ~0o077) | (original & 0o055) | writable
+            if desired != mode:
+                os.fchmod(fd, desired)
+    return refused
+
+
 class Driver:
     def __init__(self, out):
+        # This interpreter serves one trial. Harbor 0.25 stages separate-verifier artifacts through this hook.
+        from harbor.trial import artifact_handler
+        if os.name == "posix" and hasattr(artifact_handler, "copy_via_tar"):
+            artifact_handler.copy_via_tar = copy_verifier_artifact
         self.out = out
         self.trial: Trial | None = None
+        self.task_mcp_servers: dict = {}
         self.run_task: asyncio.Task | None = None
         self.installs: list = []
         self.installed: dict = {}
         self.bins: dict = {}                           # cli -> whether its mounted binary serves (setup's word)
-        self.phase_started: asyncio.Future = asyncio.get_running_loop().create_future()
+        # Resolved when Harbor calls the bridge's run() for the next step; a multi-step trial arms a new one after
+        # each step. `done` is replaced at every step's start.
+        self.phase_waiter: asyncio.Future = asyncio.get_running_loop().create_future()
         self.done = asyncio.Event()
+        self.current_step_index: int | None = None
+        self.reported_step_index: int | None = None
+        self.pending_phases: dict[int, dict] = {}
+        self.step_done_events: dict[int, asyncio.Event] = {}
+        self.step_exc_log: list[tuple[int | None, BaseException]] = []
         self.agent_logs: str | None = None
         self.env = None                                # the environment, while the agent phase is on
         self.in_phase = False
@@ -377,6 +491,7 @@ class Driver:
         self.workdir: str | None = None                # the workspace there (the agent phase's working directory)
         self.has_timeout: bool | None = None
         self.mark = uuid.uuid4().hex                   # this environment's: each command's pid file starts with it
+        self.tracks_bash_groups = False
         self.agent_ops: set = set()                    # the agent's operations in flight
         self.transfers = asyncio.Lock()                # a transfer at a time, never beside the phase's end
         self.secrets: set = set()                      # the credentials the agent's commands were given (scrubbed)
@@ -396,8 +511,12 @@ class Driver:
             raise RuntimeError("the trial is already started")
         agent = {k: v for k, v in (req.get("agent") or {}).items() if k in AGENT_FIELDS and v is not None}
         fields = {k: v for k, v in (req.get("trial") or {}).items() if k in TRIAL_FIELDS and v is not None}
+        bridge = f"{MODULE}:TaskImageSkillsBridge" if req.get("task_image_skills") else BRIDGE
+        self.task_mcp_servers = task_sidecar_mcp_servers(req)
+        if self.task_mcp_servers:
+            bridge = f"{MODULE}:TaskSidecarMCPBridge"
         config = TrialConfig(task=TaskConfig(path=Path(req["task_dir"])), trial_name=req["trial_name"],
-                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=BRIDGE, **agent),
+                             trials_dir=Path(req["trials_dir"]), agent=AgentConfig(import_path=bridge, **agent),
                              environment=EnvironmentConfig(**(req.get("environment") or {})),
                              verifier=VerifierConfig(**(req.get("verifier") or {})), job_id=uuid.uuid4(), **fields)
         try:
@@ -409,16 +528,32 @@ class Driver:
         recorded = trial._record_exception
 
         def record(exc, _recorded=recorded):             # Harbor keeps the first; the driver keeps them all
-            self.exceptions.append(exc)
+            step_idx = (len(trial.result.step_results) - 1
+                        if getattr(trial.task, "has_steps", False) and trial.result.step_results else None)
+            self._remember_exception(step_idx, exc)
             _recorded(exc)
         trial._record_exception = record
-        if trial.task.has_steps:                         # refused as Harbor refuses a task: never run again
-            raise Failed("UnsupportedTask", f"{trial.task.name} has [[steps]]: a multi-step task is not served here")
+        if getattr(trial.task, "has_steps", False):
+            # Harbor 0.25's step runners catch these operations themselves, bypassing _record_exception.
+            # In particular, a verifier error after AgentTimeoutError is not stored even in the step result.
+            # Observe the operations before those catches, without changing Harbor's first-error policy.
+            for name in ("_run_agent_phase", "_run_shared_verifier", "_run_separate_verifier",
+                         "_reset_shared_step_verifier_dirs", "_emit"):
+                operation = getattr(trial, name)
+
+                async def observed(*args, _operation=operation, **kwargs):
+                    step_idx = len(trial.result.step_results) - 1 if trial.result.step_results else None
+                    try:
+                        return await _operation(*args, **kwargs)
+                    except Exception as exc:
+                        self._remember_exception(step_idx, exc)
+                        raise
+                setattr(trial, name, observed)
         self.trial, self.installs = trial, list(req.get("installs") or [])
         self.run_task = asyncio.create_task(trial.run())
-        await asyncio.wait({self.run_task, self.phase_started}, return_when=asyncio.FIRST_COMPLETED)
-        if self.phase_started.done() and not self.phase_started.cancelled():
-            return self.phase_started.result()
+        await asyncio.wait({self.run_task, self.phase_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if self.phase_waiter.done() and not self.phase_waiter.cancelled():
+            return self.phase_waiter.result()
         with contextlib.suppress(BaseException):        # the trial ended before its agent phase: its exception
             self.run_task.result()
         info = trial.result.exception_info
@@ -427,6 +562,12 @@ class Driver:
         if any(word in message for word in UNSUPPORTED):
             kind = "UnsupportedTask"
         raise Failed(kind, message)
+
+    def _remember_exception(self, index: int | None, exc: BaseException) -> None:
+        # Nested observed operations and the trial's outer recorder may see the same exception object.
+        if not any(sidx == index and seen is exc for sidx, seen in self.step_exc_log):
+            self.exceptions.append(exc)
+            self.step_exc_log.append((index, exc))
 
     async def setup(self, environment) -> None:
         """Harbor's agent setup (its timeout, the baseline network policy, the agent user): each CLI Hermit asked
@@ -516,7 +657,19 @@ class Driver:
         verifier) and Hermit's logs copied, scrubbed, into the trial's agent logs."""
         self.phase_began = time.time()                   # as Harbor's agent timeout began (it awaits this run)
         trial = self.trial
-        self.env, self.user = environment, trial.task.config.agent.user
+        step = None
+        if getattr(trial.task, "has_steps", False):
+            steps = trial.task.config.steps or []
+            index = len(trial.result.step_results) - 1
+            if not 0 <= index < len(steps):
+                raise HarborDriverError(f"the trial's step {index + 1} is not in the task's steps")
+            step, self.current_step_index = steps[index], index
+        else:
+            index = None
+            self.current_step_index = None
+        find_user = getattr(trial, "_step_agent_user", None)
+        self.env, self.user = environment, (find_user(step) if step is not None and find_user is not None
+                                           else trial.task.config.agent.user)
         found = await environment.exec(f"printf '{WORKDIR_MARK}%s\\n' \"$PWD\"")
         marked = [line[len(WORKDIR_MARK):] for line in ((found.stdout or "") + (found.stderr or "")).splitlines()
                   if line.startswith(WORKDIR_MARK)]
@@ -529,21 +682,47 @@ class Driver:
         if said.return_code != 0 or not owner or not __import__("re").fullmatch(r"\d+:\d+", owner[-1]):
             raise HarborDriverError(f"the task's agent user has no uid:gid here: {said.stdout!r}"[:500])
         self.owner = None if owner[-1].split(":")[0] == "0" else owner[-1]
-        plan = trial._network_plan(None)
-        self.in_phase = True
-        self.phase_started.set_result({
-            "workdir": self.workdir, "user": self.user, "agent_timeout_sec": trial.agent_timeout_sec,
-            "setup_timeout_sec": trial.agent_setup_timeout_sec, "verifier_timeout_sec": trial.verifier_timeout_sec,
+        plan = trial._network_plan(step)
+        phase_timeout = (trial._step_agent_timeout_sec(step) if step is not None else trial.agent_timeout_sec)
+        verifier_timeout = (trial._step_verifier_timeout_sec(step) if step is not None
+                            else trial.verifier_timeout_sec)
+        verifier_timeout = verifier_timeout if verifier_timeout is not None else trial.verifier_timeout_sec
+        verifier_mode = (resolve_step_verifier_mode(trial.task.config, step).value if step is not None
+                         else resolve_task_verifier_mode(trial.task.config).value)
+        done_event = asyncio.Event()
+        self.done = done_event
+        if index is not None:
+            self.step_done_events[index] = done_event
+        self.agent_logs = None
+        info = {
+            "workdir": self.workdir, "user": self.user, "agent_timeout_sec": phase_timeout,
+            "setup_timeout_sec": trial.agent_setup_timeout_sec, "verifier_timeout_sec": verifier_timeout,
             "build_timeout_sec": trial.environment_build_timeout_sec,
             # Harbor's timer started as it called this run: the phase's absolute end, on this machine's clock
-            "deadline_epoch": self.phase_began + float(trial.agent_timeout_sec) if trial.agent_timeout_sec else None,
+            "deadline_epoch": self.phase_began + float(phase_timeout) if phase_timeout else None,
             "trial_dir": str(trial.paths.trial_dir), "os": str(trial.task.config.environment.os.value),
-            "verifier_mode": resolve_task_verifier_mode(trial.task.config).value, "instruction": instruction,
+            "verifier_mode": verifier_mode, "instruction": instruction,
             "agent_network": str(getattr(plan.agent_phase.network_mode, "value", plan.agent_phase.network_mode)),
-            "installed": self.installed, "bins": self.bins})
+            **({"task_mcp_servers": self.task_mcp_servers} if self.task_mcp_servers else {}),
+            "installed": self.installed, "bins": self.bins}
+        if getattr(trial.task, "has_steps", False):
+            info.update({"step": step.name, "step_index": index + 1,
+                         "steps": len(trial.task.config.steps or [])})
+        if not self.phase_waiter.done():
+            self.in_phase = True
+            self.reported_step_index = index
+            self.phase_waiter.set_result(info)
+        elif index is not None and self.reported_step_index is not None and index > self.reported_step_index:
+            # Harbor timed out the previous step, verified it and entered this step before Hermit sent `done`
+            # for the previous step: hold `in_phase` closed until `done_op` hands this phase over to Hermit.
+            self.in_phase = False
+            self.pending_phases[index] = info
+        else:
+            self.in_phase = True
+            self.reported_step_index = index
         cancelled = False
         try:
-            await self.done.wait()
+            await done_event.wait()
         except asyncio.CancelledError:                   # Harbor's agent timeout, or the trial cancelled
             cancelled = True
         await self._close_phase(cancelled)
@@ -553,6 +732,7 @@ class Driver:
         waits for it): never cut short by the deadline it follows, bounded by its own END_PHASE_S; one that did not
         finish, past its bound or for any other reason, is HarborDriverError (Harbor runs no verifier after it)."""
         self.in_phase = False
+        self.done.set()                                # a timed-out phase is closed too, even without Hermit's done
         ending = asyncio.ensure_future(asyncio.wait_for(self._end_phase(), END_PHASE_S))
         while not ending.done():
             try:
@@ -588,7 +768,11 @@ class Driver:
             await asyncio.gather(*self.agent_ops, return_exceptions=True)
         async with self.transfers:
             try:
-                killed = await self.env.exec(kill_groups(f"{PIDS}{self.mark}-*"), cwd="/", user="root")
+                cleanup = kill_groups(f"{PIDS}{self.mark}-*")
+                if self.tracks_bash_groups:
+                    # A tool can register while the first sweep stops its parent. Sweep again after the parent is gone.
+                    cleanup = f"( {cleanup} ) && ( {cleanup} )"
+                killed = await self.env.exec(cleanup, cwd="/", user="root")
                 failed = None if killed.return_code == 0 else "an agent command's process group could not be ended"
             except Exception as exc:                     # noqa: BLE001 - the credentials removed all the same
                 failed = f"an agent command's process group could not be ended: {type(exc).__name__}: {exc}"
@@ -600,6 +784,9 @@ class Driver:
                 raise HarborDriverError(failed)
             await self._scrub_streams()
             await self._publish_logs()
+            self.secret_files.clear()
+            self.streams.clear()
+            self.agent_logs = None
 
     async def _remove_credentials(self) -> None:
         if not self.secret_files:
@@ -653,18 +840,89 @@ class Driver:
         if self.agent_logs and Path(self.agent_logs).is_dir():
             await asyncio.to_thread(safe_copy, Path(self.agent_logs), self.trial.paths.agent_dir, self.secrets)
 
+    def _said(self, kind, message):
+        return {"type": kind, "message": scrubbed(str(message or "").encode(), self.secrets).decode()}
+
+    def _step_payload(self, trial, index: int) -> dict:
+        """One completed step's verdict and directories, as the single-step reply's fields."""
+        steps = trial.task.config.steps or []
+        results = trial.result.step_results or []
+        step = steps[index] if 0 <= index < len(steps) else None
+        done = results[index] if 0 <= index < len(results) else None
+        rewards = done.verifier_result.rewards if done is not None and done.verifier_result is not None else None
+        info = done.exception_info if done is not None else None
+        exception = self._said(info.exception_type, info.exception_message) if info is not None else None
+        later = [self._said(type(e).__name__, str(e)) for sidx, e in self.step_exc_log if sidx == index]
+        if step is not None:
+            agent_dir, verifier_dir = (trial.paths.step_agent_dir(step.name),
+                                       trial.paths.step_verifier_dir(step.name))
+            mode = resolve_step_verifier_mode(trial.task.config, step).value
+        else:
+            agent_dir, verifier_dir = trial.paths.agent_dir, trial.paths.verifier_dir
+            mode = resolve_task_verifier_mode(trial.task.config).value
+        return {"rewards": dict(rewards) if rewards else None, "exception": exception, "later": later,
+                "agent_dir": str(agent_dir), "verifier_dir": str(verifier_dir), "verifier_mode": mode,
+                "trial_dir": str(trial.paths.trial_dir),
+                **({"step": step.name, "step_index": index + 1, "steps": len(steps)}
+                   if step is not None else {}),
+                **({"steps_run": len(results)} if step is not None else {})}
+
     async def done_op(self, req: dict) -> dict:
         if self.run_task is None:
             raise RuntimeError("the trial is not started")
-        if not self.done.is_set():
+        trial = self.trial
+        has_steps = getattr(trial.task, "has_steps", False)
+        index = self.reported_step_index if self.reported_step_index is not None else self.current_step_index
+        if has_steps and self.pending_phases:
+            # Harbor already advanced past the timed-out previous step and entered the next phase before
+            # Hermit sent `done`: hand the waiting next phase to Hermit without touching its `done` event.
+            next_index = min(self.pending_phases)
+            next_info = self.pending_phases.pop(next_index)
+            self.reported_step_index = next_index
+            self.in_phase = (not self.run_task.done() and next_index == self.current_step_index
+                             and not self.step_done_events[next_index].is_set())
+            payload = self._step_payload(trial, index if index is not None else 0)
+            payload["next"] = next_info
+            return payload
+        target_done = self.step_done_events.get(index) if (has_steps and index is not None) else self.done
+        if target_done is not None and not target_done.is_set():
             self.agent_logs = req.get("agent_logs")
-            self.done.set()
+            target_done.set()
+        self.phase_waiter = asyncio.get_running_loop().create_future()
+        await asyncio.wait({self.run_task, self.phase_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if (has_steps and self.phase_waiter.done()
+                and not self.phase_waiter.cancelled()):
+            # The step ended and Harbor moved on to the next one, verified the step before it and kept the
+            # environment: reply with this step's verdict and the next phase's instruction/budget.
+            payload = self._step_payload(trial, index if index is not None else 0)
+            payload["next"] = self.phase_waiter.result()
+            next_index = payload["next"]["step_index"] - 1
+            self.in_phase = (not self.run_task.done() and next_index == self.current_step_index
+                             and not self.step_done_events[next_index].is_set())
+            return payload
         failed = None
         try:
             await asyncio.shield(self.run_task)
         except BaseException as exc:                     # noqa: BLE001 - the trial itself raised (its finalize)
             failed = exc
-        trial = self.trial
+        if getattr(trial.task, "has_steps", False):
+            results = trial.result.step_results or []
+            index = index if index is not None else len(results) - 1
+            if results and 0 <= index:
+                index = min(index, len(results) - 1)
+                scrub_tree(trial.paths.trial_dir, self.secrets)
+                payload = self._step_payload(trial, index)
+                if len(results) > index + 1:
+                    next_info = results[index + 1].exception_info or getattr(trial.result, "exception_info", None)
+                    if next_info is not None:
+                        payload["next_exception"] = self._said(next_info.exception_type, next_info.exception_message)
+                elif payload["exception"] is None:
+                    info = getattr(trial.result, "exception_info", None)
+                    if info is not None:
+                        payload["exception"] = self._said(info.exception_type, info.exception_message)
+                if failed is not None and not payload["rewards"] and payload["exception"] is None:
+                    raise HarborDriverError(f"the trial ended with no verdict: {type(failed).__name__}: {failed}")
+                return payload
         scrub_tree(trial.paths.trial_dir, self.secrets)  # Harbor's scrub ran in its trial; the agent's own too
         try:
             result = json.loads(trial.paths.result_path.read_text())
@@ -675,8 +933,7 @@ class Driver:
         if failed is not None and not rewards and not info:
             raise HarborDriverError(f"the trial ended with no verdict: {type(failed).__name__}: {failed}")
 
-        def said(kind, message):
-            return {"type": kind, "message": scrubbed(str(message or "").encode(), self.secrets).decode()}
+        said = self._said
         exception = said(info.get("exception_type"), info.get("exception_message")) if info else None
         # every exception after the one Harbor kept (it records the first): a verifier that failed after the agent's
         # timeout is read by its own policy
@@ -696,8 +953,8 @@ class Driver:
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
-        if not self.phase_started.done():                # a start waiting on it: answered with the stop
-            self.phase_started.cancel()
+        if not self.phase_waiter.done():                 # a start waiting on it: answered with the stop
+            self.phase_waiter.cancel()
         await end_clients()
         if self.trial is not None:
             scrub_tree(self.trial.paths.trial_dir, self.secrets)
@@ -725,8 +982,12 @@ class Driver:
 
     async def exec(self, req: dict) -> dict:
         self._note_secrets(req)
-        return await self._run_command(req, str(req["command"]), req.get("timeout_sec"), req.get("user", None),
-                                       f"{self.mark}-{uuid.uuid4().hex[:8]}")
+        mark = f"{self.mark}-{uuid.uuid4().hex[:8]}"
+        command = str(req["command"])
+        if req.get("track_bash_groups"):
+            self.tracks_bash_groups = True
+            command = track_bash_groups(command, mark)
+        return await self._run_command(req, command, req.get("timeout_sec"), req.get("user"), mark)
 
     async def _run_command(self, req: dict, command: str, timeout, user, mark: str) -> dict:
         """The command under setsid in a process group of its own (the runner's launch), its leader's pid in a file

@@ -41,7 +41,7 @@ off.
 ## Requirements and setup
 
 Install and authenticate the selected learner CLI in the environment where training runs. Sandboxed program
-execution uses Linux and bubblewrap. The acting pipeline can use a different model or host.
+execution uses bubblewrap on Linux and Seatbelt on macOS. The acting pipeline can use a different model or host.
 
 ```yaml
 evolver:

@@ -34,10 +34,9 @@ jobs:
           sudo apt-get install -y bubblewrap strace
           python -m venv "$RUNNER_TEMP/test-env"
           "$RUNNER_TEMP/test-env/bin/python" -m pip install --upgrade pip
-          # the methods' dependency groups and the mini-swe-agent extra, so their tests run rather than skip (not
-          # ace's group: it pulls torch)
-          "$RUNNER_TEMP/test-env/bin/python" -m pip install -e '.[test,mini-swe-agent]' \
-            --group gepa --group skillopt --group harness2 --group rrsi --group she
+          # Install the methods and acting-agent runtimes exercised by the tests.
+          "$RUNNER_TEMP/test-env/bin/python" -m pip install -e '.[test,mini-swe-agent,freehand]' \
+            --group gepa --group skillopt --group harness2 --group rrsi --group she --group rho
           echo "$RUNNER_TEMP/test-env/bin" >> "$GITHUB_PATH"
       - name: The test groups this pull request touches
         if: github.event_name == 'pull_request'
@@ -46,3 +45,20 @@ jobs:
       - name: The whole suite
         if: github.event_name != 'pull_request'
         run: python -m pytest -q -rs
+
+  macos-sandbox:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise native confinement on macOS
+        run: |
+          python -m venv "$RUNNER_TEMP/hermit-env"
+          source "$RUNNER_TEMP/hermit-env/bin/activate"
+          python -m pip install -e '.[test]'
+          python -m pytest -q -rs tests/core/test_seatbelt.py tests/core/test_sandbox.py \
+            tests/core/test_isolate.py tests/core/test_sandboxed_evolvers.py tests/core/test_session_sandbox.py \
+            tests/core/test_environment.py tests/core/test_task_directory.py

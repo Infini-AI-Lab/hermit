@@ -13,7 +13,7 @@ from hermit.agent.base.endpoint import cli_problems
 from hermit.agent.base.interface import LoginFailed
 from hermit.agent.model.backends import bindings_of, list_models, probe as probe_model, problems_of, registry, warnings_of
 from hermit.config import Config
-from hermit.sandbox import hidden_paths, set_hidden
+from hermit.sandbox import backend_fault, hidden_paths, resolve_backend, set_hidden
 from hermit.agent.evolver.loader import find, instantiate, load_class
 from hermit.spec import check_spec
 from hermit.agent.acting.agent import load_agent
@@ -138,14 +138,15 @@ def run_check(config: Config, *, probe: bool = True, log=print) -> bool:
                 sandbox_problems.append(f"evolver_access.environment path does not exist: {path}")
     except ValueError as exc:
         sandbox_problems.append(str(exc))
-    if d["sandbox"]["enabled"] and d["sandbox"].get("enforce", "required") == "required" and not shutil.which("bwrap"):
-        sandbox_problems.append("sandbox.enforce is required but bubblewrap (bwrap) is not installed")
+    backend = resolve_backend(d["sandbox"].get("backend", "auto"))
+    if d["sandbox"]["enabled"] and d["sandbox"].get("enforce", "required") == "required" and (fault := backend_fault()):
+        sandbox_problems.append(f"sandbox.enforce is required but {fault}")
     if d["environment"].get("image") and d["sandbox"]["enabled"] and not shutil.which("docker"):
         sandbox_problems.append("environment.image needs Docker, which is not installed")
-    where = host_pipeline(config) or "the task sandbox (bubblewrap)"
+    where = host_pipeline(config) or f"the task sandbox ({backend})"
     report("sandbox", sandbox_problems,
            f"enabled={d['sandbox']['enabled']}, enforce={d['sandbox'].get('enforce', 'required')}, agent: {where}, "
-           f"network={d['environment'].get('network')}, judge={d['judge'].get('mode') or 'host'}")
+           f"backend={backend}, network={d['environment'].get('network')}, judge={d['judge'].get('mode') or 'host'}")
     # Budgets.
     b = d["trainer"]["budget"]
     report("budgets", [] if any(b.get(k) for k in ("usd", "tokens", "hours")) else ["no hard budget is set"],
@@ -160,7 +161,7 @@ def run_check(config: Config, *, probe: bool = True, log=print) -> bool:
             probe_pipeline, close = agent_pipeline(config, "check", records=None)
             judge = judge_for(config, probe_pipeline)
             environments = task_environments(config)
-        except Exception as exc:
+        except (Exception, LoginFailed) as exc:     # a judge on a login may miss its sign-in (a SystemExit)
             close()                  # what was started before the error
             probe_pipeline, close = None, (lambda: None)
             record = {"status": "error", "error": f"the check sandbox: {exc}", "judge": {"score": 0.0},

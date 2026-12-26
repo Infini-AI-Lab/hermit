@@ -101,7 +101,7 @@ agent:
 ### A coding-agent CLI as the acting agent
 
 `codex`, `claude-code`, `pi`, `mini-swe-agent`, `opencode`, `dsh` and `hermes` act with a coding-agent CLI in a
-workspace of Hermit's (or, for Codex and Claude Code, in a task's own Harbor environment: [Benchmarks](#benchmarks)):
+workspace of Hermit's (or, for Codex, Claude Code and OpenCode, in a task's own Harbor environment: [Benchmarks](#benchmarks)):
 a task gives what is its own, in configuration and, where its workspace is built in code, in functions it names
 (`file.py:function`, or `package.module:function` for a method that brings its own session, as ASPIRE's
 `hermit.agent.evolver.methods.aspire.actor`); the agent does the rest. OfficeQA's Codex runs are one such
@@ -122,7 +122,7 @@ agent:
     timeout_s: 3600
     workspaces: ~/.cache/hermit/officeqa-codex     # outside any checkout: Codex reads a repository's instructions
 environment:                              # the acting agent's sandbox: here a Docker container per session
-  image: "officeqa-codex:0.162.0"
+  image: "officeqa-codex:0.177.3"
   container: {network: oq-sandbox, proxy: "http://oq-egress:3128"}
 ```
 
@@ -267,8 +267,8 @@ itself (B).
 | Verifier | Harbor's, in the task's environment (`[verifier] environment_mode`: shared or separate); the judge `hermit.task.verify:environment` reads its verdict | the task's `tests/test.sh`, run by Hermit in the judge's sandbox (`hermit.task.verify:script`, `mode: shared` or `separate`); a task without `tests/` is scored by a judge of the benchmark's own on the host |
 | `task.toml` limits | applied by Harbor; Hermit adds the agent's model hosts to `allowed_hosts` | the agent's timeout and the network applied by Hermit; a task that needs more memory than `environment.resources.memory_mb` is refused; `cpus` is not applied |
 | Harbor at run time | needed (in a venv of its own) | not needed (`hermit/task/directory.py` reads the format) |
-| Not supported yet (refused) | the adapter's tools, the agent's mounts, `prepare` and `collect`, multi-step tasks | files placed in the agent's workspace before it starts, multi-step tasks |
-| Examples | `terminal_bench_2_0`, `terminal_bench_science`, `swebench_verified`, `algotune`, `labbench`, `officeqa/gepa/run_codex_harbor.yaml` | `libero`, `robosuite`, `robodojo_sim`, `clbench_*`, `servelearnbench`, `agentdyn`, `agentdojo`, `officeqa` |
+| Not supported yet (refused) | the adapter's tools, the agent's mounts, `prepare` and `collect` | files placed in the agent's workspace before it starts, multi-step tasks |
+| Examples | `terminal_bench_2_0`, `terminal_bench_2_1`, `terminal_bench_science`, `swebench_verified`, `swebench_pro_v2`, `deepswe`, `algotune`, `labbench`, `harvey_lab`, `officeqa_harbor`, `workbuddy_bench`, `officeqa/gepa/run_codex_harbor.yaml` | `aime`, `math500`, `livemathbench`, `web`, `libero`, `robosuite`, `robodojo_sim`, `clbench_*`, `servelearnbench`, `agentdyn`, `agentdojo`, `officeqa` |
 
 The task format is the same, so a task set of B moves to A when its tasks need stricter isolation: give each task's
 `environment/` a Dockerfile (or a `docker_image`) and the run config `environment.harbor`. OfficeQA runs both ways:
@@ -290,7 +290,7 @@ tasks/<task>/
 
 Each task's row (its public half, what the agent is handed) holds the instruction, its settings and its metadata, and
 `harbor_task`, the directory's name; where its directory and tests are is its private half, which only the judge
-reads. `data.view: <file.py>:<function>` turns each row into the row the task set's agents and learners read instead
+reads. `data.view: <file.py>:<function>` also works with existing JSONL indexes. It turns each row into the row the task set's agents and learners read instead
 (a benchmark moved from a `tasks.jsonl` to task directories keeps its prompts and its learning material so); what a
 task asks of its environment is checked either way. A benchmark's `prepare.py` writes each task with
 `hermit.task.directory.write_task(<dir>, instruction, metadata={...}, environment={"network_mode": ...})`, whose
@@ -310,7 +310,8 @@ judge:
   mode: shared            # over the agent's work; separate: a fresh sandbox with judge.collect's paths
 ```
 
-`tests/` is shown at `/tests` and a fresh log directory at `/logs/verifier`; `test.sh` runs in the agent's workspace
+`tests/` is shown at `/tests` and a fresh log directory at `/logs/verifier` (on macOS, at the paths
+`HERMIT_TESTS` and `HERMIT_VERIFIER_LOGS` name: a script that hard-codes the Linux paths needs Linux); `test.sh` runs in the agent's workspace
 (`HERMIT_WORKSPACE`, from the output's `extra.workspace`) with the agent's output in the file `HERMIT_OUTPUT` names,
 and writes `reward.txt` (one number) or `reward.json` (named numbers: `reward` is the score, else their mean). Beyond
 Harbor, `feedback.txt` there is the feedback a learning method reads (else the script's output's tail). A task whose
@@ -450,10 +451,20 @@ verifier mode only: a separate verifier gets its own mounts and the task's confi
 
 Not supported in a Harbor environment yet, and refused rather than dropped: the adapter's tools (the framework's tool
 server runs on this machine), the agent's `mounts`, `prepare` and `collect`, readable mounts, hidden paths or a
-network limit of Hermit's (the task's task.toml says what its environment reaches), and a multi-step task
-(`[[steps]]`, which needs one environment across the Trainer's steps). The credentials an agent command was given are
+network limit of Hermit's (the task's task.toml says what its environment reaches). The credentials an agent command was given are
 scrubbed from the logs Hermit hands the verifier (and, in a local Docker environment, from a CLI's stream there) and
 from the trial's files after the trial.
+
+**Multi-step tasks.** A task with `[[steps]]` and `steps/<name>/{instruction.md, tests/}` is indexed as one row per
+step (`<task>:<step>`, in step order). The run starts one environment for the stream, hands the acting agent the first
+step, ends that step with Harbor's verifier (its own instruction, agent and verifier timeouts, user, network policy,
+verifier mode and `tests/`), and only then begins the next step's agent phase in the same environment. Each row is
+judged by its own step's verifier verdict; the task's `min_reward` gate still ends the remaining steps, whose rows
+are scored zero rather than infra. `run_tasks` and the Trainer keep all rows of a stream in one chunk and in order.
+`run_agent` also runs a multi-step stream when all of its step rows are passed together, while a partial or single
+step row passed on its own ends `stream_order` and is unscored (so methods that sample individual rows through
+`run_agent` need multi-step tasks excluded or own-stream learning only). Agent resume and the adapter's tools remain
+unsupported in a task's Harbor environment.
 
 | `environment.harbor` | Meaning |
 |---|---|
@@ -474,6 +485,11 @@ from the trial's files after the trial.
 A task row (`tasks.jsonl`, written by `python -m hermit.harbor.dataset index <tasks dir> --out tasks.jsonl
 [--rollouts k]`) names its directory as `harbor_task`, so a benchmark's split files apply with one rollout a task;
 `k` rollouts of a task are `k` rows (`<task>#<k>`). A directory of task directories as `data.tasks` works too.
+
+A benchmark can set `dataset.view` in its manifest to select the public fields written to the prepared JSONL,
+including smoke rows. If the view hides or renames `harbor_task`, Hermit keeps the original directory name for the
+runner in `_private.harbor_task`. The release files retain their content hashes. Set the same idempotent `data.view`
+to read an index prepared by an earlier version.
 
 **Packaging a benchmark.** `python -m hermit.harbor.dataset prepare utils/benchmark.yaml` makes an example's data from
 the `dataset:` block of its benchmark file: the registry's tasks (`ref: <name>@<version>`, downloaded under
@@ -559,6 +575,8 @@ judge:
 
 Paths are relative to the config file. `agent.name` includes the class or function name; `judge.path` names the file
 or module and `judge.name` names the function (default `score`). `agent.params` is the agent's to read.
+For a host judge that needs run settings, set `judge.factory: true`. Hermit calls the named
+function once with `(config, pipeline)` to obtain a regular `judge(task, output)` callable.
 
 Run the [offline example](trainer.md#minimal-example) to exercise these interfaces. For a real model and document
 environment, see [OfficeQA](../recipes/officeqa.md).

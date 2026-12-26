@@ -184,7 +184,7 @@ Train and evaluate harness adapters on benchmarks using different evolution meth
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/skillopt.html">SkillOpt</a></td>
-<td><a href="examples/officeqa/skillopt/">OfficeQA</a></td>
+<td><a href="examples/officeqa/skillopt/">OfficeQA</a> · <a href="examples/searchqa/skillopt/">SearchQA</a></td>
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/gepa.html">GEPA</a></td>
@@ -229,7 +229,7 @@ Train and evaluate harness adapters on benchmarks using different evolution meth
 </tbody>
 </table>
 
-Walkthroughs: [OfficeQA](https://infini-ai-lab.github.io/hermit/docs/recipes/officeqa.html) · [CL-Bench](https://infini-ai-lab.github.io/hermit/docs/recipes/clbench.html) · [ServeLearnBench](https://infini-ai-lab.github.io/hermit/docs/recipes/servelearnbench.html).
+Walkthroughs: [OfficeQA](https://infini-ai-lab.github.io/hermit/docs/recipes/officeqa.html) · [CL-Bench](https://infini-ai-lab.github.io/hermit/docs/recipes/clbench.html) · [ServeLearnBench](https://infini-ai-lab.github.io/hermit/docs/recipes/servelearnbench.html) · [LIBERO](https://infini-ai-lab.github.io/hermit/docs/recipes/libero.html) ([results](examples/libero/#results)).
 
 Smaller training demos: [Quick Start](https://infini-ai-lab.github.io/hermit/docs/get-started/quickstart.html) (offline) · [First real-model training](https://infini-ai-lab.github.io/hermit/docs/get-started/first-model.html). [Task folder layout](examples/README.md).
 
@@ -296,7 +296,7 @@ cat .demo/codex-workspace/AGENTS.md
 
 #### Train on OfficeQA
 
-Prepare the dataset and model endpoint as described in the [OfficeQA recipe](https://infini-ai-lab.github.io/hermit/docs/recipes/officeqa.html). The agent uses SkillOpt's rollout, so install the `skillopt` and `gepa` dependency groups (pip 25.1+). Sandboxed agent Evolvers require Linux with `bubblewrap`.
+Prepare the dataset and model endpoint as described in the [OfficeQA recipe](https://infini-ai-lab.github.io/hermit/docs/recipes/officeqa.html). The agent uses SkillOpt's rollout, so install the `skillopt` and `gepa` dependency groups (pip 25.1+). Native sandboxes use `bubblewrap` on Linux and [Seatbelt on macOS](docs/guides/sandbox.md#native-macos-execution).
 
 ```bash
 python -m pip install -e . --group skillopt --group gepa

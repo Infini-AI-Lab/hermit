@@ -6,6 +6,13 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Breaking
 
+- The default Codex container image changed from `hermit-codex:0.162.0` to `hermit-codex:0.177.3`.
+  [Rebuild it](docs/recipes/officeqa.md#run-in-the-codex-harness) on each Docker host or set
+  `HERMIT_CODEX_IMAGE` to a compatible build. Explicit `environment.image` settings still take precedence.
+  Codex roles now use `agents.enabled`. Older CLIs such as 0.134.0 reject this setting.
+  The MATH-500, LiveMathBench and Harvey LAB subscription judges on Codex use it too: with `--disable multi_agent` their
+  model could still start a sub-agent. A MATH-500 or LiveMathBench judge session that used one gave no verdict, and a
+  Harvey LAB one gave its verdict without saying so.
 - The robot benchmarks and ASPIRE no longer share code: a benchmark holds nothing of a method, and ASPIRE nothing of
   a benchmark. The engine Robosuite and LIBERO run on (the simulator service, `bin/sim`, the neutral task functions,
   the judge, the task writer, the row view) is `examples/cap_harness/`, which RoboDojo's service also builds on;
@@ -143,6 +150,117 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Added
 
+- WorkBuddy v1.0 Code, Office, Web and Security integrations, with pinned releases, baseline configs, scalar
+  learning feedback and the complete 60-task Security view (51 single-step and 9 two-step tasks) using native
+  scorers.
+- Multi-step tasks in a task's Harbor environment: one environment across the steps, each step verified before the
+  next agent phase, per-step rows scored by their own verifier result, streams kept whole by Trainer chunks and
+  `run_tasks`; a step called on its own through `run_agent` ends `stream_order` (unscored).
+- OpenCode 2.2 sessions in remote task environments, using a provisioned release binary, workspace adapter
+  deployment and session-database usage accounting.
+- [DTAP](docs/recipes/dtap.md) (DecodingTrust-Agent Platform): its tasks run by DTAP's own runner, agent backend and
+  judges, with an EvoSafe or SHE bundle around every MCP call and, new for a bridge to offer, on the tool descriptions
+  (`on_tool_descriptions`). The finance protocol uses the EvoSafeHarness release's splits, direct attacks included.
+- EvoSafe can follow the release's search (`role_prompts: source`; [how](docs/methods/evosafe.md#the-releases-protocol)):
+  its role instructions, seed bundles, a review a bundle must clear, repairs after a failed smoke stage, a gate on
+  reworded attacks, and `ctx.query_model`, a hook's own question to the frozen victim. Defaults are unchanged. A case with
+  `threat_model: direct` has no user task and counts in attack success only, in EvoSafe and SHE.
+- SHE: `use_task_info`, `evolve_request_max_chars`, `patch_retries`, `auditor.reuse_verdicts` and `stop_on_outage` (a round
+  in which most TRAIN episodes failed ends the search instead of reaching its selector), all off by default.
+
+- [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
+  Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
+
+- RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
+  library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own
+  `validate_tree`), the `rax` Evolver (RAX's merge of each session's library merges into the adapter, no model), and
+  RAX's exploration session as task functions (`hermit/agent/evolver/methods/rax/actor.py`: RAX's start prompt and
+  workspace, RAX's MCP bridge to its frontend on the host, its relaunch policy as a Claude Code Stop hook, the
+  library's clone and RAX's `skill_library_merge`). RAX's library code is vendored unchanged with its license.
+  `examples/libero/rax/`: LIBERO's forty tasks on RAX's LIBERO-PRO backend (its host service, judge and formal
+  batch), with disjoint train, validation and test splits, a smoke and the paper's protocol.
+- `examples/searchqa/`: SearchQA in the SkillOpt paper's setting (its 400/200/1,400 split by SkillOpt's published ids,
+  direct chat in one turn with SkillOpt's own prompts, its exact match), with SkillOpt at the paper's hyperparameters:
+  GLM 5.3 Flash acting and GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
+- CaP-Agent0 (CaP-X, arXiv:2603.22435; capgym/cap-x at acac62f): the `cap-agent0@1.0` template (the skill
+  library, `skill_library.py`, rendered by its context tool and checked against the cap-harness engine's program
+  rules), the acting agent `hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor` (cap-x's trial loop on the
+  engine: the multi-turn loop replayed per turn, the Visual Differencing Module, the parallel ensemble; every call one
+  `Direct` call), and the `cap_agent0` Evolver (cap-x's library compile, `setting: paper` for the paper's single
+  pass, `setting: continual` for a synthesis after every step with validation-based selection), with cap-x's pure
+  functions and prompts copied verbatim. `examples/libero/cap_agent0/`: one task row per trial on LIBERO-Pro
+  (`rows.py`), the paper's pipeline (`paper.yaml`) and the continual setting (`continual.yaml`), smoke configs.
+- `examples/hotpotqa/`: HotpotQA's distractor setting on the GEPA paper's questions (its artifact's 150/300/300 draw),
+  exact match, with the paper's feedback for the benchmark and GEPA: GLM 5.3 Flash acting and GLM 5.3 learning, or
+  GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
+- RHO (`evolver.name: rho`, [arXiv:2606.16458](https://arxiv.org/abs/2606.16458); `docs/methods/rho.md`): HELIX's
+  reflective evolution of a multi-file robot policy repository, one generation per training step, with HELIX's own
+  code (helix-evo 0.4.0, pinned in the `rho` dependency group) called at its seams: the instance-level Pareto
+  frontier, the parent selection, the stratified minibatch sampler, the acceptance criteria and the mutation prompt.
+  A coding-agent mutator session edits the parent's repository with a simulator workspace per training task on its
+  training seeds; the child is gated on the paired minibatch, then on the staged validation. The `rho` template is the
+  repository (`solver/main.py` `run(task)` and its modules), bundled into one cap-harness program, which the acting
+  function (`hermit.agent.evolver.methods.rho.policy:run`) hands to the engine's judge: one run per episode, no model.
+  `examples/libero/rho/` runs the paper's two lanes on LIBERO-Object, -Goal and -Spatial (1,290 training and 210
+  validation instances, seeds 51-93 and 94-100) and tests on LIBERO-Pro's 60 swap and task perturbations of the three
+  (seeds 1-50); `rows.py` writes its rows and splits. The cap-harness judge gives a row with `diagnostics: true` the
+  runs' evidence as `side_info` (each seed's outcome and call trace); other rows are scored as before.
+- `examples/musique/`: MuSiQue-Ans with the paragraphs the dataset gives (150/300 questions of its training set, its
+  whole development set of 2,417 as the test), its official exact match and F1, with GEPA: GLM 5.3 Flash acting and
+  GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
+- `examples/terminal_bench_2_1/`: Terminal-Bench 2.1, the Harbor hub's `terminal-bench/terminal-bench-2-1` at its
+  revision 6 (Terminal-Bench 2.0's 89 tasks, 29 of them changed, 24 in what the agent or the verifier sees), prepared
+  and locked by `python -m hermit.harbor.dataset prepare` as it is, each task with its own time limit. No-adapter
+  baselines and the AHE Adapter in Terminal-Bench 2.0's protocol (ten iterations over every task's rollouts #1 and #2,
+  every adapter tested on #3 and #4) cover Codex and Claude Code. Nothing outside `examples/` changes but the
+  benchmark's place in the example tests and the docs' lists.
+- [LIBERO-Pro comparison](examples/libero/README.md#results) on 600 saved episodes, with the protocol, model costs,
+  simulator counts and a script to check the episode records.
+- The Freehand acting agent runs its released bash harness and editable transcript in a Harbor task environment.
+  The [Terminal-Bench 4.0 example](examples/terminal_bench_4_0/README.md) pins the dataset and includes a five-round DeepSeek V4.1 Flash baseline.
+- The AHE-Beta Adapter (AHE-Beta, arXiv:2611.24924, `examples/ahe_beta_adapter/`, `docs/methods/ahe_beta_adapter.md`):
+  AHE-Beta's requirement-centered harness evolution confined to a Codex adapter. `utils/user.py`'s `UserCodexAgent`
+  (a `CliAgent`) runs one Codex session in each task's Harbor environment while a simulated user, written against
+  `simulate(task, agent, workspace, params)`, talks to it through Codex hooks and a root-owned bridge (messages while it
+  works, follow-ups, interrupts, then a verdict); `utils/ahe_user.py` puts AHE-Beta's own simulator behind it, its
+  model reached through Hermit; `utils/judge.py` scores the verdict the host kept; `prepare.py` turns an AHE-Beta
+  cohort into a run whose learner never reads a persona. AHE-Beta's own demand and delivery Evolver (Gitea,
+  OpenAgents) is in `delivery/`: its controller and worker run in the run's sandbox; run end to end once (a U4 round
+  on the paper's models, its delivery bound for the next round), not evaluated.
+- RATs ([Playful Agentic Robot Learning, arXiv:2606.19419](https://arxiv.org/abs/2606.19419)): the `rats` template
+  (RATs' skill library and its play state, with a check of the library's records and code), the RATs actor
+  (`hermit.agent.evolver.methods.rats.actor:RatsActor`), which runs RATs' own `scripts/run_rats.py` on one row in
+  RATs' Python environment, in a bubblewrap sandbox of its own, its model calls metered on the host, and the `rats`
+  Evolver, which checks and applies the library and state a play iteration hands back. `examples/libero/rats/`:
+  play as training (50 iterations), the original LIBERO as validation (less play's bootstrap task, init states
+  43-49), LIBERO-PRO as test (the paper's Table 1, 600 trials, scored on LIBERO's own check; and all eight suites in
+  all 50 init states), each split its own config, with `launch.sh` and `serve.sh` for RATs' vision services (started
+  with no key; GraspGen's requests that would unpickle refused) ([RATs](docs/methods/rats.md)).
+- [BrowseComp, DeepSearchQA and WebShop](examples/web/README.md) for Codex, evaluation only: OpenAI's and Google's graders
+  with a model judge of your choice, and Princeton's simulator behind a socket with one session per rollout.
+- [AIME](examples/aime/README.md) for Codex and Claude Code. MathArena's 2025 and 2026 papers, scored by exact integer match.
+  Each year runs separately with four attempts per problem.
+- `examples/officeqa_harbor/`: OfficeQA as Harbor's task set (harbor-datasets' `datasets/officeqa`, pinned) in the
+  OfficeQA paper's evaluation: each question in its own Harbor environment, the paper's agent prompt, the final
+  message's `<FINAL_ANSWER>` scored by the paper's `reward.py` (the OfficeQA repository's at its commit) at a 0.0%
+  relative error, with 0.1%, 1% and 5% recorded. A Codex event stream must show a completed final reply. The agent
+  uses a network allowlist and the verifier runs offline. No-adapter baseline configs cover Codex and Claude Code.
+- [MATH-500](examples/math500/README.md) for Codex and Claude Code. 500 problems with four attempts each. A fresh session grades
+  the full final message on the same subscription by default.
+- `examples/swebench_pro_v2/`: SWE-bench Pro V2 (642 tasks of 11 repositories, Scale AI's release v2.0.0) as the
+  release's own Harbor task directories, pinned by `utils/registry.json` to the release's commit, graded under the
+  release's locked protocol in each task's Harbor environment: once the agent stopped, its change of the repository is
+  collected as `model.patch` (what Hermit's deployment of an adapter writes left out) and applied in a fresh container
+  of the task's image, where the release's verifier runs (`utils/patches.py`); a change that could not be collected is
+  no score (`utils/judge.py`). The HARD-51 subset is a split of its own.
+  No-adapter baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
+- [LiveMathBench](examples/livemathbench/README.md) for Codex and Claude Code. 100 English questions from the 202505 release.
+  A fresh session uses the OpenCompass prompt on the same subscription by default. Complete runs support G-Pass@k.
+- `examples/deepswe/`: DeepSWE v1.1 (113 long-horizon engineering tasks, the Harbor hub's `datacurve/deep-swe-1-1`,
+  pinned) graded as DeepSWE grades it in each task's Harbor environment: the agent's commits collected as `model.patch`
+  and applied in a verifier container of their own. What Hermit's deployment of an adapter writes is left out of the
+  collected commits (`utils/patches.py`), and a grader's crash (reward -1) is no score (`utils/judge.py`). No-adapter
+  baseline configs cover Codex and Claude Code, and test an adapter trained elsewhere, frozen.
 - `hermit convert` names the adapter's folder and files as a deployment does: a Claude Code plugin prints, from a
   `SessionStart` hook, where its embedded adapter is and the files no export connects (the list a deployment's
   context gives); Codex, Pi and Hermes plugins list those files under `unnamed_files` in the result and their README.
@@ -388,6 +506,8 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Changed
 
+- A relative `dataset.registry_path` of a benchmark file (`python -m hermit.harbor.dataset prepare`), outside a git
+  registry, is the benchmark file's folder's, as `dataset.data` is; before, it was the working directory's.
 - A chat request through a CLI session follows a stated contract, on Codex as on Claude Code: what a session cannot do
   (tools, sampling, non-text parts, another model) is a 400, not dropped; `max_tokens` is accepted and said not to apply
   (`unapplied` in the reply); `llm.unapplied` accepts a named field going unapplied.
@@ -442,6 +562,22 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 
 ### Fixed
 
+- SkillOpt no longer aggregates or caches failed-judge, infrastructure, incomplete or non-finite validation
+  results as candidate scores. A failed validation fails the step and remains retryable; scored zeros still count.
+
+- The CL-Bench examples needed two private repositories (#146, #151). They now run from the public
+  continual-learning-bench at `5f8c50e` with `examples/clbench_database/utils/benchmark/clbench-5f8c50e.patch` applied:
+  the changes the runs use (native tool calls, the `CLB_*` settings, the database venue's accuracy scoring), from the
+  fork the reported runs used. No MetaWorld checkout is needed: the host is ported into the examples, and the key comes
+  from `FIREWORKS_API_KEY` or `MW_KEY_FILE`. The MWM and prompt-only launchers no longer print git errors when that
+  checkout is absent.
+- ServeLearnBench's learner could read the scenario's hidden policy and verifier: `servelearnbench`, installed beside
+  the framework, was shown in every sandbox, and its agent imports it, so `sandbox.hide` could not cover it (#148). A
+  package `sandbox.hide` and `environment.packages` both name is now the agent's own: the acting agent's sandbox
+  shows it, and every other sandbox but the judge's covers it, the learner's, the one the adapter's own code runs in
+  and a task's declared tools' among them. It suits an agent that runs none of the learner's commands, as
+  ServeLearnBench's loop: a CLI agent runs the adapter's hooks and skills' scripts in its own sandbox, which shows the
+  package. Both ServeLearnBench configs name it there.
 - A ChatGPT login whose files are gone when a session is prepared (both the user's login file and the run's shared
   copy; `hermit train` checks them only at its start) is a lost sign-in: its error carries Hermit's mark (`[hermit_login_failed]`), so a rollout raises `LoginFailed` and the
   run ends, a chat endpoint answers 401 with the code `hermit_login_failed`, and the Trainer ends the run when the

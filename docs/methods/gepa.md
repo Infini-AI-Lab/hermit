@@ -21,19 +21,23 @@ data:
 Add this to a complete task config with `llm` credentials. The
 [OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations.
 
+The [HotpotQA recipe](../recipes/hotpotqa.md) uses the GEPA paper’s questions with supplied passages.
+
 ## One framework step
 
 GEPA reflects on the current batch's trajectories, tests a child on the same tasks, and evaluates accepted
 candidates on validation. Candidate records persist in the learner state. The configured strategy chooses the
 next parent; finalization selects the best validation candidate retained by the method. The child runs through
-`run_agent`: on a Harbor task set whose training split holds a multi-step task, the child's runs of its steps are in
-the Trainer's own stream of that task: out of their turn they end `stream_order` (score 0), and a run of its first
-step once the stream finished starts a pass there that the Trainer's next epoch inherits, so such a set trains with a
-method that learns from the Trainer's own rollouts ([Known
+`run_agent`: on a Harbor task set whose training split holds a multi-step task, the child's `run_agent` on one of its
+steps has no turn in that task's stream and ends `stream_order` (unscored), so such a set trains with a method that
+learns from the Trainer's own rollouts ([Known
 limitations](../reference/compatibility.md#known-limitations)).
 
 `data.step_size` is the reflection minibatch. Validation and candidate calls add cost beyond the main batch.
 Keep validation separate from test; repeated validation selection is part of training.
+
+The [MuSiQue recipe](../recipes/musique.md) also excludes validation questions that share
+a single-hop question with a training question.
 
 ## Parameters and defaults
 

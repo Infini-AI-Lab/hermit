@@ -1,0 +1,54 @@
+# The smoke of paper.yaml: two collection trials (libero_object and libero_spatial task 0, seed 51), the synthesis,
+# then `./launch.sh eval --adapter final` on two test trials (libero_object_swap and libero_object_task task 0, seed
+# 1). Fewer temperatures and turns than the run's, to be cheap: the code path is the same.
+# Started by launch.sh: ASPIRE_CONFIG=smoke_paper.yaml ./launch.sh.
+data:
+  tasks: tasks                      # CaP-Agent0's trial rows (tasks.sh, rows.py)
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it always was
+  train: splits/collect_smoke.txt
+  test: splits/test_smoke.txt
+  step_size: 50                     # the two collection trials in one step; the library is synthesized then
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+agent:
+  name: hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor
+  concurrency: 1
+  params:
+    engine: ../../cap_harness/utils/agent/sim.py   # the engine the programs run on (ASPIRE's harness)
+    aspire_root: $ASPIRE_ROOT       # an ASPIRE checkout with .venv-libero (launch.sh)
+    model: fireworks/accounts/fireworks/models/glm-5p3-flash
+    effort: medium                  # cap-x's reasoning_effort default
+    temperature: 1.0                # cap-x's default for a single request and the VDM
+    max_tokens: 20480               # cap-x's default
+    multi_turn: true                # CaP-Agent0: the test rows; a collection row sets the single-turn tier itself
+    multiturn_limit: 2              # the run's: 10
+    vdm: true
+    vdm_model: null                 # null: the acting model (the paper's VDM is Gemini-3-Pro)
+    ensemble: single
+    ensemble_temperatures: [0.1, 0.5, 0.9]   # the run's: nine
+    decision_prompt: upstream       # the decision requests as cap-x builds them (docs/methods/cap_agent0.md)
+    max_steps: 8000                 # cap-x's LIBERO CaP-Agent0 config
+judge:
+  path: judge.py                    # the engine's judge on the row's seed, its images pruned
+template: cap-agent0@1.0
+evolver:
+  name: cap_agent0
+  base: direct                      # the curation: one call of the run's model
+  model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
+  params:
+    setting: paper
+    engine: ../../cap_harness/utils/agent/sim.py   # each library checked by the engine's own validator
+    aspire_root: $ASPIRE_ROOT       # on its venv's Python (ASPIRE runs on 3.10 to 3.12)
+    min_occurrences: 1             # the run's: 2 (two trials rarely share a function)
+environment:
+  runner: host                      # the actor starts the GPU simulator itself; each program runs in its sandbox
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: cap-agent0-smoke-paper
+  epochs: 1                         # one collection, one synthesis
+  call_timeout_min: 60              # a synthesis: one curation call
+  budget: {usd: 10, hours: 6}
+eval:
+  repeats: 1

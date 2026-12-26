@@ -10,7 +10,7 @@ numbers alone may not distinguish unreleased changes.
 | Core package | Python 3.12+ and Git |
 | Local deterministic Quick Start | No model account, GPU, external dataset, or host CLI |
 | Context-only workspace generation | macOS and Linux |
-| Sandboxed learner programs | Linux with bubblewrap and permitted namespaces |
+| Sandboxed learner programs | Linux with bubblewrap and permitted namespaces, [macOS with Seatbelt](../guides/sandbox.md#native-macos-execution) for supported programs |
 | Built-in methods | Prompt-only (the Codex learner on the prompt-only template), Codex, Claude, Pi, OpenCode, DeepSeek Harness, Hermes Agent, GEPA, SkillOpt, MWM, Harness², Continual Harness, ReHarness, Meta-Harness Adapter, ACE, AHE Adapter, RRSI Adapter, EvoSafeHarness, OPRO |
 | Workspace deployment | Codex, Claude Code, Pi, mini-swe-agent, OpenCode, DeepSeek Harness, and Hermes Agent |
 | A subscription instead of an API key | Codex (`login: chatgpt`) and Claude Code (`login: claude`, CLI 2.1.248 or later, tested on 2.1.318), acting and learning; see [Claude subscription](../guides/claude-subscription.md) |
@@ -45,10 +45,12 @@ framework's stdio server. Neither command guarantees that arbitrary tool depende
 - The proposed manifest `serve` section, health checks, standalone startup, and relay lifecycle are not supported.
 - A model reached through a CLI (`llm: {cli: ...}`, `agent.model: {cli: ...}`) takes text and gives text: tool calls, sampling and structured-output requests are refused ([the model contract](../guides/claude-subscription.md#the-model-contract)). A subscription has no per-token cost, so `budget.usd` bounds nothing on it.
 - Harness²'s editors are told of upstream's Codex surface (the `harness2-codex` template); a Claude Code acting agent runs the same tree in its own places, and its execution's stream reaches them rendered in upstream's grammar by `harness2_upstream/render.py`.
-- A task set in Harbor's environments (`environment.harbor`) runs single-step tasks only: a multi-step task
-  (`[[steps]]`) needs one environment across the Trainer's steps, which the run does not keep yet. In a task's Harbor
-  environment Codex and Claude Code run (the other CLIs are refused there), the adapter's tools are refused (the
-  framework's tool server runs on this machine), and so are an agent's `mounts`, `prepare` and `collect`
+- A task set in Harbor's environments (`environment.harbor`) runs a multi-step task (`[[steps]]`) as a stream: one
+  environment across its steps, in order, each step verified before the next begins and scored by its own step's
+  reward. `run_tasks` and the Trainer keep a stream's rows together; a step called on its own through an Evolver's
+  `run_agent` has no turn and ends `stream_order` (unscored). In a task's Harbor environment Codex, Claude Code and
+  OpenCode run (the other CLIs are refused there), the adapter's tools are refused (the framework's tool server runs
+  on this machine), and so are an agent's `mounts`, `prepare` and `collect`; agent resume is not supported
   ([Benchmarks](../framework/task.md#benchmarks)).
 
 ## Earlier command interfaces

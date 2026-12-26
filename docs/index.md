@@ -76,9 +76,14 @@ methods/harness2
 methods/continual_harness
 methods/reharness
 methods/aspire
+methods/rats
+methods/rax
+methods/cap_agent0
+methods/rho
 methods/meta_harness_adapter
 methods/ace
 methods/ahe_adapter
+methods/ahe_beta_adapter
 methods/rrsi_adapter
 methods/evosafe
 methods/opro
@@ -91,9 +96,15 @@ methods/she
 
 recipes/index
 tutorials/reproduce-a-result
+recipes/searchqa
 recipes/officeqa
+recipes/officeqa_harbor
+recipes/hotpotqa
+recipes/libero
+recipes/musique
 recipes/agentdyn
 recipes/agentdojo
+recipes/dtap
 recipes/servelearnbench
 recipes/clbench
 recipes/lean-collaboration

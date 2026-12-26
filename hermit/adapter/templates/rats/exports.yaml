@@ -1,0 +1,4 @@
+# The RATs actor (hermit/agent/evolver/methods/rats/actor.py) hands skills.json to RATs' own loop, whose planner
+# ranks and renders the library; another agent receives ADAPTER.md only. The play-time state is never deployed.
+context: ADAPTER.md
+internal: [state/]

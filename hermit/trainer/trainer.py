@@ -44,7 +44,7 @@ from hermit.agent.model.llm import ChatClient
 from hermit.isolate import CHATGPT_HOSTS, HOME_SECRETS, Recheck, ToolRunner, _cli_kind, _safe, agent_pipeline, \
     cli_sandbox, config_paths, host_pipeline, judge_for, run_secrets, sanitized_copy, task_environments
 from hermit.redact import redact_name, redact_path, redact_tree, redact_value
-from hermit.sandbox import (AllowlistProxy, Bind, Sandbox, drop_unsafe, hidden_paths, inside_tools, model_access,
+from hermit.sandbox import (AllowlistProxy, Bind, Sandbox, copy_command, drop_unsafe, hidden_paths, inside_tools, model_access,
                             set_hidden)
 from hermit.spec import check_spec, repair
 from hermit.task import Benchmark
@@ -70,7 +70,7 @@ def warnings_for(config: Config, val_given: bool) -> list[str]:
         out.append("sandbox.enabled is false: what the run starts runs unconfined; the learner can read anything on "
                    "this machine, including the test split, and reach the network. Not for reported results.")
     elif d["sandbox"].get("enforce", "required") == "best_effort":
-        out.append("sandbox.enforce is best_effort: without bubblewrap the run starts its processes unconfined (each "
+        out.append("sandbox.enforce is best_effort: without the native sandbox the run starts its processes unconfined (each "
                    "one is recorded). Not for reported results.")
     if d["sandbox"]["enabled"] and d["environment"].get("runner") == "host":
         out.append("environment.runner is host: the acting pipeline runs in the Trainer's process and must isolate the "
@@ -423,7 +423,7 @@ class Trainer:
                 while remaining:
                     # The Evolver's accepted request (checked when it was made), else the order's next tasks.
                     chosen = bool(wanted) and not _without(wanted, remaining)
-                    chunk = list(wanted) if chosen else remaining[:step_size]
+                    chunk = self._training_chunk(remaining, step_size, list(wanted) if chosen else None)
                     remaining = _without(remaining, chunk)
                     step += 1
                     progress = Progress(epoch, step, is_epoch_end=not remaining,
@@ -449,6 +449,24 @@ class Trainer:
         if self.config.data["data"]["shuffle"]:
             random.Random(int(self.config.data["data"]["shuffle_seed"]) + epoch).shuffle(order)
         return order
+
+    def _stream_key(self, tid: str):
+        task = self.data.tasks.get(tid)
+        row = task.public if task is not None else {}
+        if row.get("step") is None:
+            return None
+        return str(row.get("harbor_task") or tid), int(row.get("rollout") or 1)
+
+    def _training_chunk(self, remaining: list[str], step_size: int, wanted: list[str] | None = None) -> list[str]:
+        """The next step's rows: the Evolver's request, else the order's first rows up to `step_size`, with every
+        multi-step task's rows kept whole (its steps need one environment, so a chunk never splits them)."""
+        seed = list(wanted) if wanted is not None else list(remaining[:max(1, int(step_size))])
+        keys = {key for tid in seed if (key := self._stream_key(tid)) is not None}
+        if not keys:
+            return seed
+        chosen = set(seed)
+        chosen.update(tid for tid in remaining if self._stream_key(tid) in keys)
+        return [tid for tid in remaining if tid in chosen]
 
     def _completed_steps(self) -> list[dict]:
         path = self.run_dir / "steps.jsonl"
@@ -534,9 +552,8 @@ class Trainer:
         raw = dest.with_name(dest.name + ".raw")
         raw.mkdir(parents=True)
         try:
-            if self.sandbox.enabled and shutil.which("bwrap"):
-                args, env = self.sandbox.wrap(["cp", "-a", "--no-preserve=ownership", f"{source}/.", str(raw)],
-                                              writable=[raw])
+            if self.sandbox.confines():
+                args, env = self.sandbox.wrap(copy_command(source, raw), writable=[raw])
                 try:
                     run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=300)
                 finally:

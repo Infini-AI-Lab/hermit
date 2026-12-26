@@ -178,7 +178,11 @@ def trace_source(log: Path | None) -> tuple[Path, str] | None:
 
 # The texts the learners read name the acting agent's event stream as the framework's Codex agent keeps it; with
 # another acting agent the same sentences name its own (the Debugger and the Evolve Agent run on the Evolver's CLI).
-STREAM_TEXTS = {"agent-pi.jsonl": (("agent-codex.jsonl", "agent-pi.jsonl"),
+STREAM_TEXTS = {"agent-freehand.jsonl": (("agent-codex.jsonl", "agent-freehand.jsonl"),
+                                         ("the raw Codex event stream", "the raw Freehand event stream"),
+                                         ("the Codex event stream", "the Freehand event stream"),
+                                         ("`codex exec --json` event stream", "Freehand event stream")),
+                "agent-pi.jsonl": (("agent-codex.jsonl", "agent-pi.jsonl"),
                                    ("the raw Codex event stream", "the raw Pi event stream"),
                                    ("the Codex event stream", "the Pi event stream"),
                                    ("`codex exec --json` event stream", "`pi --mode json` event stream")),

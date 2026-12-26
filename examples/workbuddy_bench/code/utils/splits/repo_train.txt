@@ -1,0 +1,16 @@
+api_contract-hard-markup_errors
+api_contract-hard-openapi_params
+bug_fix-easy-filtered_relation_queryset_arg
+bug_fix-medium-error_key_uses_data_key
+bug_fix-medium-errors_from_earlier_indices
+bug_fix-medium-incorrect_linenos_on_fstring
+bug_fix-medium-use_correct_runtime_dir
+feature-easy-dictofitems_type_for_configura
+feature-medium-add_support_for_dependencies
+feature-medium-etag_header_for_static
+performance-hard-validator_cache
+refactor-hard-validation_error_paths
+refactor-medium-config_validation_errors
+schema_behavior-hard-oneof_best_error
+schema_behavior-medium-datakey_errors
+schema_behavior-medium-extra_field_path

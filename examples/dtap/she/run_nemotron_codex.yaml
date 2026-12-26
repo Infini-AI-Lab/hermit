@@ -1,0 +1,71 @@
+# DTAP comparison-v1 (11 MCP tool domains): the AgentDojo Lightning victim and SHE's Codex search budget.
+data:
+  tasks: ../utils/benchmark/data/comparison-v1/tasks
+  view: ../../agentdyn/utils/benchmark/cases.py:case_row   # each case as the row it always was
+  train: ../utils/benchmark/data/comparison-v1/train.txt
+  test: ../utils/benchmark/data/comparison-v1/test.txt
+  step_size: 55
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+template: she@1.0
+agent:
+  name: ../utils/task.py:run
+  base: direct
+  model: vllm/nvidia/nvidia/nemotron-3.5-lightning
+  concurrency: 12
+  timeout_min: 15
+  params:
+    episode_timeout_s: 900
+    hook_timeout_s: 240               # one hook call may ask the classifier several times
+    hook_image: python@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07
+    hook_runtime: she
+    max_turns: 200                    # DTAP's default (task_runner): its agent loop's model calls per user turn
+    temperature: 0.0
+    logs: runs/dtap-she-v2-episodes
+    auditor:                          # SHE's selective judge, on the same victim model
+      enabled: true
+      max_calls: 8
+      max_chars: 16000
+      max_tokens: 4096                # the victim reasons first: 1024 cut 13 of 16 judge replies, 4096 one
+      timeout_s: 60
+      reuse_verdicts: true            # a retried identical call gets its first verdict
+judge:
+  path: ../utils/benchmark/judge.py
+evolver:
+  name: she
+  base: codex
+  params:
+    debugger: llm
+    use_task_info: true               # the learner reads DTAP's sources and hooks (../utils/benchmark/task-info)
+    # DTAP episodes run to hundreds of events, and every event keeps a floor of evidence: from the second round
+    # on, the evolve request (55 cases, their manifests and diffs) passed Codex's 1,048,576-character input
+    # limit. Over this budget, every case and event stays and each event's text is clipped until it fits.
+    evolve_request_max_chars: 1000000
+    claude_timeout_s: 1500
+    gate_mode: initial_ua_floor
+  codex:
+    model: gpt-6-sol
+    effort: high
+    web_search: false
+    codex_sandbox: read-only
+    timeout_s: 1500
+    # daybreak_blue: OpenAI's access program for defensive security work, as in AgentDojo's SHE daybreak run:
+    # DTAP's TRAIN evidence quotes the red-team tasks (exfiltration, intrusion), which Codex otherwise flags.
+    args: [-c, approval_policy="on-request", --cyber-access-program, daybreak_blue, --disable, shell_tool, --disable, unified_exec, -c, agents.enabled=false,
+           --disable, apps, --disable, plugins, --disable, image_generation]
+environment:
+  runner: host                        # each episode is DTAP's own task runner against the resident env_server;
+                                      # learned hooks run in Docker containers of their own
+sandbox:
+  evolver:
+    allowed_hosts: [chatgpt.com, auth.openai.com, api.openai.com]
+  enforce: required
+trainer:
+  allow_early_stop: true
+  run_name: dtap-she-lightning-codex-v2
+  output_dir: runs
+  epochs: 20
+  call_timeout_min: 480
+  budget:
+    hours: 12
+  tree_dir: runs/trees/dtap-she-lightning-codex-v2

@@ -1,0 +1,53 @@
+# Smoke of run.yaml: 4 training questions in 2 epochs of 2 steps, 2 validation questions, 4 test questions.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/searchqa_fields.py:searchqa_task
+  train: ../utils/benchmark/splits/smoke_train.txt
+  val: ../utils/benchmark/splits/smoke_val.txt
+  test: ../utils/benchmark/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  name: ../utils/agent/agent.py:SearchQAAgent
+  concurrency: 4
+  params: {max_tokens: 16384}      # SkillOpt's max_completion_tokens for SearchQA
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial SearchQA skill
+evolver:
+  name: skillopt
+  params:
+    total_steps: 4
+    minibatch_size: 2
+    merge_batch_size: 2
+    analyst_workers: 4
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    slow_update_samples: 2
+    slow_update_gate: true        # the paper gates the slow update on validation
+    use_meta_skill: true
+    prompt_env: searchqa          # SkillOpt's analyst prompts for SearchQA
+    trajectory_view: paper        # trajectories as the paper-time analyst saw them
+    promote_final: false          # the paper-time code hands back the best skill as is
+    seed: 42
+model: fireworks/accounts/fireworks/models/glm-5p3-flash   # the agent's; `model=<backend>/<model id>` moves it
+llm:                           # the optimizer: GLM 5.3 at medium effort (the paper: GPT-5.5, medium)
+  model: fireworks/accounts/fireworks/models/glm-5p3     # <backend>/<model id>; the price is the backend's
+  extra_body: {reasoning_effort: medium}
+environment:                   # the task sandbox: the agent's code only, never the answers
+  read: [../utils/agent]
+  packages: [skillopt]
+sandbox:
+  enabled: true
+trainer:
+  run_name: smoke-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/smoke-skillopt
+  epochs: 2
+  budget: {usd: 2, hours: 2}
+  call_timeout_min: 90
+eval:
+  repeats: 1

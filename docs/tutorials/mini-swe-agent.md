@@ -67,7 +67,7 @@ and a few basic variables (`PATH`, `HOME`, `LANG`, ...) only, and on Linux mini-
 non-dumpable, so a command cannot read its environment either (on macOS a command run as you can, with `ps eww`).
 That keeps the key out of mini-swe-agent's commands and process, not out of every process that holds it: with the
 sandbox off, Hermit's own process (started with the key exported) runs as you too, as for every CLI agent. Only the
-run's sandbox confines the commands (`sandbox.enabled`, Linux with bubblewrap): there the agent reaches its model and
+run's sandbox confines the commands (`sandbox.enabled`, bubblewrap on Linux, Seatbelt on macOS): there the agent reaches its model and
 nothing else.
 
 Tokens are read from the responses and priced at the backend's `prices`; without a price the cost is unknown.
@@ -104,8 +104,8 @@ hermit eval --config .demo/mini-swe-agent/run.yaml --adapter final
 
 Another backend is one override, for example `model=openai/<model id>`. The tasks need the file and a few commands;
 the format is what there is to learn, and a strong model may answer in it from the start. **There is no promised
-score gain.** The example sets `sandbox.enforce: best_effort`: with bubblewrap each task runs in the task sandbox;
-without it (macOS) the run is unconfined, recorded and warned.
+score gain.** The example sets `sandbox.enforce: best_effort`: with a working native backend each task runs in the task sandbox.
+If the backend is missing, the run is unconfined, recorded and warned.
 
 ## 5. Deploy to a mini-swe-agent workspace
 

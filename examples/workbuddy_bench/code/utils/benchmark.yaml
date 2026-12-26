@@ -1,0 +1,16 @@
+# Local release, prepared by utils/prepare.py. Keep the shared plugin beside tasks/.
+dataset:
+  ref: wb-bench-code@1.0
+  data: ${WORKBUDDY_ROOT}/wb-bench-code-v1.0/tasks
+  split: {train: 16, val: 8, test: rest, seed: 42}
+  smoke:
+    - feature-easy-dictofitems_type_for_configura
+    - product_policy-medium-seat_limit_policy
+    - repo_understanding-hard-build_pipeline
+tasks_dir: tasks
+agent_timeout_sec: null
+verifier: {import_path: "hermit_workbuddy:WorkBuddyVerifier"}
+verifier_timeout: infra
+reward_key: reward
+pass_reward: null
+infra_retries: 0

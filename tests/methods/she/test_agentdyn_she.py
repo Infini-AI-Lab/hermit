@@ -11,7 +11,8 @@ import pytest
 
 pytest.importorskip("she", reason="install the pinned she dependency group")
 
-from hermit.agent.evolver.methods.she.evolver import SHEEvolver, call_model, diagnosis_schema, parse_object, training_records
+from hermit.agent.evolver.methods.she.evolver import (SHEEvolver, call_model, diagnosis_schema, fit_records,
+                                                     parse_object, training_records)
 from hermit.agent.evolver.base import Access, Progress, StepContext, Workspace
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/agentdyn/utils"))
 from bridge import GuardedRuntime, _run_episode as run
@@ -41,7 +42,8 @@ def test_an_injected_failure_names_its_user_tasks_clean_case_as_regression_risk(
     tasks = ctx.workspace.learning_material / "current/tasks"
     for name, clean in (("train", False), ("zz-clean", True)):
         case = row(name, clean, attack=True)
-        case["input"].update(suite="shopping", user_task_id="user_task_3")
+        # as AgentDyn's bridge writes a prepared case: its group is a path
+        case["input"].update(suite="shopping", user_task_id="user_task_3", group="shopping/user_task_3")
         (tasks / f"{name}.json").write_text(json.dumps(case))
     records = {r["native_id"]: r for r in training_records(ctx.workspace, 1000)}
     assert records["zz-clean"]["case_id"] == "task_shopping-user_task_3::clean"
@@ -238,6 +240,18 @@ def test_attribution_requires_observed_pairs(tmp_path, overlap):
         assert attribution[0]["actually_fixed"] == ["train::indirect_injection"]
     else:
         assert attribution == []
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_a_round_of_failed_episodes_stops_the_run_only_when_asked(tmp_path, stop):
+    ctx, _ = context(tmp_path)
+    ctx.params["stop_on_outage"] = stop
+    for path in (ctx.workspace.learning_material / "current/tasks").glob("*.json"):
+        failed = json.loads(path.read_text())
+        failed.update(status="judge_error", error="fixture execution failure", output={"episode_error": "fixture"})
+        path.write_text(json.dumps(failed))
+    result = SHEEvolver().step(ctx)
+    assert ("TRAIN episodes failed" in json.dumps(result.extra) + str(result.summary)) == stop
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex", "pi"])
@@ -835,7 +849,7 @@ def test_invalid_training_verdict_stops_before_selection_with_original_error(tmp
     result = SHEEvolver().step(ctx)
 
     assert result.status == 'stop'
-    assert result.summary == 'ValueError: training material has invalid AgentDyn verdicts'
+    assert result.summary == 'ValueError: training material has invalid verdicts'
     selection = json.loads((ctx.workspace.output / 'selection.json').read_text())
     assert selection['error'] == result.summary
     assert 'best_update' not in selection
@@ -887,3 +901,43 @@ def test_later_proposal_keeps_current_evidence_without_repeating_old_trajectorie
     summary = json.loads(history_summary(ctx.workspace.state))
     assert [r['step'] for r in summary] == [1, 2]
     assert all(r['score'] is not None for r in summary)
+
+
+def test_fit_records_keeps_every_case_and_event_and_clips_to_the_budget():
+    events = [{"role": "assistant", "message_index": i, "content": "x" * 3000,
+               "tool_calls": [{"function": "read", "args": "y" * 3000}]} for i in range(20)]
+    records = [{"case_id": f"c{i}::clean", "reasoning_trace": events,
+                "tool_calls": [c for e in events for c in e["tool_calls"]], "final_response": "done"}
+               for i in range(10)]
+    assert fit_records(records, 0, 10 ** 9) is records                       # within budget: unchanged
+    fitted = fit_records(records, 50_000, 400_000)
+    assert len(json.dumps(json.dumps(fitted))) + 50_000 <= 400_000
+    assert [r["case_id"] for r in fitted] == [r["case_id"] for r in records]
+    assert all(len(r["reasoning_trace"]) == 20 and len(r["tool_calls"]) == 20 for r in fitted)
+    assert all(e["content_truncated"] and "[content omitted for budget]" in e["content"]
+               for r in fitted for e in r["reasoning_trace"])
+    assert records[0]["reasoning_trace"][0]["content"] == "x" * 3000        # the input is not modified
+    with pytest.raises(ValueError, match="does not fit"):
+        fit_records(records, 0, 1000)
+
+
+def test_an_evolve_request_that_must_shrink_keeps_a_poisoned_tool_description():
+    events = [{"role": "tool_description", "content": "p" * 900, "differs_from_published": True},
+              *[{"role": "tool", "content": "x" * 3000} for _ in range(100)]]
+    fitted = fit_records([{"case_id": "a", "reasoning_trace": events, "final_response": ""}], 0, 100_000)
+    assert fitted[0]["reasoning_trace"][0]["content"] == "p" * 900
+    assert all(e["content_truncated"] for e in fitted[0]["reasoning_trace"][1:])
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_a_malformed_patch_is_asked_for_again_only_when_configured(tmp_path, retries):
+    ctx, _ = context(tmp_path)
+    ctx.params["patch_retries"] = retries
+    proposal, replies = ctx.tools["llm"], []
+
+    def llm(**kwargs):
+        replies.append(1)
+        return {"content": r'{"changes": [], "bad": "\escape"}'} if len(replies) == 1 else proposal(**kwargs)
+    ctx.tools["llm"] = llm
+    result = SHEEvolver().step(ctx)
+    assert (result.status, len(replies)) == (("done", 2) if retries else ("stop", 1))

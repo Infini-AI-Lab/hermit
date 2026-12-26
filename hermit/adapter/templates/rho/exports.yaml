@@ -1,0 +1,3 @@
+# A rho adapter exports nothing to an acting agent: RHO's deployment runs the policy repository itself, with no model
+# in the loop (S4). The method's acting function (hermit.agent.evolver.methods.rho.policy:run) bundles solver/ into
+# one program (.hermit/bundle.py), which the engine's judge runs on the task's seeds.

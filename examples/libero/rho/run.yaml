@@ -1,0 +1,65 @@
+# RHO on LIBERO (arXiv:2606.16458 §4, A.2.7), the first lane of the reported run: HELIX's reflective evolution of a
+# policy repository (the `rho` template) over LIBERO-Object, -Goal and -Spatial, one generation per step: strict
+# improvement on the paired minibatch, no staged validation, 31 generations. run_warm.yaml is the second lane, re-seeded
+# from this lane's final adapter. Codex mutating, GLM 5.3 Flash (the paper's mutator: Codex on gpt-5.5, xhigh).
+# Started by launch.sh, which writes the splits (tasks.sh; every run --init-mode seeded: a seed is a scene of its own):
+#   train  splits/train.txt   30 tasks x seeds 51-93   = 1,290 instances (the minibatches)
+#   val    splits/val.txt     30 tasks x seeds 94-100  =   210 instances (the Evolver's gates and frontier)
+#   test   splits/test.txt    LIBERO-Pro swap/task x the 3 suites = 60 tasks x seeds 1-50 = 3,000 episodes
+#                             (launch.sh eval --adapter final; launch.sh eval data.test=splits/test_base.txt
+#                             --adapter rho-libero/final: the 30 training tasks on seeds 1-50, in distribution, by
+#                             the final adapter's tag, so that eval/final/ and the card stay the test split's).
+#                             Evaluate this lane after run_warm.yaml's run has finished: that run starts from this
+#                             lane's adapter, card included, and an evaluation writes its test mean on the card.
+data:
+  tasks: tasks                      # RHO's rows (tasks.sh): instances, test rows, the mutator's simulator rows
+  view: ../../cap_harness/utils/agent/fields.py:task_row   # each task as the row it was written as
+  train: splits/train.txt
+  val: splits/val.txt
+  test: splits/test.txt
+  step_size: 2                      # HELIX's minibatch: the Evolver names each step's two instances (next_tasks)
+  shuffle: true                     # the Trainer's own order, taken only after a failed step: at random
+task_info: task-info                 # RHO's own: the benchmark's describes LIBERO-Pro's perturbations, the test here
+agent:                              # the deployed policy (S4): the repository bundled into one program, no model
+  name: hermit.agent.evolver.methods.rho.policy:run
+  concurrency: 4                    # instances judged at once (each one cap-harness episode on the host's simulator)
+  params: {max_steps: null}
+environment: {}                     # the policy reads the adapter only; the judge runs the program on the host
+judge:
+  path: ../../cap_harness/utils/benchmark/judge.py           # on the host: the bundled program on the row's seeds
+template: rho
+evolver:
+  name: rho
+  base: codex
+  model: {ref: fireworks/accounts/fireworks/models/glm-5p3-flash, effort: medium}
+  codex: {web_search: false}
+  params:
+    objective: objective.md
+    background: background.md
+    reaas:                          # the mutator's simulator: each training task on its training seeds only
+      engine: ../../cap_harness/utils/agent/task.py
+      rows: splits/reaas.jsonl
+      root: $ASPIRE_OUT/actor-logs  # where the simulator service (launch.sh) serves sessions
+      aspire_root: $ASPIRE_ROOT
+      aspire_docs: $ASPIRE_DOCS
+    minibatch_size: 2
+    batch_sampler: stratified       # num_sampled_groups/num_examples_per_group unset: 2 tasks, 1 instance each
+    frontier_type: instance
+    candidate_selection_strategy: pareto
+    acceptance_criterion: strict_improvement
+    val_stage_size: null
+    perfect_score_threshold: 1.0
+    max_generations: 31
+    max_turns: 150
+    rng_seed: 0
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: rho-libero
+  epochs: 1                         # 645 two-instance steps; the search stops after max_generations
+  allow_early_stop: true            # the Evolver's `stop` ends the run
+  call_timeout_min: 720             # a mutation session, then the child's minibatch and validation runs
+  budget: {usd: 1500, hours: 600}
+eval:
+  repeats: 1

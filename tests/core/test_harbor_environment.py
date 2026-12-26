@@ -28,11 +28,12 @@ from hermit.environment.harbor import EnvironmentUnavailable, HarborEnvironments
 # The driver's stand-in: the container is the folder FAKE_ROOT, its workdir FAKE_ROOT/app; `done` writes the reward
 # a file /app/reward-to-give names (0 when there is none), or fails as FAKE_VERIFY says.
 FAKE_DRIVER = textwrap.dedent('''
-    import json, os, shutil, subprocess, sys
+    import json, os, shutil, subprocess, sys, time
     from pathlib import Path
     root = Path(os.environ["FAKE_ROOT"])
     out = os.fdopen(os.dup(1), "w"); os.dup2(2, 1)
     def local(p): return root / str(p).lstrip("/")
+    multi = os.environ.get("FAKE_MULTI") == "1"
     seen = root.parent / "requests.jsonl"
     for line in sys.stdin:
         req = json.loads(line)
@@ -46,6 +47,8 @@ FAKE_DRIVER = textwrap.dedent('''
                 reply = {"id": rid, "ok": False, "error": "RuntimeError: the image did not pull"}
             else:
                 reply.update(workdir="/app", agent_timeout_sec=900.0, trial_dir=str(root.parent / "trial"))
+                if multi:
+                    reply.update(step="first", step_index=1, steps=2, instruction="first step")
                 if os.environ.get("FAKE_ELAPSED"):       # the phase began this long before the reply
                     import time
                     reply["deadline_epoch"] = time.time() + 900.0 - float(os.environ["FAKE_ELAPSED"])
@@ -63,15 +66,37 @@ FAKE_DRIVER = textwrap.dedent('''
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, dst, dirs_exist_ok=True) if src.is_dir() else shutil.copy2(src, dst)
         elif op == "done":
-            logs = root.parent / "verifier"; logs.mkdir(exist_ok=True)
-            how = os.environ.get("FAKE_VERIFY", "")
-            if how:
-                reply.update(rewards=None, exception={"type": how, "message": "it failed"}, verifier_dir=str(logs))
+            if multi:
+                state = root.parent / "multi-state"
+                first = not state.exists()
+                logs = root.parent / ("verifier1" if first else "verifier2"); logs.mkdir(exist_ok=True)
+                (logs / "test-stdout.txt").write_text("first step" if first else "second step")
+                if first:
+                    state.write_text("1")
+                    budget = None if os.environ.get("FAKE_NEXT_BUDGET") == "none" else 600.0
+                    reply.update(rewards={"reward": 0.4}, exception=None, verifier_dir=str(logs),
+                                 step="first", step_index=1, steps=2, steps_run=1,
+                                 next={"workdir": "/app", "user": None, "agent_timeout_sec": budget,
+                                       "setup_timeout_sec": 1200.0, "verifier_timeout_sec": 60.0,
+                                       "build_timeout_sec": 600.0,
+                                       "deadline_epoch": time.time() + budget if budget else None,
+                                       "trial_dir": str(root.parent / "trial"), "os": "linux",
+                                       "verifier_mode": "shared", "instruction": "second step",
+                                       "agent_network": "public", "step": "second", "step_index": 2,
+                                       "steps": 2})
+                else:
+                    reply.update(rewards={"reward": 1.0}, exception=None, verifier_dir=str(logs),
+                                 step="second", step_index=2, steps=2, steps_run=2)
             else:
-                given = local("/app/reward-to-give")
-                reward = float(given.read_text()) if given.is_file() else 0.0
-                (logs / "test-stdout.txt").write_text("1 failed" if reward < 1 else "all passed")
-                reply.update(rewards={"reward": reward}, exception=None, verifier_dir=str(logs))
+                logs = root.parent / "verifier"; logs.mkdir(exist_ok=True)
+                how = os.environ.get("FAKE_VERIFY", "")
+                if how:
+                    reply.update(rewards=None, exception={"type": how, "message": "it failed"}, verifier_dir=str(logs))
+                else:
+                    given = local("/app/reward-to-give")
+                    reward = float(given.read_text()) if given.is_file() else 0.0
+                    (logs / "test-stdout.txt").write_text("1 failed" if reward < 1 else "all passed")
+                    reply.update(rewards={"reward": reward}, exception=None, verifier_dir=str(logs))
         elif op == "stop":
             reply.update(result=str(root.parent / "result.json"))
             out.write(json.dumps(reply) + "\\n"); out.flush()
@@ -131,6 +156,491 @@ def test_an_environment_starts_behind_the_disk_gate_serves_the_agent_verifies_an
     assert start["op"] == "start" and start["environment"] == {"delete": True}
     assert start["trial_name"].startswith("demo_1__") and Path(start["task_dir"]).name == "demo"
     assert sent[-1]["op"] == "stop" and not environments.live
+
+
+def test_a_multi_step_environment_advances_through_its_steps_in_one_trial(harbor, monkeypatch, tmp_path):
+    environments, root, calls = harbor
+    monkeypatch.setenv("FAKE_MULTI", "1")
+    with environments.session(environments.task_dir({"harbor_task": "demo"}), "demo") as env:
+        assert (env.instruction, env.step_name, env.step_index, env.steps) == ("first step", "first", 1, 2)
+        assert env.limits.timeout_s == 840.0
+        assert env.exec(["sh", "-c", "echo one"]).output == "one\n"
+        first = env.advance()
+        assert first["final"] is False
+        assert (first["verdict"]["reward"], first["verdict"]["status"]) == (0.4, "ok")
+        assert (env.instruction, env.step_name, env.step_index) == ("second step", "second", 2)
+        assert env.limits.timeout_s == 540.0
+        assert env.exec(["sh", "-c", "echo two"]).output == "two\n"
+        second = env.advance()
+        assert second["final"] is True and second["verdict"]["reward"] == 1.0
+        assert env.steps_run == 2
+        with pytest.raises(Unsupported, match="verified"):
+            env.exec(["true"])
+    sent = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
+    assert [request["op"] for request in sent] == ["start", "exec", "done", "exec", "done", "stop"]
+    with pytest.raises(Unsupported, match="advance"):
+        with environments.session(environments.task_dir({"harbor_task": "demo"}), "demo") as env:
+            env.verify()
+
+
+def test_a_step_harbor_gives_no_budget_has_the_runs_own_limit_not_the_last_steps(harbor, monkeypatch):
+    """Harbor gives a step no agent timeout when neither it nor the task names one: that step runs under the run's own
+    limit, not the 840 s the step before it had."""
+    environments, root, calls = harbor
+    monkeypatch.setenv("FAKE_MULTI", "1")
+    monkeypatch.setenv("FAKE_NEXT_BUDGET", "none")
+    with environments.session(environments.task_dir({"harbor_task": "demo"}), "demo") as env:
+        assert env.limits.timeout_s == 840.0
+        assert env.advance()["final"] is False
+        assert env.step_name == "second" and env.limits.timeout_s is None and env.deadline_at is None
+        assert env.advance()["final"] is True
+
+
+def test_a_multi_step_stream_runs_its_steps_in_one_environment_and_scores_each(tmp_path):
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    events = []
+
+    def verdict(reward):
+        return {"reward": reward, "rewards": {"reward": reward}, "status": "ok", "passed": None,
+                "feedback": "", "exception": None}
+
+    class Env:
+        def __init__(self, name):
+            self.name, self.calls, self.workspace = name, 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            events.append(("advance", self.name, self.calls))
+            if self.calls == 1:
+                return {"verdict": verdict(0.4), "final": False}
+            return {"verdict": verdict(1.0), "final": True}
+
+        def verify(self, agent_logs=None):
+            events.append(("verify", self.name))
+            return verdict(0.8)
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                events.append(("start", Path(task_dir).name))
+                try:
+                    yield Env(Path(task_dir).name)
+                finally:
+                    events.append(("stop", Path(task_dir).name))
+            return cm()
+
+    def row(tid, **kw):
+        return Task(id=tid, public={"id": tid, "harbor_task": kw.pop("harbor_task", "demo"), **kw})
+
+    first = row("demo:first", step="first", step_index=1, steps=2, rollout=1)
+    second = row("demo:second", step="second", step_index=2, steps=2, rollout=1)
+    solo = row("solo", harbor_task="solo")
+
+    def pipeline(task, adapter, environment=None):
+        events.append(("run", task["id"]))
+        return RunOutput(output=task["id"], tokens=1, cost_usd=0.0)
+
+    records = run_tasks([first, solo, second], None, pipeline, judge, concurrency=1, environments=Envs())
+    assert [record["id"] for record in records] == ["demo:first", "solo", "demo:second"]
+    assert [record["judge"]["score"] for record in records] == [0.4, 0.8, 1.0]
+    assert events == [("start", "demo"), ("run", "demo:first"), ("advance", "demo", 1),
+                      ("run", "demo:second"), ("advance", "demo", 2), ("stop", "demo"),
+                      ("start", "solo"), ("run", "solo"), ("verify", "solo"), ("stop", "solo")]
+
+
+def test_a_step_called_without_its_stream_is_unscored(tmp_path):
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_one, run_tasks
+    starts = []
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                starts.append(name)
+                yield None
+            return cm()
+
+    step = Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                         "step_index": 2, "steps": 2, "rollout": 1})
+    records = run_tasks([step], None, lambda *a, **k: RunOutput(output="x"), judge, concurrency=1,
+                        environments=Envs())
+    assert [r["status"] for r in records] == ["judge_error"]
+    assert "stream_order" in records[0]["error"] and "run together in order" in records[0]["error"]
+    direct = run_one(step, None, lambda *a, **k: RunOutput(output="x"), judge, Envs())
+    assert direct["status"] == "judge_error" and "stream_order" in direct["error"]
+    assert starts == []
+
+
+def test_a_min_reward_gate_ends_the_stream_and_later_steps_score_zero(tmp_path):
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    runs, events = [], []
+
+    class Env:
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            events.append("advance")
+            return {"verdict": {"reward": 0.2, "rewards": {"reward": 0.2}, "status": "ok", "passed": None,
+                               "feedback": "", "exception": None}, "final": True}
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield Env()
+            return cm()
+
+    def row(tid, **kw):
+        return Task(id=tid, public={"id": tid, "harbor_task": "demo", "rollout": 1, **kw})
+
+    rows = [row("demo:first", step="first", step_index=1, steps=2),
+            row("demo:second", step="second", step_index=2, steps=2)]
+
+    def pipeline(task, adapter, environment=None):
+        runs.append(task["id"])
+        return RunOutput(output="x")
+
+    records = run_tasks(rows, None, pipeline, judge, concurrency=1, environments=Envs())
+    assert runs == ["demo:first"] and events == ["advance"]
+    assert [record["judge"]["score"] for record in records] == [0.2, 0.0]
+    assert [record["status"] for record in records] == ["ok", "ok"]          # the gate's zero is a scored zero
+
+
+def test_a_next_step_preparation_failure_is_infra_and_retries_the_stream(tmp_path):
+    """If step 1 succeeds but Harbor's preparation of step 2 (setup.sh / healthcheck) fails, step 2 must be
+    reported as infra and retry the stream instead of being scored zero as a min_reward gate stop."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    attempts = []
+
+    class Env:
+        def __init__(self, attempt):
+            self.attempt, self.calls, self.workspace = attempt, 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.attempt == 1:
+                return {"verdict": {"reward": 1.0, "rewards": {"reward": 1.0}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None},
+                        "final": True,
+                        "next_exception": {"type": "RuntimeError", "message": "Step 'second' setup.sh failed"}}
+            if self.calls == 1:
+                return {"verdict": {"reward": 1.0, "rewards": {"reward": 1.0}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None}, "final": False}
+            return {"verdict": {"reward": 0.9, "rewards": {"reward": 0.9}, "status": "ok", "passed": None,
+                                "feedback": "", "exception": None}, "final": True}
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 1, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                attempts.append(len(attempts) + 1)
+                yield Env(len(attempts))
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+    records = run_tasks(rows, None, lambda task, *a, **k: RunOutput(output=task["id"]), judge,
+                        concurrency=1, environments=Envs())
+    assert attempts == [1, 2]
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    assert [r["judge"]["score"] for r in records] == [1.0, 0.9]
+
+    # Without retries left, step 2 stays unscored infra rather than a silent 0.0.
+    attempts.clear()
+    no_retry = Envs()
+    no_retry.infra_retries = 0
+    failed = run_tasks(rows, None, lambda task, *a, **k: RunOutput(output=task["id"]), judge,
+                       concurrency=1, environments=no_retry)
+    assert [r["status"] for r in failed] == ["ok", "judge_error"]
+    assert "setup.sh failed" in failed[1]["error"] or "sandbox_failed" in failed[1]["error"]
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_a_step_timeout_continues_the_stream_or_scores_gated_later_steps_zero(tmp_path, final):
+    """When step 1 hits Harbor's agent timeout (AgentPhaseOver) and Harbor still verifies it, the stream must
+    continue to step 2 if Harbor advances, or score step 2 zero (not stream_order infra) if Harbor stops."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    seen = []
+
+    class Env:
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 1:
+                return {"verdict": {"reward": 0.0, "rewards": {"reward": 0.0}, "status": "timeout",
+                                    "failure_cause": "agent_exhausted_budget", "passed": None,
+                                    "feedback": "", "exception": None}, "final": final}
+            return {"verdict": {"reward": 0.7, "rewards": {"reward": 0.7}, "status": "ok",
+                                "passed": None, "feedback": "", "exception": None}, "final": True}
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield Env()
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+
+    def pipeline(task, adapter, environment=None):
+        seen.append(task["id"])
+        if task["id"] == "demo:first":
+            raise RuntimeError("AgentPhaseOver: the agent's phase ended")
+        return RunOutput(output="ok")
+
+    records = run_tasks(rows, None, pipeline, judge, concurrency=1, environments=Envs())
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    if final:
+        assert seen == ["demo:first"]
+        assert [r["judge"]["score"] for r in records] == [0.0, 0.0]
+    else:
+        assert seen == ["demo:first", "demo:second"]
+        assert [r["judge"]["score"] for r in records] == [0.0, 0.7]
+
+
+def test_a_failed_step_adapter_scores_later_steps_zero_rather_than_infra(tmp_path):
+    """An adapter deployment failure on step 1 is a scored agent error, so unreached step 2 is scored zero."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+
+    class Env:
+        workspace = tmp_path
+
+    class Envs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield Env()
+            return cm()
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+    records = run_tasks(rows, None, lambda *a, **k: RunOutput(output=None, extra={"adapter_failed": "bad_export"}),
+                        judge, concurrency=1, environments=Envs())
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    assert [r["judge"]["score"] for r in records] == [0.0, 0.0]
+
+
+def test_a_multi_step_stream_sets_plan_admitted_forwards_retries_and_preserves_prior_spend(tmp_path, monkeypatch):
+    """Multi-step streams must set env.plan_admitted (preventing subscription slot self-deadlock), forward
+    said_by_agent/final/hold_unwritten to Retries, preserve step-1 spend on mid-stream EnvironmentUnavailable,
+    report non-infra pipeline exceptions as error, and honor pass_reward/reward_key on gated zero rows."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer import rollout as rollout_mod
+    from hermit.trainer.rollout import run_tasks
+    monkeypatch.setattr(rollout_mod, "_sleep", lambda _: None)
+
+    rows = [Task(id="demo:first", public={"id": "demo:first", "harbor_task": "demo", "step": "first",
+                                          "step_index": 1, "steps": 2, "rollout": 1}),
+            Task(id="demo:second", public={"id": "demo:second", "harbor_task": "demo", "step": "second",
+                                           "step_index": 2, "steps": 2, "rollout": 1})]
+
+    # 1. plan_admitted + busy_retries when infra_retries=0 + pass_reward/reward_key on gated zero.
+    admitted_flags, attempts = [], []
+
+    class GatedEnv:
+        def __init__(self):
+            self.workspace, self.plan_admitted = tmp_path, False
+
+        def advance(self, agent_logs=None):
+            return {"verdict": {"reward": 0.2, "rewards": {"custom": 0.2}, "status": "ok", "passed": False,
+                                "feedback": "", "exception": None}, "final": True}
+
+    class BusyEnvs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+        pass_reward, reward_key = 1.0, "custom"
+
+        @contextlib.contextmanager
+        def admission(self):
+            yield
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                attempts.append(len(attempts) + 1)
+                yield GatedEnv()
+            return cm()
+
+    def busy_then_ok(task, adapter, environment=None):
+        admitted_flags.append(environment.plan_admitted)
+        if len(attempts) == 1:
+            return RunOutput(output=None, extra={"infra": "model_provider_failed",
+                                                 "exception_message": "HTTP 429"})
+        return RunOutput(output="ok", tokens=10, cost_usd=0.05)
+
+    records = run_tasks(rows, None, busy_then_ok, judge, concurrency=1, environments=BusyEnvs())
+    assert admitted_flags == [True, True] and attempts == [1, 2]
+    assert [r["judge"]["score"] for r in records] == [0.2, 0.0]
+    assert records[1]["pipeline_extra"]["verified"]["passed"] is False
+    assert records[1]["pipeline_extra"]["verified"]["rewards"] == {"custom": 0.0}
+
+    # 2. Mid-stream EnvironmentUnavailable preserves step-1 spend/tokens instead of wiping outs.
+    class DropOnStep2Env:
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 1:
+                return {"verdict": {"reward": 0.8, "rewards": {"reward": 0.8}, "status": "ok", "passed": None,
+                                    "feedback": "", "exception": None}, "final": False}
+            raise EnvironmentUnavailable("driver died on step 2", "harbor_failed")
+
+    class DropEnvs:
+        infra_retries, infra_wait_s, stopping = 0, 0.0, None
+
+        def task_dir(self, task):
+            return tmp_path / task.public["harbor_task"]
+
+        def session(self, task_dir, name=None, installs=None):
+            @contextlib.contextmanager
+            def cm():
+                yield DropOnStep2Env()
+            return cm()
+
+    dropped = run_tasks(rows, None, lambda t, *a, **k: RunOutput(output="x", tokens=42, cost_usd=0.12),
+                        judge, concurrency=1, environments=DropEnvs())
+    assert dropped[0]["status"] == "ok" and dropped[0]["tokens"] == 42 and dropped[0]["cost_usd"] == 0.12
+    assert dropped[1]["status"] == "judge_error" and "driver died" in dropped[1]["error"]
+
+    # 3. Genuine pipeline bug (KeyError) reports status='error', not host_failed infra; ValueError on task_dir too.
+    errored = run_tasks(rows, None, lambda *a, **k: (_ for _ in ()).throw(KeyError("bug")),
+                        judge, concurrency=1, environments=DropEnvs())
+    assert [r["status"] for r in errored] == ["error", "error"]
+
+    class BadDirEnvs(DropEnvs):
+        def task_dir(self, task):
+            raise ValueError("missing task dir")
+
+    bad_dir = run_tasks(rows, None, lambda *a, **k: RunOutput(output="x"), judge, concurrency=1,
+                        environments=BadDirEnvs())
+    assert [r["status"] for r in bad_dir] == ["error", "error"]
+
+
+def test_a_multi_step_streams_spend_is_counted_once_for_each_step_that_ran(tmp_path, monkeypatch):
+    """What each step's sessions spent reaches its record and the run's budget exactly once: a step whose session ran
+    before this machine failed keeps its spend, a step that fails in the pipeline after an infra attempt adds that
+    attempt's, and the steps after it, which never ran, spend nothing (not the failing step's spend again)."""
+    import contextlib
+    from hermit.task import Task
+    from hermit.task.verify import environment as judge
+    from hermit.trainer import rollout as rollout_mod
+    from hermit.trainer.rollout import run_tasks
+    monkeypatch.setattr(rollout_mod, "_sleep", lambda _: None)
+    rows = [Task(id=f"demo:s{i}", public={"id": f"demo:s{i}", "harbor_task": "demo", "step": f"s{i}",
+                                          "step_index": i, "steps": 3, "rollout": 1}) for i in (1, 2, 3)]
+    ok = {"reward": 0.5, "rewards": {"reward": 0.5}, "status": "ok", "passed": None, "feedback": "", "exception": None}
+
+    def environments(env, retries=0):
+        class Envs:
+            infra_retries, infra_wait_s, stopping = retries, 0.0, None
+
+            def task_dir(self, task):
+                return tmp_path / task.public["harbor_task"]
+
+            def session(self, task_dir, name=None, installs=None):
+                return contextlib.nullcontext(env())
+        return Envs()
+
+    class PipeBroken:                                   # the driver's pipe breaks as step 2 is verified
+        def __init__(self):
+            self.calls, self.workspace = 0, tmp_path
+
+        def advance(self, agent_logs=None):
+            self.calls += 1
+            if self.calls == 2:
+                raise BrokenPipeError("the driver is gone")
+            return {"verdict": ok, "final": False}
+
+    records = run_tasks(rows, None, lambda *a, **k: RunOutput(output="x", tokens=42, cost_usd=0.12), judge,
+                        concurrency=1, environments=environments(PipeBroken))
+    assert [(r["cost_usd"], r["tokens"]) for r in records] == [(0.12, 42), (0.12, 42), (0.0, 0)]
+
+    class Steady:
+        def __init__(self):
+            self.workspace = tmp_path
+
+        def advance(self, agent_logs=None):
+            return {"verdict": ok, "final": False}
+
+    runs = []
+
+    def infra_then_bug(task, adapter, environment=None):
+        runs.append(task["id"])
+        if len(runs) == 1:                              # attempt 1: the provider could not serve step 1
+            return RunOutput(output=None, tokens=100, cost_usd=1.0,
+                             extra={"infra": "model_provider_failed", "exception_message": "HTTP 503"})
+        bug = RuntimeError("an unclassified failure")   # attempt 2: step 1's pipeline fails, saying what it spent
+        bug.spent = RunOutput(output=None, tokens=7, cost_usd=0.07)
+        raise bug
+
+    records = run_tasks(rows, None, infra_then_bug, judge, concurrency=1, environments=environments(Steady, 2))
+    assert runs == ["demo:s1", "demo:s1"] and [r["status"] for r in records] == ["error"] * 3
+    assert [(r["cost_usd"], r["tokens"]) for r in records] == [(1.07, 107), (0.0, 0), (0.0, 0)]
 
 
 def test_an_environment_that_does_not_start_is_unavailable_and_taken_down(harbor, monkeypatch):
@@ -259,6 +769,119 @@ def test_codex_runs_where_a_remote_environment_runs_its_commands(tmp_path, monke
     assert session["env"]["CODEX_HOME"] == "/installed-agent/hermit-home"
     assert "config.toml" in env.uploads["/installed-agent/hermit-home"]
     assert "the-key" not in json.dumps(env.uploads)
+
+
+@pytest.mark.parametrize("totals", ["available", "unavailable", "linked-parent"])
+def test_opencode_runs_in_a_remote_environment_and_counts_compaction_usage(tmp_path, monkeypatch, totals):
+    """Replay OpenCode 2.2.6 at the CLI boundary, including the database totals absent from its stream."""
+    import sqlite3
+    from hermit.agent.base.interface import make
+    from hermit.agent.model.backends import bind_agent_params, registry
+    monkeypatch.setenv("FAKE_KEY", "the-key")
+    monkeypatch.setenv("HERMIT_HOMES", str(tmp_path / "homes"))
+    stream = (Path(__file__).resolve().parents[1] / "fixtures/opencode/success.jsonl").read_text()
+    session_id = json.loads(stream.splitlines()[0])["sessionID"]
+    database = tmp_path / "totals.db"
+    with sqlite3.connect(database) as c:
+        c.execute("CREATE TABLE session_v2 (id text, tokens_input integer, tokens_output integer, "
+                  "tokens_reasoning integer, tokens_cache_read integer, tokens_cache_write integer)")
+        c.execute("INSERT INTO session_v2 VALUES (?, 4400, 90, 30, 2600, 0)", (session_id,))
+        c.execute("CREATE TABLE session_message (session_id text, type text)")
+        c.execute("INSERT INTO session_message VALUES (?, 'compaction')", (session_id,))
+
+    class WithTotals(Recorded):
+        def download(self, source, target):
+            if totals != "unavailable" and source.endswith("/data/opencode/opencode.db"):
+                shutil.copyfile(database, target)
+                return Path(target)
+            return super().download(source, target)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    old = tmp_path / "old-totals"
+    (old / "opencode").mkdir(parents=True)
+    shutil.copyfile(database, old / "opencode/opencode.db")
+    with sqlite3.connect(old / "opencode/opencode.db") as c:
+        c.execute("UPDATE session_v2 SET tokens_input = 99000")
+    if totals == "linked-parent":
+        (home / "data").symlink_to(old, target_is_directory=True)
+    else:
+        shutil.copytree(old, home / "data")
+    old_bytes = (old / "opencode/opencode.db").read_bytes()
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "api_key_env": "FAKE_KEY", "apis": ["chat"]}}))
+    env = WithTotals(tmp_path, lambda c: ExecResult(0, stream) if session_of(c) else
+                     ExecResult(0, "/root/.nvm/versions/node/v22/bin/opencode\n")
+                     if probe_of(c) else ExecResult(0, "opencode v2.2.6\n")
+                     if c[-1:] == ["--version"] else ExecResult(0, ""))
+    agent = make("opencode", {**params, "version": "2.2.6", "web_search": False, "home": str(home)})
+    out = agent.run("fix it", environment=env)
+    assert "bin" not in agent.settings
+    assert out.reply == "the answer" and out.extra["served"] and out.extra["isolation"] == "remote"
+    [usage] = out.usage
+    expected = (4000, 1600, 80, 4) if totals == "unavailable" else (7000, 2600, 120, 5)
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.calls) == expected
+    assert not (home / "data").is_symlink() and (old / "opencode/opencode.db").read_bytes() == old_bytes
+    assert not any("install" in c for c in env.calls)
+    session = next(c for c in env.calls if session_of(c.get("command", [])))
+    assert session["stdin"] == "fix it" and session["cwd"] == "/app"
+    assert session["command"][4] == "/root/.nvm/versions/node/v22/bin/opencode"
+    assert session["env"]["XDG_DATA_HOME"] == "/installed-agent/hermit-home/data"
+    assert session["env"]["FAKE_KEY"] == "the-key"
+    assert "the-key" not in json.dumps(env.uploads)
+
+
+@pytest.mark.parametrize("version", ["1.2.27", "2.2.5", "no version"])
+def test_a_remote_opencode_session_refuses_an_incompatible_release_before_starting(tmp_path, version):
+    from hermit.agent.base.interface import make
+    from hermit.agent.model.backends import bind_agent_params, registry
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "key_required": False, "apis": ["chat"]}}))
+    env = Recorded(tmp_path, lambda _: ExecResult(0, version))
+    agent = make("opencode", {**params, "bin": "/opt/opencode", "version": "2.2.6", "web_search": False,
+                              "home": str(tmp_path / "home")})
+    with pytest.raises(Unsupported, match="remote OpenCode requires"):
+        agent.run("go", environment=env)
+    assert not any(session_of(c.get("command", [])) for c in env.calls)
+
+
+def test_a_remote_opencode_adapter_keeps_the_images_context_and_its_skills(tmp_path, monkeypatch):
+    """The acting-agent entry point must stage an adapter without claiming native OpenCode hook support."""
+    from hermit.agent.acting.workspace import CliAgent, IMAGE_MARK
+    from hermit.agent.model.backends import bind_agent_params, registry
+    monkeypatch.setenv("HERMIT_HOMES", str(tmp_path / "homes"))
+    root = Path(__file__).resolve().parents[2]
+    adapter = tmp_path / "adapter"
+    shutil.copytree(root / "hermit/adapter/templates/prompt_only", adapter)
+    (adapter / "ADAPTER.md").write_text("Check the produced files.")
+    (adapter / "exports.yaml").write_text("context: ADAPTER.md\nskills: skills\n")
+    skill = adapter / "skills/verify-output"
+    skill.mkdir(parents=True)
+    shutil.copyfile(root / "docs/_examples/file_adapter/skills/verify-output/SKILL.md", skill / "SKILL.md")
+    params = bind_agent_params({"model": "fake/m"}, "opencode", registry({"fake": {
+        "base_url": "https://models.example/v1", "key_required": False, "apis": ["chat"]}}))
+    stream = (root / "tests/fixtures/opencode/success.jsonl").read_text()
+
+    def answer(command):
+        if session_of(command):
+            return ExecResult(0, stream)
+        if command[-1:] == ["--version"]:
+            return ExecResult(0, "opencode v2.2.6\n")
+        if command[:2] == ["sh", "-c"] and "cat -- AGENTS.md" in command[2]:
+            return ExecResult(0, IMAGE_MARK + "Image-specific guidance.")
+        return ExecResult(0, "")
+
+    env = Recorded(tmp_path, answer)
+    agent = CliAgent({**params, "backend": "opencode", "web_search": False, "bin": "/opt/opencode",
+                      "workspaces": str(tmp_path / "ws")}, tmp_path)
+    out = agent.run({"id": "t", "instruction": "go"}, adapter, environment=env)
+    assert out.output == "the answer" and out.extra["deployed"]["hooks"] is False
+    context = env.uploads["/app/AGENTS.md"]
+    assert "Check the produced files." in context and "Image-specific guidance." in context
+    session = next(c for c in env.calls if session_of(c.get("command", [])))
+    held = json.loads(session["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert held["permission"]["skill"] == {"*": "deny", "verify-output": "allow"}
+    assert agent.installs(adapter) == []             # 2.2 uses the release binary; Harbor 0.25 installs npm 1.x
 
 
 def test_a_remote_session_refuses_what_the_environment_cannot_keep(tmp_path):
@@ -973,6 +1596,41 @@ def _driver_function(name: str, **space):
     return space[name]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Harbor's Linux process group cleanup reads /proc")
+def test_a_hard_cancel_stops_the_foreground_bash_group_before_verification(tmp_path):
+    """Freehand 0.1.3 starts its bash tool with setsid. Killing only the harness leaves that command running."""
+    import contextlib
+    import shlex
+    import signal
+    import time
+
+    prefix = str(tmp_path / "pid-")
+    runner = _driver_function("track_bash_groups", TOKEN="hermit-mark-", PIDS=prefix, shlex=shlex)
+    cleanup = _driver_function("kill_groups", TOKEN="hermit-mark-", PIDS=prefix)
+    child = tmp_path / "foreground"
+    bash_command = f"echo $$ > {shlex.quote(str(child))}; exec sleep 45"
+    program = f"import subprocess; subprocess.run(['bash', '-lc', {bash_command!r}], start_new_session=True)"
+    command = runner(shlex.join([sys.executable, "-c", program]), "test")
+    harness = subprocess.Popen(["bash", "-c", command], start_new_session=True, env={**os.environ, "TMPDIR": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 8
+        while not (child.exists() and child.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pid = int(child.read_text())
+        os.killpg(harness.pid, signal.SIGKILL)
+        harness.wait(timeout=5)
+        subprocess.run(["sh", "-c", cleanup(f"{prefix}test-*")], check=True, timeout=8)
+        stat = Path(f"/proc/{pid}/stat")
+        assert not stat.exists() or stat.read_text().rsplit(") ", 1)[1].split()[0] in ("Z", "X")
+    finally:
+        if harness.poll() is None:
+            os.killpg(harness.pid, signal.SIGKILL)
+            harness.wait(timeout=5)
+        if child.exists() and child.read_text().strip():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(child.read_text()), signal.SIGKILL)
+
+
 def test_the_agents_logs_are_copied_for_the_verifier_never_through_a_link_left_there(tmp_path):
     """safe_copy: a link the agent put in /logs/agent, a folder it shares with this machine, is replaced, never written
     through, and so is one it puts there while the copy runs (a background process of the agent's): a file where the
@@ -1000,7 +1658,7 @@ def test_the_agents_logs_are_copied_for_the_verifier_never_through_a_link_left_t
 
         @staticmethod
         def copyfileobj(given, out):
-            if os.readlink(f"/proc/self/fd/{given.fileno()}").endswith("a.txt"):
+            if os.path.samefile(given.fileno(), logs / "sub" / "a.txt"):
                 (shared / "sub").rename(shared / "moved")                 # the folder the copy writes in, swapped
                 (shared / "sub").symlink_to(host_dir)
                 (shared / "moved" / "a.txt").symlink_to(victim)           # and a link where its file goes
@@ -1305,7 +1963,8 @@ def test_the_answer_agents_fd_retries_attachments_and_http_refusals(tmp_path, mo
             return {"role": "assistant", "content": "A"}, Usage(model="m", calls=1)
 
     monkeypatch.setattr(answer_mod.ChatClient, "from_spec", staticmethod(lambda spec: Model()))
-    fds = len(os_mod.listdir("/proc/self/fd"))
+    descriptors = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
+    fds = len(os_mod.listdir(descriptors))
 
     class Env(Recorded):
         def download(self, source, target):
@@ -1325,7 +1984,7 @@ def test_the_answer_agents_fd_retries_attachments_and_http_refusals(tmp_path, mo
                                    tmp_path)
     for _ in range(3):
         agent.run({"id": "q", "instruction": "Which?"}, None, environment=env)
-    assert len(os_mod.listdir("/proc/self/fd")) == fds                     # no descriptor left per task
+    assert len(os_mod.listdir(descriptors)) == fds                     # no descriptor left per task
     assert made[0].max_retries == 0                                       # the model's own setting honoured
     assert sum(1 for part in sent[0][-1]["content"] if part["type"] == "image_url") == 1   # each image once
 
@@ -1921,15 +2580,21 @@ def test_the_driver_stops_unblocked_kills_cancelled_clients_and_keeps_a_verdict_
             await asyncio.wait_for(d.stop(), 5)          # a live trial (a start watchdog): cancelled, nothing raised
             out.append(live.cancelled())
             d.run_task = None
+            started = asyncio.get_running_loop().create_future()
             async def waits():
                 p = await asyncio.create_subprocess_exec("sleep", "30", stdout=asyncio.subprocess.PIPE)
-                held.append(p)
+                started.set_result(p)
                 await p.communicate()
-            held = []
-            t = asyncio.create_task(waits()); await asyncio.sleep(0.3); t.cancel()
+            t = asyncio.create_task(waits())
+            child = await asyncio.wait_for(started, 10)
+            t.cancel()
             await asyncio.gather(t, return_exceptions=True)
-            await asyncio.sleep(0.2)
-            out.append(held[0].returncode is not None)
+            try:
+                out.append(await asyncio.wait_for(child.wait(), 5) is not None)
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
             class Failing:
                 async def ensure_system_dependencies(self, env, packages): raise RuntimeError("mirror down")
             d.installs, d.repaired = [{{"packages": ["python3"]}}], True
@@ -2469,7 +3134,7 @@ def test_the_bridge_ends_its_phase_at_the_runners_level(tmp_path):
                 env = Env(kill_ok, rm_ok)
                 await d.handle({{"id": 1, "op": "exec", "command": "true"}})    # before the phase: refused
                 run = asyncio.create_task(d.phase("Do it.", env))
-                started = await d.phase_started
+                started = await d.phase_waiter
                 d.secret_files.add("/installed-agent/hermit-home/auth.json")
                 try:
                     if how == "timeout":
@@ -2616,37 +3281,460 @@ def test_a_clis_live_stream_is_scrubbed_before_the_verifier_even_when_harbors_ti
                                     "401: bad key [REDACTED]\n"]), line
 
 
+@pytest.mark.skipif(not HARBOR_VENV.exists() or not _docker_up(), reason="needs Docker and Harbor's venv "
+                    "(~/.cache/hermit/harbor-venv)")
+def test_a_real_multi_step_harbor_task_runs_its_steps_in_one_environment(tmp_path):
+    """Harbor's MultiStepTrial runs step by step in one environment: Hermit ends each step with its own verifier
+    before the next step's agent phase starts, and scores each row with that step's native reward."""
+    image = next((i for i in ("python:3.12-slim", "python:3.11-slim", "python:3.10-slim")
+                  if subprocess.run(["docker", "image", "inspect", i], capture_output=True).returncode == 0), None)
+    if image is None:
+        pytest.skip("no python slim image on this machine (the test pulls none)")
+    task = tmp_path / "tasks" / "two-steps"
+    (task / "environment").mkdir(parents=True)
+    (task / "task.toml").write_text(textwrap.dedent(f"""\
+        schema_version = "1.3"
+        [[steps]]
+        name = "first"
+        min_reward = 0.5
+        [steps.agent]
+        timeout_sec = 120.0
+        [steps.verifier]
+        timeout_sec = 120.0
+        [[steps]]
+        name = "second"
+        [steps.agent]
+        timeout_sec = 120.0
+        [steps.verifier]
+        timeout_sec = 120.0
+        [agent]
+        timeout_sec = 300.0
+        [verifier]
+        timeout_sec = 120.0
+        [environment]
+        docker_image = "{image}"
+        """))
+    for name, marker in (("first", "ok1.txt"), ("second", "ok2.txt")):
+        step = task / "steps" / name
+        (step / "tests").mkdir(parents=True)
+        (step / "instruction.md").write_text(f"Create {marker} in the working directory.\n")
+        (step / "tests" / "test.sh").write_text(textwrap.dedent(f"""\
+            #!/bin/bash
+            mkdir -p /logs/verifier
+            if [ -s {marker} ] && [ -s ok1.txt ]; then echo 1 > /logs/verifier/reward.txt;
+            else echo 0 > /logs/verifier/reward.txt; fi
+            """))
+        (step / "tests" / "test.sh").chmod(0o755)
+    from hermit.common import RunOutput
+    from hermit.environment.harbor import HarborEnvironments
+    from hermit.task.directory import tasks_of
+    from hermit.task.verify import environment as judge
+    from hermit.trainer.rollout import run_tasks
+    environments = HarborEnvironments({"tasks_dir": str(tmp_path / "tasks"), "jobs_dir": str(tmp_path / "jobs"),
+                                       "disk_gate_gb": 0, "tmp_gate_gb": 0, "infra_retries": 0},
+                                      base=tmp_path)
+    seen = []
+
+    def pipeline(task, adapter, environment=None):
+        seen.append((task["id"], task["instruction"]))
+        marker = "ok1.txt" if task["step"] == "first" else "ok2.txt"
+        assert environment.exec(["sh", "-c", f"echo {task['step']} > {marker}"]).code == 0
+        return RunOutput(output=task["step"], tokens=1, cost_usd=0.0)
+
+    rows = tasks_of(tmp_path / "tasks")
+    records = run_tasks(list(rows.values()), None, pipeline, judge, concurrency=1, environments=environments)
+    assert [record["id"] for record in records] == ["two-steps:first", "two-steps:second"]
+    assert [record["judge"]["score"] for record in records] == [1.0, 1.0]
+    assert seen == [("two-steps:first", "Create ok1.txt in the working directory."),
+                    ("two-steps:second", "Create ok2.txt in the working directory.")]
+    trial = next((tmp_path / "jobs").glob("two-steps_first__*/two-steps_first__*"))
+    for name in ("first", "second"):
+        assert (trial / "steps" / name / "verifier" / "reward.txt").read_text().strip() == "1"
+
+
 @pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
-def test_a_multi_step_harbor_task_is_refused_as_unsupported_and_never_run_again(tmp_path):
-    """A task with [[steps]] is refused at the driver's start as a task Harbor runs for none of Hermit's agents
-    (UnsupportedTask), which Hermit reads as unsupported_task and does not run again, rather than an environment that
-    failed to start (sandbox_failed), which spent the infra retries on a task that can never run."""
-    (tmp_path / "task").mkdir()
+def test_a_multi_step_driver_clears_step_state_and_surfaces_next_step_setup_failure(tmp_path):
+    """Ending step 1 clears agent_logs/secret_files/streams so a timed-out step 2 does not republish step 1's logs,
+    and a step-2 _prepare_step failure is returned as next_exception instead of looking like a clean min_reward stop."""
+    logs = tmp_path / "step1-logs"
+    logs.mkdir()
+    (logs / "trace.txt").write_text("from step 1\n")
     script = tmp_path / "probe.py"
     script.write_text(textwrap.dedent(f"""
-        import asyncio, importlib.util, sys
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
         from types import SimpleNamespace as NS
         spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
         drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
 
-        async def create(config):
-            return NS(task=NS(has_steps=True, name="multi"), _record_exception=lambda exc: None)
+        class Env:
+            capabilities = NS(mounted=False)
+            async def exec(self, command, cwd=None, user=None):
+                if drv.WORKDIR_MARK in command:
+                    return NS(return_code=0, stdout=drv.WORKDIR_MARK + "/app\\n", stderr="")
+                if drv.OWNER_MARK in command:
+                    return NS(return_code=0, stdout=drv.OWNER_MARK + "0:0\\n", stderr="")
+                return NS(return_code=0, stdout="", stderr="")
+
+        class Out:
+            def write(self, s): pass
+            def flush(self): pass
 
         async def main():
-            drv.Trial.create = create
-            try:
-                await drv.Driver(None).start({{"task_dir": {str(tmp_path / "task")!r},
-                                               "trials_dir": {str(tmp_path / "trials")!r}, "trial_name": "t"}})
-                print("RESULT started")
-            except drv.Failed as exc:
-                print("RESULT", exc.kind)
+            d = drv.DRIVER = drv.Driver(Out())
+            tdir = Path({str(tmp_path / "trial")!r})
+            (tdir / "agent").mkdir(parents=True)
+            steps = [NS(name="first", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None)),
+                     NS(name="second", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None))]
+            step_results = [NS(verifier_result=NS(rewards={{"reward": 1.0}}), exception_info=None)]
+            plan = NS(agent_phase=NS(network_mode="public"))
+            paths = NS(trial_dir=tdir, agent_dir=tdir / "agent", verifier_dir=tdir / "verifier",
+                       step_agent_dir=lambda n: tdir / "steps" / n / "agent",
+                       step_verifier_dir=lambda n: tdir / "steps" / n / "verifier")
+            cfg = NS(agent=NS(user=None), steps=steps,
+                     verifier=NS(environment_mode=None),
+                     environment=NS(os=NS(value="linux")))
+            d.trial = NS(task=NS(has_steps=True, config=cfg), paths=paths,
+                         result=NS(step_results=step_results, exception_info=None),
+                         agent_timeout_sec=60, agent_setup_timeout_sec=60,
+                         verifier_timeout_sec=60, environment_build_timeout_sec=600,
+                         _network_plan=lambda s: plan,
+                         _step_agent_timeout_sec=lambda s: 60,
+                         _step_verifier_timeout_sec=lambda s: 60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            env = Env()
+            # Step 1 ends with logs, secret_files and streams set; all three must clear at _end_phase.
+            p1 = asyncio.create_task(d.phase("step 1", env))
+            await d.phase_waiter
+            d.agent_logs = {str(logs)!r}
+            d.secret_files.add("/tmp/secret")
+            d.streams.add("s.jsonl")
+            d.done.set()
+            await p1
+            cleared = (d.agent_logs is None, len(d.secret_files) == 0, len(d.streams) == 0)
+            (tdir / "agent" / "trace.txt").unlink()
+            # Step 2 starts and is cancelled (timeout) before done_op: must not republish step 1's logs.
+            step_results.append(NS(verifier_result=None, exception_info=None))
+            d.phase_waiter = asyncio.get_running_loop().create_future()
+            p2 = asyncio.create_task(d.phase("step 2", env))
+            await d.phase_waiter
+            p2.cancel()
+            await asyncio.gather(p2, return_exceptions=True)
+            republished = (tdir / "agent" / "trace.txt").exists()
+            # done_op after step 1 succeeds while step 2 fails _prepare_step: must carry next_exception.
+            d.current_step_index = 0
+            d.reported_step_index = 0
+            d.pending_phases.clear()
+            d.done = asyncio.Event()
+            d.step_done_events[0] = d.done
+            step_results[1].exception_info = NS(exception_type="RuntimeError", exception_message="step 2 setup failed")
+            async def finished_trial():
+                await d.done.wait()
+            d.run_task = asyncio.create_task(finished_trial())
+            payload = await d.done_op({{"id": 9, "op": "done", "agent_logs": None}})
+            print("RESULT", json.dumps({{"cleared": list(cleared), "republished": republished,
+                                          "rewards": payload.get("rewards"),
+                                          "next_exception": payload.get("next_exception")}}))
         asyncio.run(main())
     """))
     done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
-    line = next((x for x in done.stdout.splitlines() if x.startswith("RESULT")), done.stdout + done.stderr)
-    assert line == "RESULT UnsupportedTask", line
-    from hermit.environment import harbor_errors
-    assert "unsupported_task" in harbor_errors.NO_RETRY
+    line = next((x for x in done.stdout.splitlines() if x.startswith("RESULT ")), done.stdout + done.stderr)
+    data = json.loads(line.removeprefix("RESULT "))
+    assert data["cleared"] == [True, True, True]
+    assert data["republished"] is False
+    assert data["rewards"] == {"reward": 1.0}
+    assert data["next_exception"] == {"type": "RuntimeError", "message": "step 2 setup failed"}
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_a_multi_step_driver_handles_step_timeout_race_and_isolates_step_exceptions(tmp_path):
+    """When step 1 hits Harbor's AgentTimeoutError and Harbor enters step 2 before Hermit sends done for step 1,
+    the driver must hold step 2 inactive until done_op, return step 1's own verdict + exceptions + next=step 2,
+    keep step 2 alive for Hermit, and keep each step's recorded exceptions isolated."""
+    script = tmp_path / "race_probe.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+
+        class Env:
+            capabilities = NS(mounted=False)
+            async def exec(self, command, cwd=None, user=None):
+                if drv.WORKDIR_MARK in command:
+                    return NS(return_code=0, stdout=drv.WORKDIR_MARK + "/app\\n", stderr="")
+                if drv.OWNER_MARK in command:
+                    return NS(return_code=0, stdout=drv.OWNER_MARK + "0:0\\n", stderr="")
+                return NS(return_code=0, stdout="", stderr="")
+
+        class Out:
+            def write(self, s): pass
+            def flush(self): pass
+
+        async def main():
+            d = drv.DRIVER = drv.Driver(Out())
+            tdir = Path({str(tmp_path / "trial")!r})
+            (tdir / "agent").mkdir(parents=True)
+            steps = [NS(name="first", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None)),
+                     NS(name="second", agent=NS(timeout_sec=60, user=None), verifier=NS(timeout_sec=60, environment_mode=None))]
+            step_results = []
+            plan = NS(agent_phase=NS(network_mode="public"))
+            paths = NS(trial_dir=tdir, agent_dir=tdir / "agent", verifier_dir=tdir / "verifier",
+                       step_agent_dir=lambda n: tdir / "steps" / n / "agent",
+                       step_verifier_dir=lambda n: tdir / "steps" / n / "verifier")
+            cfg = NS(agent=NS(user=None), steps=steps, verifier=NS(environment_mode=None),
+                     environment=NS(os=NS(value="linux")))
+            d.trial = NS(task=NS(has_steps=True, config=cfg), paths=paths,
+                         result=NS(step_results=step_results, exception_info=None),
+                         agent_timeout_sec=60, agent_setup_timeout_sec=60,
+                         verifier_timeout_sec=60, environment_build_timeout_sec=600,
+                         _network_plan=lambda s: plan,
+                         _step_agent_timeout_sec=lambda s: 60,
+                         _step_verifier_timeout_sec=lambda s: 60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            env = Env()
+
+            async def fake_multi_step_trial():
+                # Step 1 starts, times out via CancelledError, verifies with 0.7,
+                # and Harbor IMMEDIATELY enters step 2 before Hermit calls done_op for step 1.
+                step_results.append(NS(verifier_result=None, exception_info=None))
+                p1 = asyncio.create_task(d.phase("step 1", env))
+                await asyncio.sleep(0.05)
+                p1.cancel()
+                try:
+                    await p1
+                except asyncio.CancelledError:
+                    pass
+                step_results[0].verifier_result = NS(rewards={{"reward": 0.7}})
+                step_results[0].exception_info = NS(exception_type="AgentTimeoutError", exception_message="step 1 timed out")
+                # Step 2 begins immediately inside Harbor's loop
+                step_results.append(NS(verifier_result=None, exception_info=None))
+                await d.phase("step 2", env)
+                step_results[1].verifier_result = NS(rewards={{"reward": 1.0}})
+
+            d.run_task = asyncio.create_task(fake_multi_step_trial())
+            start_info = await d.phase_waiter
+            # Let step 1 cancel and Harbor advance all the way into step 2's phase() BEFORE Hermit calls done_op.
+            for _ in range(40):
+                if d.pending_phases:
+                    break
+                await asyncio.sleep(0.02)
+            in_phase_before_done = d.in_phase
+            # Now Hermit sends done for step 1.
+            step1_reply = await d.done_op({{"id": 2, "op": "done", "agent_logs": None}})
+            in_phase_after_done = d.in_phase
+            # Step 2 must still be alive; now Hermit finishes step 2 normally.
+            step2_reply = await d.done_op({{"id": 3, "op": "done", "agent_logs": None}})
+            print("RESULT", json.dumps({{
+                "start_step": start_info["step"],
+                "in_phase_before_done": in_phase_before_done,
+                "in_phase_after_done": in_phase_after_done,
+                "step1_step": step1_reply.get("step"),
+                "step1_rewards": step1_reply.get("rewards"),
+                "step1_later": step1_reply.get("later"),
+                "step1_next_step": (step1_reply.get("next") or {{}}).get("step"),
+                "step2_step": step2_reply.get("step"),
+                "step2_rewards": step2_reply.get("rewards"),
+                "step2_later": step2_reply.get("later"),
+                "step2_next": step2_reply.get("next"),
+            }}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    line = next((x for x in done.stdout.splitlines() if x.startswith("RESULT ")), done.stdout + done.stderr)
+    data = json.loads(line.removeprefix("RESULT "))
+    assert data["start_step"] == "first"
+    assert data["in_phase_before_done"] is False
+    assert data["in_phase_after_done"] is True
+    assert data["step1_step"] == "first" and data["step1_rewards"] == {"reward": 0.7}
+    assert data["step1_later"] == []
+    assert data["step1_next_step"] == "second"
+    assert data["step2_step"] == "second" and data["step2_rewards"] == {"reward": 1.0}
+    assert data["step2_later"] == [] and data["step2_next"] is None
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+@pytest.mark.parametrize("failure", ["shared", "separate", "reset", "event"])
+def test_native_harbor_step_runners_keep_verifier_infra_after_agent_timeout(tmp_path, failure):
+    """Use Harbor 0.25's real step catch blocks and Driver.start's hooks. No test writes step_exc_log:
+    the timeout stays primary, the swallowed verifier failure stays visible and classifies as infra."""
+    script = tmp_path / "native_step_errors.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from harbor.trial.multi_step import MultiStepTrial
+        from harbor.trial.trial import AgentTimeoutError
+        from harbor.models.trial.result import StepResult
+        from harbor.models.verifier.result import VerifierResult
+        from harbor.models.task.verifier_mode import VerifierEnvironmentMode as Mode
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+
+        async def main():
+            d = drv.Driver(sys.stdout)
+            t = object.__new__(MultiStepTrial)
+            tdir = Path({str(tmp_path / "trial")!r}); tdir.mkdir()
+            steps = [NS(name=name, agent=NS(user=None), verifier=NS(env={{}}), artifacts=[], min_reward=None)
+                     for name in ["first", "second"]]
+            t.task = NS(has_steps=True, config=NS(steps=steps, environment=NS(os=NS(value="linux"))),
+                        step_instruction=lambda name: "do the step")
+            t.paths = NS(trial_dir=tdir, step_agent_dir=lambda n: tdir / n / "agent",
+                         step_verifier_dir=lambda n: tdir / n / "verifier")
+            t._result = NS(step_results=[], exception_info=None)
+            t.config = NS(verifier=NS(disable=False))
+            t.logger = NS(warning=lambda message: None)
+            recorded = []
+            t._record_exception = recorded.append
+            t._step_agent_timeout_sec = lambda s: 1
+            t._step_agent_user = t._step_verifier_user = lambda s: None
+            t._step_verifier_timeout_sec = lambda s: 1
+            t._agent_setup_timeout_sec = t._verifier_timeout_sec = t._environment_build_timeout_sec = 60
+            t._network_plan = lambda s: NS(agent_phase=NS(network_mode="public"))
+            class Env:
+                async def exec(self, command, **kwargs):
+                    text = (drv.WORKDIR_MARK + "/app\\n" if drv.WORKDIR_MARK in command else
+                            drv.OWNER_MARK + "0:0\\n" if drv.OWNER_MARK in command else "")
+                    return NS(return_code=0, stdout=text, stderr="")
+            async def agent(**kwargs):
+                try:
+                    await asyncio.wait_for(d.phase(kwargs["instruction"], Env()), .01)
+                except asyncio.TimeoutError:
+                    raise AgentTimeoutError("step timed out") from None
+            async def noop(*args, **kwargs): pass
+            async def broken(*args, **kwargs):
+                if len(t.result.step_results) == 2:
+                    raise RuntimeError("Docker compose command failed for environment verifier")
+                return VerifierResult(rewards={{"reward": .7}})
+            d._end_phase = noop
+            t._run_agent_phase = agent
+            t._sync_agent_output = noop
+            t._emit = broken if {failure!r} == "event" else noop
+            t._reset_shared_step_verifier_dirs = broken if {failure!r} == "reset" else noop
+            t._run_shared_verifier = t._run_separate_verifier = broken
+            async def run():
+                for step in steps:
+                    result = StepResult(step_name=step.name); t.result.step_results.append(result)
+                    await t._run_step_agent(step, result, resume=False)
+                    mode = Mode.SEPARATE if {failure!r} == "separate" else Mode.SHARED
+                    await t._run_step_verifier(step, result, artifacts_dir=tdir, mode=mode)
+                    if t._should_stop_after_step(step, result): break
+            t.run = run
+            async def create(config): return t
+            drv.Trial.create = staticmethod(create)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            await d.start({{"task_dir": str(tdir), "trial_name": "probe", "trials_dir": str(tdir)}})
+            await d.run_task
+            first_payload = await d.done_op({{}})
+            payload = await d.done_op({{}})
+            print("RESULT", json.dumps({{"first": first_payload, "payload": payload, "legacy_hook_calls": len(recorded),
+                                          "indices": [i for i, e in d.step_exc_log]}}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = json.loads(next(x.removeprefix("RESULT ") for x in done.stdout.splitlines() if x.startswith("RESULT ")))
+    payload = data["payload"]
+    assert data["legacy_hook_calls"] == 0 and data["indices"] == [0, 1, 1]
+    assert data["first"]["step"] == "first" and payload["step"] == "second"
+    assert [e["type"] for e in data["first"]["later"]] == ["AgentTimeoutError"]
+    assert payload["exception"]["type"] == "AgentTimeoutError"
+    assert [e["type"] for e in payload["later"]] == ["AgentTimeoutError", "RuntimeError"]
+    owner = HarborEnvironments({"tasks_dir": str(tmp_path)}, base=tmp_path)
+    assert owner.verdict(data["first"])["reward"] == .7
+    verdict = owner.verdict(payload)
+    assert verdict["status"] == "infra" and verdict["reward"] is None
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+@pytest.mark.parametrize("count,last_alive,late_waiter", [(n, live, False) for n in [2, 3, 4] for live in [False, True]]
+                         + [(3, False, True)])
+def test_a_multi_step_driver_delivers_every_early_phase_without_reopening_closed_steps(tmp_path, count, last_alive,
+                                                                                     late_waiter):
+    """Timeout two or more phases before done arrives. Deliver their verdicts and next instructions in order;
+    allow commands only when the delivered phase is the last one and is still running."""
+    script = tmp_path / "early_phases.py"
+    script.write_text(textwrap.dedent(f"""
+        import asyncio, importlib.util, json, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        spec = importlib.util.spec_from_file_location("drv", {str(DRIVER_FILE)!r})
+        drv = importlib.util.module_from_spec(spec); sys.modules["drv"] = drv; spec.loader.exec_module(drv)
+        class Env:
+            async def exec(self, command, **kwargs):
+                text = (drv.WORKDIR_MARK + "/app\\n" if drv.WORKDIR_MARK in command else
+                        drv.OWNER_MARK + "0:0\\n" if drv.OWNER_MARK in command else "")
+                return NS(return_code=0, stdout=text, stderr="")
+        async def main():
+            d = drv.Driver(sys.stdout)
+            tdir = Path({str(tmp_path / "trial")!r}); tdir.mkdir()
+            steps = [NS(name=str(i + 1), agent=NS(user=None)) for i in range({count})]
+            results = []
+            d.trial = NS(task=NS(has_steps=True, config=NS(steps=steps, environment=NS(os=NS(value="linux")))),
+                         result=NS(step_results=results, exception_info=None),
+                         paths=NS(trial_dir=tdir, step_agent_dir=lambda n: tdir / n / "agent",
+                                  step_verifier_dir=lambda n: tdir / n / "verifier"),
+                         _network_plan=lambda s: NS(agent_phase=NS(network_mode="public")),
+                         _step_agent_user=lambda s: None, _step_agent_timeout_sec=lambda s: 60, _step_verifier_timeout_sec=lambda s: 60,
+                         agent_setup_timeout_sec=60, verifier_timeout_sec=60, environment_build_timeout_sec=60)
+            drv.resolve_step_verifier_mode = lambda tc, s: NS(value="shared")
+            async def end_phase(): pass
+            d._end_phase = end_phase
+            advanced = asyncio.Event()
+            first_closed = asyncio.Event(); release = asyncio.Event()
+            async def run():
+                for i in range({count}):
+                    results.append(NS(verifier_result=None, exception_info=None))
+                    phase = asyncio.create_task(d.phase(str(i + 1), Env()))
+                    await asyncio.sleep(0)              # probes do not suspend; phase is waiting on its done event
+                    assert i in d.step_done_events
+                    if i == {count} - 1 and {last_alive!r}:
+                        advanced.set()
+                        await phase
+                    else:
+                        phase.cancel()
+                        await asyncio.gather(phase, return_exceptions=True)
+                        results[i].exception_info = NS(exception_type="AgentTimeoutError", exception_message="expired")
+                    results[i].verifier_result = NS(rewards={{"reward": (i + 1) / 10}})
+                    if i == 0:
+                        first_closed.set()
+                        if {late_waiter!r}: await release.wait()
+                advanced.set()
+            d.run_task = asyncio.create_task(run())
+            first = await d.phase_waiter
+            replies = []; states = []
+            if {late_waiter!r}:
+                # Let done_op arm phase_waiter, but let the trial finish before it consumes that next phase.
+                await first_closed.wait()
+                original_wait = drv.asyncio.wait
+                async def wait_through_trial(*args, **kwargs):
+                    answer = await original_wait(*args, **kwargs)
+                    await d.run_task
+                    return answer
+                drv.asyncio.wait = wait_through_trial
+                first_done = asyncio.create_task(d.done_op({{}}))
+                await asyncio.sleep(0); release.set()
+                replies.append(await first_done); states.append(d.in_phase)
+                drv.asyncio.wait = original_wait
+            else:
+                await advanced.wait()
+                if not {last_alive!r}: await d.run_task
+            for i in range(len(replies), {count}):
+                replies.append(await d.done_op({{}})); states.append(d.in_phase)
+            print("RESULT", json.dumps({{"first": first["step"], "replies": replies, "states": states,
+                                          "pending": len(getattr(d, "pending_phases", {{}})) + int(bool(getattr(d, "pending_next", None))), "finished": d.run_task.done()}}))
+        asyncio.run(main())
+    """))
+    done = subprocess.run([str(HARBOR_PYTHON), "-I", str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = json.loads(next(x.removeprefix("RESULT ") for x in done.stdout.splitlines() if x.startswith("RESULT ")))
+    assert data["first"] == "1"
+    assert [p["step"] for p in data["replies"]] == [str(i + 1) for i in range(count)]
+    assert [(p.get("next") or {}).get("step") for p in data["replies"]] == [str(i + 2) for i in range(count - 1)] + [None]
+    assert [p["rewards"] for p in data["replies"]] == [{"reward": (i + 1) / 10} for i in range(count)]
+    assert data["states"] == [bool(last_alive and i == count - 2) for i in range(count)]
+    assert data["pending"] == 0 and data["finished"]
 
 
 def test_a_harbor_agents_adapter_code_runs_in_the_strict_adapter_sandbox(tmp_path, monkeypatch):
@@ -2869,6 +3957,7 @@ def test_a_sandbox_this_machine_cannot_start_is_infra_never_the_adapters_zero(tm
     out = agent.run({"id": "q"}, tmp_path, environment=env)
     assert out.extra["infra"] == "staging_failed" and out.cost_usd == 0.0 and "adapter_failed" not in out.extra
     monkeypatch.undo()
+    monkeypatch.setattr(sandbox, "NATIVE_BACKEND", "bwrap")
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)                  # bubblewrap not installed
     assert "not installed" in sandbox.sandbox_fault("required") and sandbox.sandbox_fault("best_effort") is None
 
@@ -3011,3 +4100,97 @@ def test_a_sessions_placeholder_usage_in_an_error_is_no_report(tmp_path, monkeyp
             return 0.0
 
     assert _error_usage(Client(), ChatHTTPError(504, zero.encode(), {})) == []
+
+
+@pytest.mark.skipif(not HARBOR_PYTHON.exists(), reason="needs Harbor's venv (~/.cache/hermit/harbor-venv)")
+def test_freehand_registers_only_headerless_network_mcp_servers_on_task_sidecars(tmp_path):
+    sse = 'name="browser"\ntransport="sse"\nurl="http://browser:3080/sse"\n'
+    other = 'name="other"\ntransport="stdio"\ncommand="other"\n'
+    cases = [("sse", sse, True), ("streamable-http", sse.replace('"sse"', '"streamable-http"'), True),
+             ("headers", sse + 'headers={Authorization="Bearer ${TEST_SIDE_TOKEN}"}\n', False), ("stdio", other, False),
+             ("mixed", sse + "[[environment.mcp_servers]]\n" + other, False),
+             ("external", sse.replace("http://browser:", "http://external.example:"), False),
+             ("credentials", sse.replace("http://browser:", "http://user:example@browser:"), False),
+             ("query", sse.replace('/sse"', '/sse?key=example"'), False),
+             ("main", sse.replace("http://browser:", "http://main:"), False)]
+    requests, expected = [], []
+    for name, declaration, supported in cases:
+        task = tmp_path / name
+        (task / "environment").mkdir(parents=True)
+        (task / "environment/docker-compose.yaml").write_text("services:\n  main: {}\n  browser: {}\n")
+        (task / "task.toml").write_text("[[environment.mcp_servers]]\n" + declaration)
+        req = {"task_dir": str(task), "task_image_skills": True, "task_network_mcp": True}
+        requests.append(req)
+        expected.append({"browser": {"url": "http://browser:3080/sse", "transport": name}} if supported else {})
+    for changes in ({"task_network_mcp": False}, {"environment": {"type": "modal"}}):
+        requests.append({**requests[0], **changes})
+        expected.append({})
+    script = textwrap.dedent("""
+        import importlib.util, json, sys
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        driver = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = driver
+        spec.loader.exec_module(driver)
+        print(json.dumps([driver.task_sidecar_mcp_servers(req) for req in json.load(sys.stdin)]))
+    """)
+    output = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", script, str(DRIVER_FILE)], input=json.dumps(requests),
+                            text=True, capture_output=True, timeout=30)
+    assert output.returncode == 0, output.stderr
+    assert json.loads(output.stdout) == expected
+
+
+@pytest.mark.skipif(os.name != "posix" or not HARBOR_PYTHON.exists(), reason="needs POSIX and Harbor's venv")
+def test_separate_verifier_staging_preserves_submitted_directory_access_across_host_umasks(tmp_path):
+    source = tmp_path / "submission"
+    package = source / "package"
+    nested = package / "nested"
+    private = source / "private"
+    shared = source / "shared"
+    nested.mkdir(parents=True)
+    private.mkdir()
+    shared.mkdir()
+    package.chmod(0o755)
+    nested.chmod(0o751)
+    private.chmod(0o700)
+    shared.chmod(0o775)
+    (nested / "module.py").write_text("value = 7\n")
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    (package / "escape").symlink_to(outside, target_is_directory=True)
+    program = textwrap.dedent("""
+        import asyncio, importlib.util, json, os, stat, sys
+        from pathlib import Path
+        from harbor.trial import artifact_handler
+
+        spec = importlib.util.spec_from_file_location("drv", sys.argv[1])
+        drv = importlib.util.module_from_spec(spec)
+        sys.modules["drv"] = drv
+        spec.loader.exec_module(drv)
+
+        async def initialize():
+            drv.Driver(None)
+        asyncio.run(initialize())
+        source, dest = map(Path, sys.argv[2:])
+        modes = []
+        for mask in (0o077, 0o022, 0o002, 0o000):
+            os.umask(mask)
+            staging = dest / str(mask)
+            refused = artifact_handler.copy_via_tar(source, staging)
+            copied = staging / source.name
+            modes.append([stat.S_IMODE((copied / rel).stat().st_mode)
+                          for rel in ("package", "package/nested", "private", "shared")])
+            assert (copied / "package/nested/module.py").read_text() == "value = 7\\n"
+            assert refused and not (copied / "package/escape").is_symlink()
+            assert os.umask(mask) == mask
+        print(json.dumps(modes))
+    """)
+    proc = subprocess.run([str(HARBOR_PYTHON), "-I", "-c", program, str(DRIVER_FILE), str(source),
+                           str(tmp_path / "stage")], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o755],
+        [0o755, 0o751, 0o700, 0o775],
+        [0o755, 0o751, 0o700, 0o775],
+    ]
+    assert outside.stat().st_mode & 0o777 == 0o700

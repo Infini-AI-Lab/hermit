@@ -4,6 +4,7 @@ logs, with the views the Evolvers build from it."""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -89,7 +90,11 @@ if os.environ.get("FAKE_LINK_UP"):                      # the directory above it
     shutil.rmtree(home.parent)
     home.parent.symlink_to(os.environ["FAKE_LINK_UP"])
 if os.environ.get("FAKE_LINK_STREAM"):                  # its own stream replaced by a link to another file
-    stream = Path(os.readlink("/proc/self/fd/1"))
+    if sys.platform == "darwin":
+        import fcntl
+        stream = Path(os.fsdecode(fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\\0")))
+    else:
+        stream = Path(os.readlink("/proc/self/fd/1"))
     stream.unlink()
     stream.symlink_to(os.environ["FAKE_LINK_STREAM"])
 '''
@@ -312,6 +317,15 @@ def test_web_search_is_set_explicitly_either_way(fake, tmp_path):
     assert "--disallowedTools" in base_cli.Claude({"web_search": False}).command("p", fake, fake / "last")
 
 
+@pytest.mark.parametrize("cli_class", [base_cli.Codex, base_cli.Claude])
+@pytest.mark.parametrize("session", [None, "thread"])
+def test_a_prompt_that_begins_with_a_dash_is_no_option(tmp_path, cli_class, session):
+    """Ten BrowseComp questions are lists. Without `--` Codex 0.164.0 exits 2: unexpected argument '- ' found."""
+    prompt = "- was born in 1950\n- wrote a book"
+    command = cli_class({}).command(prompt, tmp_path, tmp_path / "last", session=session)
+    assert prompt not in command or command[-2:] == ["--", prompt]
+
+
 def test_what_does_not_combine_is_refused(tmp_path):
     for params, match in [({"login": "chatgpt"}, "Codex model name"),
                           ({"login": "chatgpt", "model": "m", "binding": {"ref": "fw/m"}}, "Codex model name"),
@@ -352,6 +366,13 @@ last = command[command.index("-o") + 1]
 Path(last).write_text("<answer>7</answer>")
 print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1}}}}))
 '''
+
+
+def test_the_codex_image_recipes_build_the_container_default():
+    """OfficeQA's published container profiles have their own historical pins."""
+    release = container.DEFAULTS["image"][1].removeprefix("hermit-codex:")
+    for recipe in ("Dockerfile", "codex/Dockerfile", "codex/Dockerfile.standalone"):
+        assert f"ARG CODEX_VERSION={release}" in (ROOT / "docker" / recipe).read_text().splitlines(), recipe
 
 
 def test_a_container_session_binds_the_workspace_the_home_and_the_mounts(tmp_path, monkeypatch):
@@ -464,6 +485,72 @@ def write_stream(path: Path, events: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("not json\n" + "".join(json.dumps(e) + "\n" for e in events))
     return path
+
+
+def test_codex_exec_and_resume_keep_the_reply_and_count_each_token_once(tmp_path):
+    """Codex CLI 0.177.3 on a scripted Responses server, thread id shortened. The reported output already
+    includes reasoning tokens and the resumed turn's totals include the first turn."""
+    agent = make("codex")
+    start = [{"type": "thread.started", "thread_id": "th"}, {"type": "turn.started"}]
+    command = {"id": "item_0", "type": "command_execution", "command": "/usr/bin/bash -lc 'echo checked'"}
+    first = write_stream(tmp_path / "one.jsonl", [
+        *start,
+        {"type": "item.started", "item": {**command, "aggregated_output": "", "exit_code": None, "status": "in_progress"}},
+        {"type": "item.completed", "item": {**command, "aggregated_output": "checked\n", "exit_code": 0,
+                                            "status": "completed"}},
+        {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "<answer>42</answer>"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 210, "cached_input_tokens": 21, "cache_write_input_tokens": 0,
+                                            "output_tokens": 21, "reasoning_output_tokens": 6}},
+    ])
+    resumed = write_stream(tmp_path / "two.jsonl", [
+        *start,
+        {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "next"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 330, "cached_input_tokens": 33, "cache_write_input_tokens": 0,
+                                            "output_tokens": 33, "reasoning_output_tokens": 9}},
+    ])
+    action, reply = agent.steps(trajectory.events(first))
+    assert (action.kind, action.output, reply.text) == ("command", "checked\n", "<answer>42</answer>")
+    assert agent.last_message(resumed) == "next"
+    for log, expected in [(first, (210, 21, 21)), (resumed, (120, 12, 12))]:
+        handle, reported = agent.parse(log, "m")
+        assert handle == "th"
+        [usage] = agent.adjust_usage(tmp_path, handle, reported, resumed=log == resumed)
+        assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == expected
+
+
+def test_no_codex_launch_turns_subagents_off_by_the_flag_that_leaves_them_on():
+    """`--disable multi_agent` (and `multi_agent_v2`) takes sub-agents from some models only: on Codex 0.164.0 and
+    0.177.3 GPT-5.6-Luna still calls them from its scripts and GPT-6 is still offered them. `agents.enabled=false`
+    removes them for all."""
+    old = re.compile(r"""--disable\b.*\bmulti_agent|^\s*-\s*["']?multi_agent""")
+    skipped = {"tests", "runs"}                                 # the tests' own words; what a run wrote here
+    files = [p for top in ("examples", "hermit") for p in (ROOT / top).rglob("*")
+             if p.suffix in (".py", ".sh", ".yaml") and not skipped & set(p.relative_to(ROOT).parts)]
+    found = [f"{p.relative_to(ROOT)}:{n}" for p in files if p.is_file()
+             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+             if old.search(line.split("#")[0])]
+    assert len(files) > 100 and not found
+
+
+def test_an_older_codex_ignoring_hermits_own_setting_is_no_error_of_the_session(tmp_path):
+    """Codex CLI 0.164.0 on a scripted Responses server, its thread id and home shortened (0.162.0 says the same). The
+    images behind the published OfficeQA rows run these releases: without the filter every trajectory a learner reads
+    opens with two errors. A setting of the user's that Codex ignores is still reported."""
+    def notice(*settings):
+        several = "s" if len(settings) > 1 else ""
+        text = (f"Codex is ignoring {len(settings)} unrecognized configuration setting{several}. Check for typos or "
+                "deprecated settings.\n  user (/home/codex/config.toml): "
+                + "\n  user (/home/codex/config.toml): ".join(f"`{s}` is ignored." for s in settings))
+        return {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": text}}
+    own, users = notice("features.omit_skill_descriptions"), notice("features.typo")
+    both = notice("features.omit_skill_descriptions", "features.typo")
+    reply = {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": "42"}}
+    failed = ["error", "message"]
+    for ignored, kinds in (([own, own], ["message"]), ([users], failed), ([both], failed)):
+        stream = [{"type": "thread.started", "thread_id": "th"}, *ignored, {"type": "turn.started"}, reply,
+                  {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}]
+        assert [s.kind for s in make("codex").steps(stream)] == kinds
+        assert bool(base_cli.notices("codex", "\n".join(map(json.dumps, stream)))) is ("error" in kinds)
 
 
 def test_the_hosts_streams_as_steps(tmp_path):
@@ -698,6 +785,23 @@ def test_a_cli_chat_calls_stream_is_kept_with_the_run_or_removed(fake, monkeypat
     with ChatEndpoint(make("codex", {"model": "gpt-x", "web_search": False, "log": str(mine)})) as endpoint:
         ChatClient(endpoint.url, "gpt-x").chat([{"role": "user", "content": "Sum it."}])
     assert mine.is_file()
+
+
+@pytest.mark.parametrize("steps, extra, strict, status", [
+    ([], {}, True, 200), ([{"type": "todo_list", "items": []}], {}, True, 200),
+    ([{"type": "command_execution", "command": "ls"}], {}, True, 400), ([{"type": "web_search"}], {}, True, 400),
+    ([], {"failed": "the session broke"}, True, 400), ([{"type": "command_execution", "command": "ls"}], {}, False, 200)])
+def test_a_strict_reply_comes_only_from_a_session_that_finished_without_tools(monkeypatch, steps, extra, strict, status):
+    """`strict_reply` holds a judge to its own answer; Codex's to-do list is a plan, not a tool that reaches anything.
+    Every other caller keeps the reply of a session that ran commands."""
+    from hermit.agent.base.endpoint import cli_answer
+    from hermit.agent.base.interface import Result
+    from hermit.agent.base.trajectory import codex_steps
+    trajectory = codex_steps([{"type": "item.completed", "item": item} for item in steps])
+    monkeypatch.setattr(base_cli.Codex, "run", lambda self, prompt, *, environment: Result(
+        reply="GRADE: C", trajectory=trajectory, extra={"served": True, **extra}))
+    agent = make("codex", {"model": "gpt-x", "web_search": False, **({"strict_reply": True} if strict else {})})
+    assert cli_answer(agent, {"messages": [{"role": "user", "content": "Grade it."}]})[0] == status
 
 
 def test_a_cli_llm_is_left_to_the_trainer_and_bound_when_its_model_is_a_reference():
@@ -1209,6 +1313,7 @@ def test_a_session_whose_bwrap_exits_before_the_relay_closes_its_report_listener
     command's report listener is closed either way."""
     import hermit.sandbox as sandbox_module
     from hermit.sandbox import Sandbox
+    monkeypatch.setattr(sandbox_module, "NATIVE_BACKEND", "bwrap")
     real_which = sandbox_module.shutil.which
     monkeypatch.setattr(sandbox_module.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if name == "bwrap" else real_which(name, *a, **k))

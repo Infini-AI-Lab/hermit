@@ -46,9 +46,9 @@ def _merge(base: dict, extra: dict, prefix: str = "") -> dict:
 FREE = ("params", "llm", "backends", "container", "resources",   # sections whose keys the framework does not know
         "harbor",                                                # (environment.harbor: Harbor's, checked by
                                                                  # hermit.environment.harbor, overridable one by one)
-        "model", *("codex", "claude", "pi", "mini-swe-agent", "opencode", "dsh", "hermes", "react",
+        "model", *("freehand", "codex", "claude", "pi", "mini-swe-agent", "opencode", "dsh", "hermes", "react",
                    "direct"))                                    # a layer's (agent-layers.md)
-BASES = {"codex": "codex", "claude": "claude-code", "claude-code": "claude-code", "pi": "pi",
+BASES = {"freehand": "freehand", "codex": "codex", "claude": "claude-code", "claude-code": "claude-code", "pi": "pi",
          "mini-swe-agent": "mini-swe-agent", "opencode": "opencode", "dsh": "dsh", "hermes": "hermes", "react": "react",
          "direct": None}
 CLI_BASES = ("codex", "claude-code", "pi", "mini-swe-agent", "opencode", "dsh", "hermes")   # the CLI bases (_model)
@@ -64,7 +64,7 @@ def _put(params: dict, key: str, value, where: str) -> None:
 
 
 def _chat_spec(model, where: str):
-    """Layer 1's settings for a chat-completions caller (react, direct): the model's spec, with `effort` as the
+    """Layer 1's settings for a chat-completions caller: the model's spec, with `effort` as the
     request's `reasoning_effort`."""
     if not isinstance(model, dict):
         return model
@@ -129,8 +129,8 @@ def layered(data: dict, base_dir: Path | None = None) -> None:
     agent = data["agent"]
     base = agent.pop("base", None)
     model = agent.pop("model", None)
-    sections = {b: agent.pop(b, None) for b in ("codex", "claude", "pi", "mini-swe-agent", "opencode", "dsh", "hermes",
-                                                 "react", "direct")}
+    sections = {b: agent.pop(b, None) for b in ("freehand", "codex", "claude", "pi", "mini-swe-agent", "opencode",
+                                                 "dsh", "hermes", "react", "direct")}
     if base is None:
         if model is not None or any(sections.values()):
             raise ValueError("agent.model and agent.<base> need agent.base (codex, claude, pi, mini-swe-agent, "
@@ -138,7 +138,8 @@ def layered(data: dict, base_dir: Path | None = None) -> None:
     else:
         if base not in BASES:
             raise ValueError(f"agent.base must be one of {sorted(BASES)}, not {base!r}")
-        builtin = {"codex": "codex", "claude-code": "claude-code", "claude": "claude-code", "pi": "pi",
+        builtin = {"freehand": "freehand", "codex": "codex", "claude-code": "claude-code", "claude": "claude-code",
+                   "pi": "pi",
                    "mini-swe-agent": "mini-swe-agent", "opencode": "opencode", "dsh": "dsh", "hermes": "hermes",
                    "react": "react", "cli": None}
         if not agent.get("name"):

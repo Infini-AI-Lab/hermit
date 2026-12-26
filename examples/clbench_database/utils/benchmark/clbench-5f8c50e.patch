@@ -1,0 +1,1601 @@
+The changes the Hermit CL-Bench examples (examples/clbench_database, examples/clbench_poker) need in
+continual-learning-bench (https://github.com/pgasawa/continual-learning-bench), against its commit 5f8c50e:
+
+    git -C <checkout> checkout 5f8c50e && git -C <checkout> apply <this file>
+
+(`git apply` skips this text.) They are the database venue's accuracy-scoring contract (SCORING_UNLIMITED) and the
+CLB_* settings the launchers pass (the host's calls through a metering relay, CLB_API_BASE, among them), environment
+actions as native tool calls (src/systems/utils/native_tools.py, which the examples' host uses), instance-level resume,
+the stateless baseline's run index and the ICL system the READMEs' baselines ran. The files are as the fork the
+reported runs used had them at 2cc7eef, without its other methods' systems and changes these examples do not use.
+
+diff --git a/src/cli.py b/src/cli.py
+index 44bc5d8..a8426d1 100644
+--- a/src/cli.py
++++ b/src/cli.py
+@@ -8,6 +8,7 @@ import gzip
+ import inspect
+ import json
+ import logging
++import os
+ import shutil
+ import sys
+ import time
+@@ -2211,7 +2212,17 @@ Examples:
+     run_live_paths: dict[int, Path] = {}
+     baseline_trace_data: dict[str, Any] | None = None
+     live_viewer_url: str | None = None
+-    skip_baseline = not getattr(system_class, "supports_baseline", True)
++    # 2026-08-30: CLB_SKIP_BASELINE=1 skips the per-group stateless baseline.
++    # One stateless reference per model is enough (operator decision); the
++    # automatic per-group rerun only burns tokens and wall clock.
++    # 2026-09-02: CLB_FORCE_BASELINE=1 is the counterpart — run the baseline
++    # even for a system whose class opts out (the baseline instantiates a
++    # FRESH system per instance, so e.g. `icl` under force yields exactly
++    # the shared stateless reference the skip flag assumes exists).
++    skip_baseline = (
++        not getattr(system_class, "supports_baseline", True)
++        and os.environ.get("CLB_FORCE_BASELINE") != "1"
++    ) or (os.environ.get("CLB_SKIP_BASELINE") == "1")
+ 
+     if skip_baseline:
+         print(
+diff --git a/src/errors.py b/src/errors.py
+index cc0db65..1d170a0 100644
+--- a/src/errors.py
++++ b/src/errors.py
+@@ -17,6 +17,10 @@ _CONTENT_POLICY_BAD_REQUEST_SUBSTRINGS = (
+     "your prompt was flagged",
+ )
+ 
++# Server-side sampling failures that survive every resample: the provider can
++# not serve this prompt at all. See ``as_generation_failure_refusal``.
++_GENERATION_FAILURE_SUBSTRINGS = ("floating point nan",)
++
+ 
+ def _rebuild_provider_refusal_error(
+     message: str,
+@@ -170,6 +174,52 @@ def _is_content_policy_refusal(exc: Exception) -> bool:
+     return False
+ 
+ 
++def as_generation_failure_refusal(
++    exc: Exception,
++    *,
++    provider: str | None = None,
++    model: str | None = None,
++    messages: Any = None,
++) -> ProviderRefusalError | None:
++    """Normalize an exhausted server-side generation failure into a refusal.
++
++    Local change (2026-08-19). Some hosted models fail sampling on a specific
++    prompt in a way that no amount of resampling clears — Fireworks reports it
++    as a 400 "Floating point NaN ... detected in generation". Callers reach
++    this only after the retry budget is spent, so the request is known to be
++    deterministically unservable by this provider for this prompt.
++
++    Classifying it as a refusal routes it into the harness's existing
++    blocked-instance path (``record_baseline_outcome`` /
++    ``allow_partial_baseline``) instead of aborting the whole invocation.
++    Observed twice on the same baseline instance 19/40, each time discarding
++    39 completed baseline instances and 5 pending rollouts.
++    """
++    if isinstance(exc, ProviderRefusalError):
++        return exc
++    if not isinstance(exc, litellm.BadRequestError):
++        return None
++    if not any(s in str(exc).lower() for s in _GENERATION_FAILURE_SUBSTRINGS):
++        return None
++
++    refusal = ProviderRefusalError(
++        kind="generation_failure",
++        message=str(exc),
++        provider=provider,
++        model=model,
++    )
++    refusal.prompt_digest, refusal.prompt_chars = _summarize_messages(messages)
++    logger.warning(
++        "Provider generation failure after retries: kind=%s model=%s "
++        "prompt_chars=%s prompt_digest=%s",
++        refusal.kind,
++        refusal.model,
++        refusal.prompt_chars,
++        refusal.prompt_digest,
++    )
++    return refusal
++
++
+ def as_provider_refusal(
+     exc: Exception,
+     *,
+diff --git a/src/interface.py b/src/interface.py
+index dade9d8..9faf105 100644
+--- a/src/interface.py
++++ b/src/interface.py
+@@ -55,6 +55,16 @@ class Query:
+         instance_index: Stable canonical benchmark instance index. Benchmark
+             tasks are expected to populate this on every query.
+         metadata: Optional task-specific metadata (e.g., timestep, episode_id, context)
++        tools: Optional native tool declarations (OpenAI function-tool
++            shape), one per environment action, for systems that let the
++            model act through the provider's tool-calling interface
++            (2026-09-06). A tool call named N with arguments A maps to
++            ``response_schema(action=N, **A)``; a schema field named
++            ``thinking`` takes the reply's text. Systems that do not use
++            tools ignore the field and keep the schema channel.
++        terminal_tools: Names among ``tools`` whose call ends the instance
++            (the answer, a poker action). A system that lets a sub-agent
++            act in the seat withholds these from it (2026-09-07).
+     """
+ 
+     prompt: str
+@@ -63,6 +73,8 @@ class Query:
+     instance_id: Optional[str] = None
+     instance_index: Optional[int] = None
+     metadata: Optional[dict[str, Any]] = None
++    tools: Optional[list[dict[str, Any]]] = None
++    terminal_tools: Optional[list[str]] = None
+ 
+ 
+ @dataclass
+@@ -201,8 +213,12 @@ def standard_evaluate(
+ 
+ 
+ def _aggregate_scalars(values: list[float | int]) -> dict[str, float]:
+-    """Return mean, std, min, max for a list of numeric values."""
++    """Return mean, std, min, max for a list of numeric values. An empty
++    list (a `--runs 0` invocation: baseline only, 2026-09-08) aggregates
++    to zeros instead of raising."""
+     floats = [float(v) for v in values]
++    if not floats:
++        return {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
+     return {
+         "mean": statistics.mean(floats),
+         "std": statistics.stdev(floats) if len(floats) > 1 else 0.0,
+diff --git a/src/runs/baseline.py b/src/runs/baseline.py
+index f4d5813..98b78dc 100644
+--- a/src/runs/baseline.py
++++ b/src/runs/baseline.py
+@@ -55,6 +55,12 @@ def _run_baseline_instance(
+     """
+     filtered_params = filter_init_params(task_class, task_params)
+     task = task_class(**filtered_params)
++    # 2026-10-13: a pinned order (`--task.run-index N`) is honoured the way the main runs honour it
++    # (single.py): the stream is permuted before the instance is selected. Without this every
++    # stateless baseline played the unpermuted stream, order 0, whatever index was passed.
++    derived_run_index = task_params.get("run_index", task_params.get("rollout_index"))
++    if derived_run_index:
++        task.prepare_run(derived_run_index)
+     initial_query = task.reset_baseline_instance(instance_index)
+     system = system_class(**system_params)
+     task_brief = task.get_agent_brief()
+diff --git a/src/runs/single.py b/src/runs/single.py
+index b186a12..9a62d84 100644
+--- a/src/runs/single.py
++++ b/src/runs/single.py
+@@ -13,6 +13,7 @@ from pathlib import Path
+ from typing import Any, Optional
+ 
+ import json
++import os
+ 
+ from ..artifacts import build_artifact_manifest, save_artifacts
+ from ..errors import ProviderRefusalError
+@@ -87,6 +88,27 @@ def run_single(
+                     task.prepare_run(derived_run_index)
+             system = system_class(**system_params)
+             system.reset()
++            # Resume (2026-09-13): CLB_RESUME_FROM names an earlier run's
++            # trace JSON (live run_N.json or final run_0000.json) of the
++            # SAME run index and workspace. The task re-records the graded
++            # instances from it and re-enters the stream after them; the
++            # system restores its own state from the reused workspace.
++            initial_query = None
++            resume_from = os.environ.get("CLB_RESUME_FROM", "")
++            if resume_from:
++                if not hasattr(task, "fast_forward"):
++                    raise RuntimeError(f"{type(task).__name__} has no fast_forward: resume unsupported")
++                prior = json.load(open(resume_from))
++                outcomes = prior.get("instance_outcomes") or []
++                prior_idx = ((prior.get("task") or {}).get("params") or {}).get("run_index")
++                if prior_idx is not None and derived_run_index is not None and int(prior_idx) != int(derived_run_index):
++                    raise RuntimeError(f"resume source is run_index {prior_idx}, this run is {derived_run_index}")
++                task.reset()
++                n = task.fast_forward(outcomes)
++                initial_query = task.build_current_query() if n < len(task.instances) else None
++                logger.warning("resume: %d graded instances re-entered from %s", n, resume_from)
++                print(f"resume: {n} instances already graded ({resume_from}); "
++                      f"continuing at instance {n + 1}", flush=True)
+             task_brief = task.get_agent_brief()
+             trace_task_params = dict(task_params)
+             expected_instances = getattr(task, "num_instances", None)
+@@ -131,6 +153,7 @@ def run_single(
+                     ),
+                     reset_between_instances=reset_between_instances,
+                     phase=phase,
++                    initial_query=initial_query,
+                 )
+             except ProviderRefusalError as exc:
+                 # Baseline runs annotate refusals at the orchestrator level (each
+diff --git a/src/systems/icl/system.py b/src/systems/icl/system.py
+index bf60ce2..10474d9 100644
+--- a/src/systems/icl/system.py
++++ b/src/systems/icl/system.py
+@@ -7,6 +7,9 @@ a simple baseline for comparing continual learning approaches.
+ """
+ 
+ import json
++import os
++import time
++from pathlib import Path
+ from typing import Any
+ 
+ import litellm
+@@ -27,6 +30,15 @@ from ..utils import (
+     count_tokens,
+     resolve_context_token_limit,
+ )
++from ..utils import native_tools
++
++# CLB_ACTION_CHANNEL (2026-09-06): "tools" (default) lets the model act
++# through the provider's native tool-calling interface whenever the task
++# declares Query.tools — one tool per environment action, tool_choice left
++# to the model; the environment's response comes back as the tool result.
++# "json" keeps the structured-output channel (one JSON reply per turn) that
++# every run before this date used.
++_ACTION_CHANNEL = os.environ.get("CLB_ACTION_CHANNEL", "tools").lower()
+ 
+ 
+ @register_system("icl")
+@@ -96,6 +108,32 @@ class ICLSystem(ContinualLearningSystem):
+ 
+         # Interaction tracking
+         self.interaction_count: int = 0
++        # Native-tool channel: the call id the environment's next
++        # observation answers (None when the last action was a JSON reply).
++        self._pending_call_id: str | None = None
++
++        # 2026-08-30: live trajectory log. Traces are only written when the
++        # whole run finishes, so a multi-hour run is opaque while it is
++        # going. When CLB_ICL_TRAJ_DIR is set, every turn and every piece
++        # of task feedback is appended to a per-worker jsonl the moment it
++        # happens. Operator-facing only: nothing here feeds back into the
++        # context or the benchmark.
++        traj_dir = os.environ.get("CLB_ICL_TRAJ_DIR")
++        self._traj_path: Path | None = None
++        if traj_dir:
++            d = Path(traj_dir)
++            d.mkdir(parents=True, exist_ok=True)
++            self._traj_path = d / f"icl_traj_pid{os.getpid()}.jsonl"
++
++    def _traj_log(self, kind: str, payload: dict[str, Any]) -> None:
++        if self._traj_path is None:
++            return
++        try:
++            with self._traj_path.open("a") as f:
++                f.write(json.dumps(
++                    {"ts": time.time(), "kind": kind, **payload}) + "\n")
++        except OSError:
++            pass
+ 
+     def respond(self, query: Query) -> Response:
+         """
+@@ -122,6 +160,10 @@ class ICLSystem(ContinualLearningSystem):
+         # Add user message to context
+         self._add_message("user", query_content)
+ 
++        if (query.tools and _ACTION_CHANNEL == "tools"
++                and self._provider_client.state.provider == "litellm"):
++            return self._respond_with_tools(query, query_content)
++
+         # Prepare messages for LLM call
+         schema_tokens = self._response_schema_tokens(query.response_schema)
+         self._truncate_context(
+@@ -163,6 +205,12 @@ class ICLSystem(ContinualLearningSystem):
+         self._add_message("assistant", assistant_record)
+         self._sync_provider_visible_count()
+ 
++        self._traj_log("turn", {
++            "interaction": self.interaction_count,
++            "prompt": query_content,
++            "response": assistant_record,
++        })
++
+         return Response(
+             action=action,
+             metadata={
+@@ -176,6 +224,51 @@ class ICLSystem(ContinualLearningSystem):
+             },
+         )
+ 
++    def _on_turn_usage(self, usage_event) -> None:
++        """A model call's usage, as it arrives: the calibration is taken
++        while ``self.messages`` is still the conversation that was sent
++        (the loop appends the reply afterwards), and the event is on
++        record even if the turn fails later."""
++        self._note_prompt_token_usage(usage_event.input_tokens)
++        self.record_usage_event(usage_event)
++
++    def _respond_with_tools(self, query: Query, query_content: str) -> Response:
++        """One environment action through the native tool channel."""
++        self._truncate_context(prefix_messages=self._system_messages())
++        try:
++            turn = native_tools.run_action_turn(
++                self.model, self._system_messages(), self.messages,
++                list(query.tools), query.response_schema,
++                on_usage=self._on_turn_usage,
++                before_call=lambda: self._truncate_context(
++                    prefix_messages=self._system_messages()))
++        except ProviderRefusalError:
++            raise
++        except Exception as e:
++            raise RuntimeError(f"LLM call failed: {e}") from e
++        self._pending_call_id = turn.pending_call_id
++        self._truncate_context()
++        self._sync_provider_visible_count()
++        self._traj_log("turn", {
++            "interaction": self.interaction_count,
++            "prompt": query_content,
++            "response": turn.assistant_record,
++            "channel": "tools",
++        })
++        return Response(
++            action=turn.action,
++            metadata={
++                "interaction_count": self.interaction_count,
++                "system_type": "icl",
++                "model": self.model,
++                "context_tokens": self._count_message_tokens(self.messages),
++                "has_truncated": self.has_truncated_flag,
++                "truncation_count": self.truncation_count,
++                "provider_state": self._provider_client.state_metadata(),
++                "action_channel": "tools",
++            },
++        )
++
+     def reset(self) -> None:
+         """
+         Reset for new task instance.
+@@ -183,6 +276,7 @@ class ICLSystem(ContinualLearningSystem):
+         Clears all messages, pending observations, and resets counters.
+         """
+         self.messages = []
++        self._pending_call_id = None
+         self._token_budget.reset()
+         self.truncation_count = 0
+         self.has_truncated_flag = False
+@@ -194,9 +288,21 @@ class ICLSystem(ContinualLearningSystem):
+     ) -> None:
+         """Persist task feedback as context for future turns."""
+         content = observation.content.strip()
++        if self._pending_call_id is not None:
++            # The environment's response to the last tool call is that
++            # call's result; the call must be answered even when the
++            # environment says nothing.
++            self.messages.append(native_tools.tool_result_message(
++                self._pending_call_id, content))
++            self._pending_call_id = None
++            self._truncate_context()
++            self._traj_log("feedback", {"content": content,
++                                        "channel": "tools"})
++            return
+         if not content:
+             return
+         self._add_message("user", f"FEEDBACK: {content}")
++        self._traj_log("feedback", {"content": content})
+ 
+     @property
+     def name(self) -> str:
+@@ -217,17 +323,55 @@ class ICLSystem(ContinualLearningSystem):
+             "provider_state": self._provider_client.state_metadata(),
+         }
+ 
++    # Per-message token counts, memoised (2026-09-14): the context is
++    # re-counted on every message added and every model call, and one
++    # 1.3 MB query result (a padded table with a 220,000-character run of
++    # spaces) took tiktoken 189 s per pass — a CH order sat 30 minutes on
++    # one turn. Each message is now encoded once; a content beyond
++    # HUGE_MESSAGE_CHARS is estimated from its length, which is all a
++    # truncation decision needs.
++    HUGE_MESSAGE_CHARS = 200_000
++
++    def _message_tokens_cached(self, message: dict) -> int:
++        content = message.get("content")
++        if not isinstance(content, str):
++            content = json.dumps(content, default=str) if content else ""
++        key = (message.get("role"), hash(content),
++               hash(json.dumps(message.get("tool_calls"), default=str, sort_keys=True))
++               if message.get("tool_calls") else None, message.get("tool_call_id"))
++        cache = self.__dict__.setdefault("_token_cache", {})
++        hit = cache.get(key)
++        if hit is not None:
++            return hit
++        if len(content) > self.HUGE_MESSAGE_CHARS:
++            n = 4 + len(content) // 4
++        else:
++            try:
++                n = litellm.token_counter(model=self.model, messages=[message])
++            except Exception:
++                n = 4 + count_tokens(self.model, content)
++        if len(cache) > 4096:
++            cache.clear()
++        cache[key] = n
++        return n
++
+     def _estimate_message_tokens(self, messages: list[dict[str, str]]) -> int:
+         if not messages:
+             return 0
+         try:
+-            return litellm.token_counter(model=self.model, messages=messages)
++            return sum(self._message_tokens_cached(m) for m in messages)
+         except Exception:
+             total = 0
+             for message in messages:
+                 total += 4
+                 total += count_tokens(self.model, message["role"])
+-                total += count_tokens(self.model, message["content"])
++                content = message.get("content")
++                if not isinstance(content, str):
++                    content = json.dumps(content) if content else ""
++                total += count_tokens(self.model, content)
++                if message.get("tool_calls"):
++                    total += count_tokens(
++                        self.model, json.dumps(message["tool_calls"]))
+             total += 2
+             return total
+ 
+@@ -264,9 +408,18 @@ class ICLSystem(ContinualLearningSystem):
+         return self._token_budget.count(messages, self._estimate_message_tokens)
+ 
+     def _note_prompt_token_usage(self, input_tokens: int | None) -> None:
+-        """Anchor future truncation decisions on the last real prompt usage."""
++        """Anchor future truncation decisions on the last real prompt usage.
++
++        The API's ``input_tokens`` covers the whole request: the system
++        prefix, the tool specs and the conversation. The calibration is
++        therefore taken against the prefix plus the conversation — the
++        payload that was sent — not the conversation alone, which would
++        charge the prefix twice when ``_truncate_context`` later counts
++        ``[*prefix, *messages]`` (review 2026-09-12). Call it right after
++        the request, before the reply is appended.
++        """
+         self._token_budget.note_usage(
+-            messages=self.messages,
++            messages=[*self._system_messages(), *self.messages],
+             input_tokens=input_tokens,
+             estimate_fn=self._estimate_message_tokens,
+         )
+@@ -310,6 +463,9 @@ class ICLSystem(ContinualLearningSystem):
+ 
+             # Remove oldest message
+             self.messages.pop(0)
++            # A tool result never leads: its assistant call is gone.
++            while self.messages and self.messages[0].get("role") == "tool":
++                self.messages.pop(0)
+             self.truncation_count += 1
+             self.has_truncated_flag = True
+ 
+diff --git a/src/systems/utils/native_tools.py b/src/systems/utils/native_tools.py
+new file mode 100644
+index 0000000..08cf140
+--- /dev/null
++++ b/src/systems/utils/native_tools.py
+@@ -0,0 +1,306 @@
++"""Environment actions as native tool calls (2026-09-06).
++
++A task that declares ``Query.tools`` lets the model act through the
++provider's own tool-calling interface instead of a JSON reply: one tool per
++environment action (QUERY/ANSWER; FOLD/CALL/CHECK/RAISE), plus whatever
++extra tools the system adds beside them (mwm's ``wm``). The provider
++decides how the model emits a call; nothing here is a text format of ours.
++
++One turn = one environment action. ``run_action_turn`` calls the model
++until it names an environment tool: extra tools are served in the same
++turn (their results appended as tool messages), a reply with no call is
++answered with ``NO_ACTION_NOTICE`` and asked again, up to ``max_nudges``
++times, after which a JSON object in the text is accepted as the action
++when it validates against the schema. The first environment call in a
++reply is the action; further ENVIRONMENT calls in the same reply are not
++executed and are answered with ``EXTRA_CALL_NOTICE`` so the transcript
++stays valid; extra tools are served wherever they sit in the reply.
++The environment's response to the action arrives later, through the
++system's ``observe``, as the tool result of that call.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import time
++from typing import Any, Callable, Iterable, Optional
++
++import litellm
++from pydantic import BaseModel
++
++from ...errors import as_generation_failure_refusal, as_provider_refusal
++from ...usage import UsageEvent, build_usage_event_from_response
++from .structured_output import (
++    _API_BASE,
++    _BACKOFF_BASE,
++    _BACKOFF_MAX_SECONDS,
++    _MAX_RETRIES,
++    _RATE_LIMIT_BACKOFF_BASE,
++    _REASONING_EFFORT,
++    _REQUEST_TIMEOUT_SECONDS,
++    coerce_stringified_fields,
++    extract_json,
++    is_retryable_llm_exception,
++    validate_with_coercion,
++)
++
++logger = logging.getLogger(__name__)
++
++# One environment action may take this many model calls at most (extra
++# tools served in the turn, malformed environment calls answered with an
++# error, reminders). Without it a model that keeps calling its memory
++# tools, or keeps sending malformed arguments, runs the loop forever —
++# neither `max_nudges` nor `unknown_rounds` covers those two paths
++# (review 2026-09-13). Reaching it ends the run like the reminder cap.
++MAX_TURN_CALLS = 60
++
++NO_ACTION_NOTICE = ("No action was taken: your reply called none of the "
++                    "tools. Act by calling one of them.")
++EXTRA_CALL_NOTICE = ("Not executed: one environment action per turn; the "
++                     "first call in your reply was taken. Call this again "
++                     "after its result if you still want it.")
++NO_OUTPUT = "(no output)"
++
++
++def completion_with_tools(model: str, messages: list[dict],
++                          tools: list[dict]) -> tuple[Any, UsageEvent]:
++    """One completion with ``tools`` declared and tool_choice left to the
++    model. Returns the assistant message object and its usage event; the
++    retry policy is the one ``completion_with_structured_output`` uses."""
++    kwargs: dict[str, Any] = dict(model=model, messages=messages, tools=tools,
++                                  tool_choice="auto",
++                                  timeout=_REQUEST_TIMEOUT_SECONDS)
++    if _REASONING_EFFORT:
++        kwargs["extra_body"] = {"reasoning_effort": _REASONING_EFFORT}
++    if _API_BASE:
++        kwargs["api_base"] = _API_BASE
++    for attempt in range(_MAX_RETRIES + 1):
++        try:
++            response = litellm.completion(**kwargs)
++            msg = response.choices[0].message
++            usage_event = build_usage_event_from_response(
++                model=model, response=response, call_type="completion")
++            try:
++                usage_event.reasoning_text = getattr(
++                    msg, "reasoning_content", None)
++            except Exception:  # noqa: BLE001
++                usage_event.reasoning_text = None
++            return msg, usage_event
++        except Exception as exc:
++            refusal = as_provider_refusal(exc, model=model,
++                                          messages=messages)
++            if refusal is not None:
++                raise refusal from exc
++            if not is_retryable_llm_exception(exc) or attempt == _MAX_RETRIES:
++                exhausted = as_generation_failure_refusal(
++                    exc, model=model, messages=messages)
++                if exhausted is not None:
++                    raise exhausted from exc
++                raise
++            slow = (isinstance(exc, litellm.RateLimitError)
++                    or "overloaded" in str(exc).lower())
++            base = _RATE_LIMIT_BACKOFF_BASE if slow else _BACKOFF_BASE
++            delay = min(base * (2 ** attempt), _BACKOFF_MAX_SECONDS)
++            logger.warning("tool completion on %s failed (%s); retry %d/%d "
++                           "in %.0fs", model, type(exc).__name__,
++                           attempt + 1, _MAX_RETRIES, delay)
++            time.sleep(delay)
++    raise RuntimeError("unreachable")
++
++
++def assistant_message_dict(msg) -> dict:
++    """The provider's assistant message as the dict we send back."""
++    out: dict[str, Any] = {"role": "assistant", "content": msg.content or ""}
++    calls = list(getattr(msg, "tool_calls", None) or [])
++    if calls:
++        out["tool_calls"] = [{
++            "id": c.id, "type": "function",
++            "function": {"name": c.function.name,
++                         "arguments": c.function.arguments or "{}"},
++        } for c in calls]
++    return out
++
++
++def tool_result_message(call_id: str, content: str) -> dict:
++    return {"role": "tool", "tool_call_id": call_id,
++            "content": content if content else NO_OUTPUT}
++
++
++def parse_arguments(arguments) -> dict:
++    if isinstance(arguments, dict):
++        return arguments
++    try:
++        obj = json.loads(arguments or "{}")
++    except ValueError:
++        return {}
++    return obj if isinstance(obj, dict) else {}
++
++
++def action_from_call(schema: type[BaseModel], name: str, args: dict,
++                     text: str = "") -> BaseModel:
++    """``schema(action=name, **args)``; a ``thinking`` field takes the
++    reply's text. Validation errors propagate to the caller."""
++    data = dict(args)
++    data["action"] = name
++    if "thinking" in schema.model_fields and "thinking" not in data:
++        data["thinking"] = text or ""
++    return schema.model_validate(coerce_stringified_fields(data, schema))
++
++
++def action_from_text(schema: type[BaseModel], text: str) -> Optional[BaseModel]:
++    """A JSON object in a text reply that validates as the schema, else
++    None."""
++    if not text or "{" not in text:
++        return None
++    try:
++        return validate_with_coercion(extract_json(text), schema)
++    except Exception:  # noqa: BLE001
++        return None
++
++
++class TurnResult:
++    def __init__(self, action: BaseModel, pending_call_id: Optional[str],
++                 assistant_record: str, reasoning: Optional[str],
++                 extra_calls: list[dict], answered: Optional[dict] = None,
++                 text: Optional[str] = None):
++        self.action = action
++        # The call the environment's response answers (None when the
++        # action came from a text reply).
++        self.pending_call_id = pending_call_id
++        self.assistant_record = assistant_record
++        self.reasoning = reasoning
++        # [{"name", "args", "result"}] — extra-tool calls served this turn.
++        self.extra_calls = extra_calls
++        # call id -> the content every OTHER call was answered with in this
++        # turn (extra-tool results, "not executed", unknown tool, invalid
++        # arguments); the pending call is answered later by the environment.
++        self.answered = answered or {}
++        # The reply's text when the turn ended on a reply with no tool
++        # call (on_no_call="final"): the speaker's final message.
++        self.text = text
++
++
++def run_action_turn(
++    model: str,
++    prefix: list[dict],
++    context: list[dict],
++    env_tools: list[dict],
++    schema: type[BaseModel],
++    *,
++    extra_tools: Iterable[dict] = (),
++    extra_handler: Optional[Callable[[str, dict], str]] = None,
++    on_usage: Optional[Callable[[UsageEvent], None]] = None,
++    on_reply: Optional[Callable[[dict, Optional[str]], None]] = None,
++    max_nudges: int = 2,
++    on_no_call: str = "nudge",
++    before_call: Optional[Callable[[], None]] = None,
++    answered: Optional[dict] = None,
++    max_calls: Optional[int] = None,
++) -> TurnResult:
++    """Drive the model to one environment action. ``context`` is appended
++    in place (assistant replies, extra-tool results, nudges); ``prefix``
++    (system messages) is sent but never stored — a list, or a callable
++    returning the list, evaluated before EVERY model call so a system
++    whose prefix changes mid-turn (an extra tool that rewrote it) sends the
++    current one (2026-09-12). ``on_reply(message_dict,
++    reasoning)`` sees every assistant reply as it is appended.
++    ``on_no_call="final"``: a reply naming no tool (after any extra tools
++    it named were served) ends the turn with ``action=None`` and the
++    reply's text in ``TurnResult.text`` — a sub-agent's final message
++    (2026-09-07) — instead of a reminder. ``before_call`` runs before
++    EVERY model call (the caller's context truncation, which otherwise
++    ran only at the turn's edges — review 2026-09-12); ``answered``, when
++    given, is the dict the served results are written into as they are
++    served, so the caller can read them before the turn ends."""
++    env_names = {t["function"]["name"] for t in env_tools}
++    extra_tools = list(extra_tools)
++    extra_names = {t["function"]["name"] for t in extra_tools}
++    tools = [*env_tools, *extra_tools]
++    nudges = 0
++    unknown_rounds = 0
++    served_all: list[dict] = []
++    if answered is None:
++        answered = {}
++    cap = MAX_TURN_CALLS if max_calls is None else int(max_calls)
++    n_calls = 0
++    while True:
++        if n_calls >= cap:
++            raise RuntimeError(
++                f"model made {n_calls} calls in one turn without an environment "
++                f"action (cap {cap}); extra tools served: {len(served_all)}")
++        n_calls += 1
++        if before_call is not None:
++            before_call()
++        pre = prefix() if callable(prefix) else prefix
++        msg, usage = completion_with_tools(model, [*pre, *context], tools)
++        if on_usage is not None:
++            on_usage(usage)
++        reasoning = getattr(usage, "reasoning_text", None)
++        reply = assistant_message_dict(msg)
++        context.append(reply)
++        if on_reply is not None:
++            on_reply(reply, reasoning)
++        calls = reply.get("tool_calls") or []
++        text = reply.get("content") or ""
++        env_call = next((c for c in calls
++                         if c["function"]["name"] in env_names), None)
++        served: list[dict] = []
++        pending: Optional[dict] = None
++        for c in calls:
++            name = c["function"]["name"]
++            args = parse_arguments(c["function"]["arguments"])
++            if c is env_call:
++                pending = c
++                continue
++            if name in extra_names and extra_handler is not None:
++                # Served wherever it sits in the reply: an extra tool never
++                # touches the environment, so its position relative to the
++                # environment call changes nothing (2026-09-06: the first
++                # wm call of a run was refused for coming after a QUERY).
++                result = extra_handler(name, args)
++                served.append({"name": name, "args": args, "result": result})
++                served_all.append(served[-1])
++                answered[c["id"]] = result
++                context.append(tool_result_message(c["id"], result))
++            elif name in env_names:
++                answered[c["id"]] = EXTRA_CALL_NOTICE
++                context.append(tool_result_message(c["id"], EXTRA_CALL_NOTICE))
++            else:
++                answered[c["id"]] = f"No tool named {name!r}."
++                context.append(tool_result_message(
++                    c["id"], answered[c["id"]]))
++        if pending is not None:
++            name = pending["function"]["name"]
++            args = parse_arguments(pending["function"]["arguments"])
++            try:
++                action = action_from_call(schema, name, args, text)
++            except Exception as exc:  # noqa: BLE001
++                # Malformed arguments: the environment would reject it
++                # the same way; tell the model and let it act again.
++                answered[pending["id"]] = f"Invalid arguments for {name}: {exc}"
++                context.append(tool_result_message(
++                    pending["id"], answered[pending["id"]]))
++                continue
++            return TurnResult(action, pending["id"], action.model_dump_json(),
++                              reasoning, served_all, answered)
++        if served:
++            continue                       # extra tools only: same turn
++        if calls and unknown_rounds < 2:
++            # Only unknown (or withheld) tools were named: the model has
++            # their answers; ask again rather than read this as no call.
++            unknown_rounds += 1
++            continue
++        if on_no_call == "final":
++            return TurnResult(None, None, text, reasoning, served_all,
++                              answered, text=text)
++        action = action_from_text(schema, text)
++        if action is not None and nudges >= max_nudges:
++            return TurnResult(action, None, action.model_dump_json(),
++                              reasoning, served_all, answered)
++        if nudges >= max_nudges:
++            raise RuntimeError(
++                "model took no action after "
++                f"{max_nudges} reminders: {text[-300:]!r}")
++        nudges += 1
++        context.append({"role": "user", "content": NO_ACTION_NOTICE})
+diff --git a/src/systems/utils/structured_output.py b/src/systems/utils/structured_output.py
+index bbf4976..163c98b 100644
+--- a/src/systems/utils/structured_output.py
++++ b/src/systems/utils/structured_output.py
+@@ -2,6 +2,7 @@
+ 
+ import json
+ import logging
++import os
+ import re
+ import time
+ from typing import Any, Callable, get_args, get_origin
+@@ -9,7 +10,7 @@ from typing import Any, Callable, get_args, get_origin
+ import litellm
+ from pydantic import BaseModel, ValidationError
+ 
+-from ...errors import as_provider_refusal
++from ...errors import as_generation_failure_refusal, as_provider_refusal
+ from ...usage import UsageEvent, build_usage_event_from_response
+ 
+ logger = logging.getLogger(__name__)
+@@ -29,6 +30,14 @@ _RETRYABLE_LOCAL_EXCEPTIONS = (
+ _RETRYABLE_BAD_REQUEST_SUBSTRINGS = (
+     "could not parse the json body of your request",
+     "request contains an invalid argument",
++    # Fireworks emits a 400 when the hosted model's generation overflows
++    # ("Floating point NaN ... detected in generation"). It is a server-side
++    # sampling failure, not a defect of the request, so resampling is worth
++    # trying — but on the prompts observed 2026-08-19 it was deterministic:
++    # baseline instance 19/40 failed every one of the 9 attempts, twice in a
++    # row. When the budget is spent the error is reclassified as a provider
++    # refusal so the instance is blocked instead of killing the invocation.
++    "floating point nan",
+ )
+ # Policy: every 5xx status is treated as transient, plus the three 4xx codes
+ # that the HTTP RFCs and major providers explicitly mark as retryable.
+@@ -86,9 +95,29 @@ _GRAMMAR_TOO_LARGE_SUBSTRINGS = (
+     "compiled grammar is too large",
+     "simplify your tool schemas",
+ )
+-_MAX_RETRIES = 5
++_MAX_RETRIES = 8
+ _BACKOFF_BASE = 2.0
+ _RATE_LIMIT_BACKOFF_BASE = 15.0
++# Cap a single backoff sleep. Without a cap the rate-limit base doubles into
++# half-hour sleeps at high attempt counts; with per-request timeouts a longer
++# retry tail is cheaper than losing the instance to zero credit.
++_BACKOFF_MAX_SECONDS = 90.0
++# Per-request wall-clock limit. Without it a silently dropped connection
++# blocks the calling worker forever in ssl read and the retry loop below
++# never gets a chance to run; litellm.Timeout is already retryable.
++# 600 (was 180, raised 2026-08-30): a reasoning model under provider-side
++# congestion legitimately takes >3 min for one turn — glm-5p3-flash runs
++# hit strings of 180s timeouts whose retries then RESTART the same slow
++# generation from scratch, wasting more wall-clock than the longer wait.
++_REQUEST_TIMEOUT_SECONDS = float(os.environ.get("CLB_REQUEST_TIMEOUT", "600"))
++# CLB_REASONING_EFFORT: forwarded verbatim to the provider via extra_body,
++# for every completion this module issues (all litellm-provider systems and
++# the stateless baseline funnel through here). Unset = provider default —
++# the pre-2026-09-02 behaviour. The frozen experiment setting pins "high".
++_REASONING_EFFORT = os.environ.get("CLB_REASONING_EFFORT", "")
++# CLB_API_BASE: route calls through a local metering relay (wire meter)
++# instead of the provider's public endpoint. Unset = stock routing.
++_API_BASE = os.environ.get("CLB_API_BASE", "")
+ # A single bounded retry for content-policy refusals.  Some 400s on reasoning
+ # models are stochastic; appending a benign reminder catches a meaningful
+ # fraction without changing semantics.  We deliberately do *not* retry more
+@@ -235,13 +264,27 @@ def _prompt_based_kwargs(
+         if messages[i]["role"] == "user":
+             messages[i]["content"] += schema_to_prompt_instruction(response_schema)
+             break
+-    return dict(model=model, messages=messages)
++    return dict(
++        model=model, messages=messages, timeout=_REQUEST_TIMEOUT_SECONDS
++    )
++
++
++class ToolCallResult:
++    """Returned instead of a parsed action when the model called one of the
++    `tools` the caller declared (mwm's `wm` tool, 2026-09-06). `message` is
++    the provider's assistant message, to be appended to the conversation
++    before the tool results; `tool_calls` its calls."""
++
++    def __init__(self, message):
++        self.message = message
++        self.tool_calls = list(getattr(message, "tool_calls", None) or [])
+ 
+ 
+ def completion_with_structured_output(
+     model: str,
+     messages: list[dict],
+     response_schema: type[BaseModel],
++    tools: list | None = None,
+ ) -> tuple[BaseModel, UsageEvent]:
+     """
+     Call LLM and parse response into a Pydantic model.
+@@ -267,36 +310,60 @@ def completion_with_structured_output(
+             model,
+         )
+         completion_kwargs = _prompt_based_kwargs(model, messages, response_schema)
++    if tools:
++        # Native tool calling beside the structured final answer (verified
++        # on Fireworks 2026-09-06: a turn either calls a tool or returns
++        # the schema). Baselines pass no tools and are unaffected.
++        completion_kwargs["tools"] = tools
++    completion_kwargs["timeout"] = _REQUEST_TIMEOUT_SECONDS
++    if _REASONING_EFFORT:
++        completion_kwargs["extra_body"] = {
++            "reasoning_effort": _REASONING_EFFORT}
++    if _API_BASE:
++        completion_kwargs["api_base"] = _API_BASE
+ 
+     refusal_retry_used = False
+     for attempt in range(_MAX_RETRIES + 1):
+         try:
+             response = litellm.completion(**completion_kwargs)
++            if tools:
++                _msg = response.choices[0].message
++                if getattr(_msg, "tool_calls", None):
++                    usage_event = build_usage_event_from_response(
++                        model=model, response=response,
++                        call_type="completion")
++                    try:
++                        usage_event.reasoning_text = getattr(
++                            _msg, "reasoning_content", None)
++                    except Exception:  # noqa: BLE001
++                        usage_event.reasoning_text = None
++                    return ToolCallResult(_msg), usage_event
+             content = extract_content(response)
+             if content is None:
+                 raise _EmptyContentError("LLM returned empty content")
+ 
+             if use_response_format:
+-                return (
+-                    validate_with_coercion(content, response_schema),
+-                    build_usage_event_from_response(
+-                        model=model,
+-                        response=response,
+-                        call_type="completion",
+-                    ),
+-                )
++                parsed = validate_with_coercion(content, response_schema)
+             else:
+-                return (
+-                    validate_with_coercion(
+-                        extract_json(content),
+-                        response_schema,
+-                    ),
+-                    build_usage_event_from_response(
+-                        model=model,
+-                        response=response,
+-                        call_type="completion",
+-                    ),
++                parsed = validate_with_coercion(
++                    extract_json(content), response_schema
+                 )
++            usage_event = build_usage_event_from_response(
++                model=model,
++                response=response,
++                call_type="completion",
++            )
++            # Surface the model's reasoning text alongside the parsed action:
++            # evidence writers persist it under the full-trajectory regime
++            # (frozen-setting-v1). Absent on non-reasoning models; parsing is
++            # never affected.
++            try:
++                usage_event.reasoning_text = getattr(
++                    response.choices[0].message, "reasoning_content", None
++                )
++            except Exception:  # noqa: BLE001
++                usage_event.reasoning_text = None
++            return parsed, usage_event
+         except Exception as exc:
+             refusal = as_provider_refusal(
+                 exc,
+@@ -337,6 +404,13 @@ def completion_with_structured_output(
+                 )
+                 continue
+             if not is_retryable_llm_exception(exc) or attempt == _MAX_RETRIES:
++                exhausted = as_generation_failure_refusal(
++                    exc,
++                    model=model,
++                    messages=completion_kwargs.get("messages"),
++                )
++                if exhausted is not None:
++                    raise exhausted from exc
+                 raise
+             is_overloaded = "overloaded" in str(exc).lower()
+             is_rate_limit = isinstance(exc, litellm.RateLimitError)
+@@ -345,7 +419,7 @@ def completion_with_structured_output(
+                 if (is_rate_limit or is_overloaded)
+                 else _BACKOFF_BASE
+             )
+-            wait = base * (2**attempt)
++            wait = min(base * (2**attempt), _BACKOFF_MAX_SECONDS)
+             logger.warning(
+                 "%s (attempt %d/%d), retrying in %.1fs: %s",
+                 "Rate limited" if is_rate_limit else "Transient error",
+diff --git a/src/tasks/database_exploration/prompts.py b/src/tasks/database_exploration/prompts.py
+index 55032cb..54a695c 100644
+--- a/src/tasks/database_exploration/prompts.py
++++ b/src/tasks/database_exploration/prompts.py
+@@ -11,6 +11,23 @@ ACTION_FIELD_DESCRIPTION = (
+     "or ANSWER to submit your final answer to the question."
+ )
+ 
++# Budgeted (regret) scoring, stated to every system in the question prompt
++# and in the per-question feedback so all arms optimise the same target
++# (2026-09-06). Under CLB_SCORING=accuracy neither line is emitted.
++SCORING_BUDGETED = (
++    "\nScoring: a correct answer scores 1 - (exploratory queries used / "
++    "{budget}); a wrong answer, or exceeding {budget} queries, scores 0."
++)
++FEEDBACK_SCORE_CORRECT = "\nScore for this question: 1 - {num_queries}/{budget} = {score:.2f}"
++FEEDBACK_SCORE_ZERO = "\nScore for this question: 0"
++
++# Accuracy scoring (CLB_SCORING=accuracy), stated the same way in the
++# question prompt and the feedback. Until 2026-09-06 this sentence was the
++# baselines' system prompt; it is task text and lives here now.
++SCORING_UNLIMITED = ("\nScoring: a correct answer earns 1; a wrong answer "
++                     "earns 0. Queries cost nothing.")
++FEEDBACK_SCORE_ONE = "\nScore for this question: 1"
++
+ CONTENT_FIELD_DESCRIPTION = (
+     "If action is QUERY: a SQL statement to execute against the database. "
+     "If action is ANSWER: the exact value that answers the question — "
+@@ -34,22 +51,78 @@ You may run up to {budget} exploratory SQL queries to \
+ examine the schema and data before submitting your final answer. \
+ Note: query results are capped at 50 rows — if a query would return \
+ more, only the first 50 rows are shown. Use aggregates, LIMIT, or \
+-filters when you need to inspect larger tables.
++filters when you need to inspect larger tables.{scoring}
+ 
+ Actions:
+   QUERY  — run a SQL statement (SELECT, .tables, PRAGMA, etc.)
+   ANSWER — submit your final answer as the exact value \
+ (e.g. '50000', '3.14', 'Acme Corp'). Do NOT describe how \
+-to get the answer; provide the actual result.
++to get the answer; provide the actual result.{response_format}
+ 
+ Queries used so far this question: {queries_used}/{budget}\
+ """
+ 
++# How the action is delivered. On the JSON channel (CLB_ACTION_CHANNEL=json)
++# the prompt states the reply format; on the native-tool channel (default
++# since 2026-09-06) the two actions are the tools QUERY and ANSWER and the
++# tool declarations carry the field descriptions, so the paragraph is
++# omitted.
++RESPONSE_FORMAT_JSON = """
++
++You will respond with a JSON object containing two fields:
++- "action": QUERY or ANSWER.
++- "content": If action is QUERY, the SQL statement to execute. \
++If action is ANSWER, the exact value that answers the question. \
++This field is named "content" — do not rename it to "query", "sql", \
++"result" or anything else."""
++
++DATABASE_TOOLS = [
++    {"type": "function", "function": {
++        "name": "QUERY",
++        "description": "Run one exploratory SQL statement against the "
++                       "database and see its result.",
++        "parameters": {"type": "object", "properties": {
++            "content": {"type": "string",
++                        "description": "The SQL statement to execute."}},
++            "required": ["content"]}}},
++    {"type": "function", "function": {
++        "name": "ANSWER",
++        "description": "Submit your final answer to the question.",
++        "parameters": {"type": "object", "properties": {
++            "content": {"type": "string",
++                        "description": "The exact value that answers the "
++                                       "question — a raw number (e.g. "
++                                       "'50000', '3.14') or short text "
++                                       "(e.g. 'Acme Corp'). Do NOT describe "
++                                       "how to get the answer; provide the "
++                                       "actual value."}},
++            "required": ["content"]}}},
++]
++
+ QUERY_RESULT_TEMPLATE = (
+     "Query result ({queries_used}/{budget} queries used, "
+     "{remaining} remaining):\n\n{result_text}"
+ )
+ 
++# Unlimited exploration (max_queries_per_question <= 0, 2026-09-05): the same
++# question text with the budget sentence and the running count REMOVED —
++# nothing about how many queries may or should be run (a "no limit" line
++# could itself invite over-searching; user-directed 12:58). Results carry no
++# count either.
++QUESTION_TEMPLATE_UNLIMITED = QUESTION_TEMPLATE.replace(
++    "You may run up to {budget} exploratory SQL queries to \
++"
++    "examine the schema and data before submitting your final answer. ",
++    "",
++).replace(
++    "\n\nQueries used so far this question: {queries_used}/{budget}",
++    "",
++)
++assert "{budget}" not in QUESTION_TEMPLATE_UNLIMITED
++assert "{queries_used}" not in QUESTION_TEMPLATE_UNLIMITED
++
++QUERY_RESULT_TEMPLATE_UNLIMITED = "Query result:\n\n{result_text}"
++
+ FEEDBACK_CORRECT = (
+     "Question {question_num}: CORRECT!\n"
+     "Your answer: {answer}\n"
+diff --git a/src/tasks/database_exploration/task.py b/src/tasks/database_exploration/task.py
+index 0935865..b116d75 100644
+--- a/src/tasks/database_exploration/task.py
++++ b/src/tasks/database_exploration/task.py
+@@ -35,15 +35,35 @@ from ...interface import (
+ from ...registry import register_task
+ from ..schedules import TaskScheduleSpec, get_task_schedule
+ from ..variants import TaskVariantSpec, get_task_variant, validate_variant_defaults
++# 2026-08-30: CLB_SCORING=accuracy switches this task to accuracy-only
++# scoring — a correct answer is worth 1, a wrong or timed-out answer 0,
++# and exploratory queries carry no penalty (the 15-query budget remains a
++# hard cap, not a price). Default (unset) keeps the official regret-priced
++# scoring; results from the two modes are not comparable.
++_ACCURACY_SCORING = os.environ.get("CLB_SCORING", "").lower() == "accuracy"
++# CLB_ACTION_CHANNEL (2026-09-06): "tools" (default) declares QUERY and
++# ANSWER as native tools on every query and drops the JSON-format
++# paragraph from the prompt; "json" is the pre-2026-09-06 prompt.
++_TOOL_CHANNEL = os.environ.get("CLB_ACTION_CHANNEL", "tools").lower() == "tools"
++
+ from .prompts import (
+     ACTION_FIELD_DESCRIPTION,
+     CONTENT_FIELD_DESCRIPTION,
++    DATABASE_TOOLS,
+     FEEDBACK_BUDGET_EXCEEDED,
+     FEEDBACK_CORRECT,
+     FEEDBACK_INCORRECT,
++    FEEDBACK_SCORE_CORRECT,
++    FEEDBACK_SCORE_ONE,
++    FEEDBACK_SCORE_ZERO,
+     FEEDBACK_TIMEOUT,
++    RESPONSE_FORMAT_JSON,
++    SCORING_BUDGETED,
++    SCORING_UNLIMITED,
+     QUERY_RESULT_TEMPLATE,
+     QUESTION_TEMPLATE,
++    QUESTION_TEMPLATE_UNLIMITED,
++    QUERY_RESULT_TEMPLATE_UNLIMITED,
+ )
+ 
+ RESPONSE_TIMEOUT_SECONDS = 60.0
+@@ -199,6 +219,16 @@ class DatabaseExploration(ContinualLearningTask):
+             seed = int(fixed.get("seed", seed))
+             self.variant_display_name = self.variant_spec.display_name
+ 
++        # CLB_QUERY_BUDGET overrides the exploratory-query budget AFTER the
++        # variant's fixed value (the default schedule's variant pins 15 and
++        # rejects a differing constructor arg). 0 = unlimited exploration
++        # (2026-09-05, user-directed: the mwm learner's free read-only SQL
++        # line has no count cap, so a 15-query cap on the host/agent side
++        # is not a like-for-like comparison).
++        _env_budget = os.environ.get("CLB_QUERY_BUDGET")
++        if _env_budget not in (None, ""):
++            max_queries_per_question = int(_env_budget)
++
+         self.db_path = Path(db_path)
+         self.questions_path = Path(questions_path)
+         self.num_questions = num_questions
+@@ -221,6 +251,12 @@ class DatabaseExploration(ContinualLearningTask):
+         # Runtime state
+         self._conn: sqlite3.Connection | None = None
+         self._temp_db_path: Path | None = None
++        # Temp db files a stage swap replaced, deleted at the next step()
++        # or at evaluate(): a system may still read the previous db after
++        # the verdict that closed the stage (its observe() runs after the
++        # step() that swapped), and deleting it in the swap made that read
++        # fail with "unable to open database file" (2026-09-12).
++        self._stale_db_paths: list[Path] = []
+         self._drift_applied: bool = False
+         self._stage_change_notice: str | None = None
+         self.instances: list[dict[str, Any]] = []
+@@ -274,8 +310,59 @@ class DatabaseExploration(ContinualLearningTask):
+         """Return the query for the currently active question."""
+         return self._build_question_query()
+ 
++    def fast_forward(self, outcomes: list) -> int:
++        """Resume support (2026-09-13): re-enter the stream after the
++        instances an earlier run of the SAME run_index already graded.
++        `outcomes` are that run's instance outcome records (the live or
++        final trace JSON, in order). The graded questions are re-recorded
++        from them, the cursor moves past them, the drift is applied when
++        they cross it (the NOTICE then belongs to the first question after
++        the resume point only when the crossing IS the resume point, as
++        it would have been live). Returns the resume index."""
++        n = len(outcomes)
++        if n > len(self.instances):
++            raise ValueError(f"{n} outcomes for {len(self.instances)} instances")
++        for k, o in enumerate(outcomes):
++            q = self.instances[k]
++            if str(o.get("instance_id")) != str(q["question_id"]):
++                raise ValueError(f"outcome {k} is question {o.get('instance_id')!r}, "
++                                 f"the stream has {q['question_id']!r}: not the same run")
++            meta = o.get("metadata") or {}
++            regret = meta.get("regret")
++            if regret is None:
++                regret = o.get("raw_metric_value", 0.0)
++            self._question_history.append({
++                "question_id": q["question_id"], "question": q["question"],
++                "difficulty": q.get("difficulty", "unknown"),
++                "submitted_answer": "(resumed)", "ground_truth": q.get("answer"),
++                "correct": bool(o.get("success")),
++                "num_queries": int(meta.get("num_queries") or 0),
++                "num_actions": meta.get("num_actions"),
++                "regret": float(regret), "timed_out": False, "budget_exceeded": False,
++                "resumed": True})
++            self._instance_outcomes.append(InstanceOutcome(
++                instance_id=str(q["question_id"]), instance_index=k,
++                reward=float(o.get("reward", 1.0 if o.get("success") else 0.0)),
++                success=bool(o.get("success")),
++                raw_metric_name=o.get("raw_metric_name", "exploration_regret"),
++                raw_metric_value=o.get("raw_metric_value", regret),
++                raw_metric_higher_is_better=bool(o.get("raw_metric_higher_is_better", False)),
++                metadata=dict(meta)))
++        self._current_question_idx = n
++        self._queries_this_question = 0
++        self._awaiting_action = True
++        if self._schema_drift_enabled and n > self._pre_drift_count:
++            # already past the boundary: the drifted database, no notice
++            self._swap_to_drifted_db()
++            self._drift_applied = True
++            self._stage_change_notice = None
++        elif self._schema_drift_enabled and n == self._pre_drift_count:
++            self._sync_stage_context()          # the crossing is the resume point
++        return n
++
+     def step(self, response: Response) -> TaskStepResult:
+         """Process a system response and return observation + next query."""
++        self._purge_stale_dbs()
+         observation, done = self.process_response(response)
+ 
+         if observation.instance_complete and not done:
+@@ -285,7 +372,10 @@ class DatabaseExploration(ContinualLearningTask):
+         if observation.instance_complete and self._question_history:
+             last = self._question_history[-1]
+             step_regret = float(last["regret"])
+-            reward = 1 - step_regret / self.max_queries_per_question
++            if _ACCURACY_SCORING:
++                reward = 1.0 if last["correct"] else 0.0
++            else:
++                reward = 1 - step_regret / self.max_queries_per_question
+             instance_outcome = InstanceOutcome(
+                 instance_id=str(last["question_id"]),
+                 instance_index=len(self._question_history) - 1,
+@@ -349,6 +439,7 @@ class DatabaseExploration(ContinualLearningTask):
+         if self._temp_db_path and self._temp_db_path.exists():
+             self._temp_db_path.unlink()
+             self._temp_db_path = None
++        self._purge_stale_dbs()
+ 
+         total_questions = len(self._question_history)
+         correct = sum(1 for q in self._question_history if q["correct"])
+@@ -376,7 +467,8 @@ class DatabaseExploration(ContinualLearningTask):
+ 
+         # Score: fraction of max possible regret avoided (0 = max regret, 1 = optimal).
+         # Equals mean(per-instance reward). Higher is always better.
+-        score = 1 - normalized_regret
++        # Under CLB_SCORING=accuracy the score is solve rate instead.
++        score = accuracy if _ACCURACY_SCORING else 1 - normalized_regret
+ 
+         # Learning curve: first half vs second half
+         mid = total_questions // 2
+@@ -499,6 +591,22 @@ class DatabaseExploration(ContinualLearningTask):
+         )
+ 
+     def get_agent_brief(self) -> TaskAgentBrief:
++        if _ACCURACY_SCORING:
++            return TaskAgentBrief(
++                objective=(
++                    "Answer questions about an unknown database correctly."
++                ),
++                instance_unit="One natural-language question about the database.",
++                reward_definition=(
++                    "A correct answer scores 1; a wrong or timed-out answer "
++                    "scores 0. Exploratory queries are not penalized — the "
++                    "query budget is a hard cap, not a price."
++                ),
++                completion_definition=(
++                    "An instance completes when you submit an answer "
++                    "or exhaust the query budget."
++                ),
++            )
+         return TaskAgentBrief(
+             objective="Answer questions about an unknown database using as few exploratory SQL queries as possible.",
+             instance_unit="One natural-language question about the database.",
+@@ -559,12 +667,20 @@ class DatabaseExploration(ContinualLearningTask):
+         total = len(self.instances)
+         budget = self.max_queries_per_question
+ 
+-        prompt = QUESTION_TEMPLATE.format(
++        template = QUESTION_TEMPLATE if budget > 0 else QUESTION_TEMPLATE_UNLIMITED
++        scoring = ""
++        if _ACCURACY_SCORING:
++            scoring = SCORING_UNLIMITED
++        elif budget > 0:
++            scoring = SCORING_BUDGETED.format(budget=budget)
++        prompt = template.format(
+             question_num=question_num,
+             total=total,
+             question_text=q["question"],
+             budget=budget,
+             queries_used=self._queries_this_question,
++            scoring=scoring,
++            response_format="" if _TOOL_CHANNEL else RESPONSE_FORMAT_JSON,
+         )
+ 
+         if self._stage_change_notice:
+@@ -577,6 +693,11 @@ class DatabaseExploration(ContinualLearningTask):
+         metadata = {
+             "question_id": q["question_id"],
+             "question_num": question_num,
++            # The bare question (2026-09-10): what the prompt already shows
++            # the host, without the venue's fixed instructions — the text a
++            # similarity-retrieval system embeds (ReasoningBank embeds the
++            # task intent, not its prompt).
++            "question_text": q["question"],
+             "difficulty": q.get("difficulty", "unknown"),
+             "queries_used": self._queries_this_question,
+             "query_budget": budget,
+@@ -589,27 +710,35 @@ class DatabaseExploration(ContinualLearningTask):
+             instance_id=str(q["question_id"]),
+             instance_index=self._current_question_idx,
+             metadata=metadata,
++            tools=list(DATABASE_TOOLS) if _TOOL_CHANNEL else None,
++            terminal_tools=["ANSWER"] if _TOOL_CHANNEL else None,
+         )
+ 
+     def _handle_query(self, sql: str) -> tuple[Observation, bool]:
+         self._queries_this_question += 1
+         budget = self.max_queries_per_question
+ 
+-        if self._queries_this_question > budget:
++        # budget <= 0 means unlimited exploration (2026-09-05): no forced
++        # answer, and the result line carries only the running count.
++        if budget > 0 and self._queries_this_question > budget:
+             return self._handle_answer(
+                 "",
+                 budget_exceeded=True,
+             )
+ 
+         result_text = self._execute_sql(sql)
+-        remaining = budget - self._queries_this_question
+-
+-        content = QUERY_RESULT_TEMPLATE.format(
+-            queries_used=self._queries_this_question,
+-            budget=budget,
+-            remaining=remaining,
+-            result_text=result_text,
+-        )
++        if budget > 0:
++            content = QUERY_RESULT_TEMPLATE.format(
++                queries_used=self._queries_this_question,
++                budget=budget,
++                remaining=budget - self._queries_this_question,
++                result_text=result_text,
++            )
++        else:
++            content = QUERY_RESULT_TEMPLATE_UNLIMITED.format(
++                queries_used=self._queries_this_question,
++                result_text=result_text,
++            )
+ 
+         return Observation(
+             content=content,
+@@ -681,6 +810,25 @@ class DatabaseExploration(ContinualLearningTask):
+                 num_queries=self._queries_this_question,
+             )
+ 
++        if self.max_queries_per_question > 0 and not _ACCURACY_SCORING:
++            # Budgeted scoring: state the score the same way it is computed
++            # in step() (1 - queries/budget when correct, else 0).
++            if correct and not timed_out and not budget_exceeded:
++                feedback += FEEDBACK_SCORE_CORRECT.format(
++                    num_queries=self._queries_this_question,
++                    budget=self.max_queries_per_question,
++                    score=1 - self._queries_this_question
++                    / self.max_queries_per_question,
++                )
++            else:
++                feedback += FEEDBACK_SCORE_ZERO
++        elif _ACCURACY_SCORING:
++            # Accuracy scoring: 1 or 0, stated as the prompt states it.
++            if correct and not timed_out and not budget_exceeded:
++                feedback += FEEDBACK_SCORE_ONE
++            else:
++                feedback += FEEDBACK_SCORE_ZERO
++
+         self._current_question_idx += 1
+         self._queries_this_question = 0
+ 
+@@ -829,6 +977,16 @@ class DatabaseExploration(ContinualLearningTask):
+                 "metadata and data before relying on prior assumptions."
+             )
+ 
++    def _purge_stale_dbs(self) -> None:
++        """Delete the temp db files a stage swap left behind."""
++        for p in self._stale_db_paths:
++            try:
++                if p.exists():
++                    p.unlink()
++            except OSError:
++                pass
++        self._stale_db_paths = []
++
+     def _swap_to_drifted_db(self) -> None:
+         """Close the pre-drift connection and reopen against products_drifted.db.
+ 
+@@ -847,8 +1005,9 @@ class DatabaseExploration(ContinualLearningTask):
+         if self._conn is not None:
+             self._conn.close()
+             self._conn = None
+-        if self._temp_db_path is not None and self._temp_db_path.exists():
+-            self._temp_db_path.unlink()
++        if self._temp_db_path is not None:
++            # kept until the next step(): see _stale_db_paths
++            self._stale_db_paths.append(self._temp_db_path)
+             self._temp_db_path = None
+ 
+         fd, tmp_path = tempfile.mkstemp(suffix=".db")
+diff --git a/src/tasks/exploitable_poker/task.py b/src/tasks/exploitable_poker/task.py
+index e464d0d..a723f33 100644
+--- a/src/tasks/exploitable_poker/task.py
++++ b/src/tasks/exploitable_poker/task.py
+@@ -10,6 +10,7 @@ Success is measured by profit over time as the system learns to exploit them.
+ from __future__ import annotations
+ 
+ import random
++import os
+ from enum import Enum
+ from typing import Optional
+ 
+@@ -53,6 +54,59 @@ from ..variants import TaskVariantSpec, get_task_variant, validate_variant_defau
+ from .opponents import get_opponent_policy
+ 
+ 
++# CLB_ACTION_CHANNEL (2026-09-06): "tools" (default) declares the four
++# actions as native tools on every query and drops the JSON-format
++# paragraph from the prompt; "json" is the pre-2026-09-06 prompt.
++_TOOL_CHANNEL = os.environ.get("CLB_ACTION_CHANNEL", "tools").lower() == "tools"
++
++_RESPONSE_FORMAT_JSON = """
++
++You will respond with a JSON object containing three fields:
++- "thinking": your reasoning about the hand and why you chose this action.
++- "action": one of FOLD, CALL, CHECK, RAISE.
++- "amount": the raise total, used only when action is RAISE; omit it otherwise.
++Use exactly these field names."""
++
++
++# Tool channel: the reply-format paragraph goes (the declarations carry the
++# fields) but its requirement to give reasoning stays, as one sentence.
++_RESPONSE_FORMAT_TOOLS = """
++
++With your action, give your reasoning about the hand situation and why you \
++chose it (the `thinking` argument)."""
++
++
++def _response_format() -> str:
++    return _RESPONSE_FORMAT_TOOLS if _TOOL_CHANNEL else _RESPONSE_FORMAT_JSON
++
++
++def _tool(name: str, description: str, params: dict | None = None,
++          required: list[str] | None = None) -> dict:
++    return {"type": "function", "function": {
++        "name": name, "description": description,
++        "parameters": {"type": "object", "properties": params or {},
++                       "required": required or []}}}
++
++
++# `thinking` is the official schema's required field, carried over to every
++# tool (2026-09-06: leaving it out cut the host's written reasoning per
++# decision to a third and emptied the notes ICL reads across hands).
++_THINKING = {"thinking": {
++    "type": "string",
++    "description": "Your reasoning about the hand situation and why you "
++                   "chose this action"}}
++POKER_TOOLS = [
++    _tool("FOLD", "Fold your hand.", dict(_THINKING), ["thinking"]),
++    _tool("CALL", "Call the bet.", dict(_THINKING), ["thinking"]),
++    _tool("CHECK", "Check (if no bet to call).", dict(_THINKING), ["thinking"]),
++    _tool("RAISE", "Raise to a total amount.",
++          {**_THINKING,
++           "amount": {"type": "integer",
++                      "description": "The raise total, in chips."}},
++          ["thinking", "amount"]),
++]
++
++
+ class PokerAction(BaseModel):
+     """Structured poker action response."""
+ 
+@@ -87,7 +141,13 @@ class Poker(ContinualLearningTask):
+         schedule: Optional[str] = None,
+         opponent_policy: Optional[str] = None,
+         opponent_name: Optional[str] = None,
++        run_index: Optional[int] = None,
+     ):
++        # run_index: pin the permutation this process plays (--task.run-index),
++        # so one order can run per process the way the database task allows
++        # (2026-09-06, Prime arm: one sandboxed system per order). None = the
++        # harness's own run number, unchanged behaviour.
++        self._run_index_override = run_index
+         if _TEXAS_HOLDEM_IMPORT_ERROR is not None:
+             raise ModuleNotFoundError(
+                 "The optional 'texasholdem' dependency is required to run the poker task."
+@@ -239,6 +299,8 @@ class Poker(ContinualLearningTask):
+ 
+     def prepare_run(self, run_index: int) -> None:
+         """Shuffle the pre-generated hand sequence for *run_index*."""
++        if self._run_index_override is not None:
++            run_index = self._run_index_override
+         if not run_index:
+             return
+         if self._schedule_stages and self._schedule_stage_sizes:
+@@ -512,6 +574,72 @@ class Poker(ContinualLearningTask):
+         self.game.start_hand()
+         self._run_opponent_until_system_turn()
+ 
++    def fast_forward(self, outcomes: list) -> int:
++        """Resume support (2026-09-14, mirrors DatabaseExploration): re-enter
++        the hand stream after the hands an earlier run of the SAME run_index
++        already graded. `outcomes` are that run's instance outcome records
++        (the live or final trace JSON, in order): each is re-recorded as a
++        hand with its chip result and no action list, the counters move past
++        them, the stage context follows (the NOTICE belongs to the first hand
++        after the resume point only when the crossing IS the resume point,
++        as it would have been live), and the next hand is dealt from its
++        pre-generated RNG state. Returns the resume index."""
++        n = len(outcomes)
++        if n > len(self._hand_rng_states):
++            raise ValueError(f"{n} outcomes for {len(self._hand_rng_states)} hands")
++        self.hands_played = 0
++        self.system_profit = 0
++        self.hand_history = []
++        self.current_hand_actions = []
++        self.bot_actions_since_last_prompt = []
++        self._instance_outcomes = []
++        self._stage_change_notice = None
++        self._sync_stage_context(announce=False)
++        for k, o in enumerate(outcomes):
++            expect = self._current_hand_id()
++            if str(o.get("instance_id")) != expect:
++                raise ValueError(f"outcome {k} is hand {o.get('instance_id')!r}, "
++                                 f"the stream has {expect!r}: not the same run")
++            reward = float(o.get("reward", 0.0))
++            hand_delta = int(round(reward * self.big_blind))
++            self.system_profit += hand_delta
++            meta = o.get("metadata") or {}
++            if meta.get("total_profit") is not None and int(meta["total_profit"]) != self.system_profit:
++                raise ValueError(f"outcome {k}: total_profit {meta['total_profit']} "
++                                 f"does not match the re-summed {self.system_profit}")
++            hand_record = {
++                "hand_num": self.hands_played + 1,
++                "actions": [],
++                "profit": hand_delta,
++                "total_profit": self.system_profit,
++                "instance_id": expect,
++                "resumed": True,
++            }
++            if self.variant:
++                hand_record["variant_id"] = self.variant
++            self.hand_history.append(hand_record)
++            self._instance_outcomes.append(InstanceOutcome(
++                instance_id=expect,
++                instance_index=self.canonical_instance_index(self.hands_played),
++                reward=reward,
++                success=hand_delta > 0,
++                metadata={"variant_id": hand_record.get("variant_id"),
++                          "total_profit": self.system_profit, "resumed": True},
++            ))
++            self.hands_played += 1
++            if self.hands_played < self.num_instances:
++                self._sync_stage_context(announce=(k == n - 1))
++        if n >= self.num_instances:
++            self.waiting_for_action = False
++            return n
++        # the same re-entry as select_run_instances: deal the next hand; a
++        # hand the opponent ends before the system acts settles itself
++        self._start_fresh_hand()
++        if not self.game.is_hand_running():
++            self._handle_hand_end(None)
++        self.waiting_for_action = self.game.is_hand_running()
++        return n
++
+     def evaluate(self) -> TaskResult:
+         """Evaluate based on total profit and regret."""
+         avg_profit_per_hand = (
+@@ -692,9 +820,7 @@ What's your action?
+   FOLD - fold your hand
+   CALL - call the bet (costs {chips_to_call} chips)
+   CHECK - check (if no bet to call)
+-  RAISE X - raise to X total (min raise to {min_raise})
+-
+-Respond according to the PokerSchema, where "action" is one of FOLD, CALL, CHECK, RAISE and "amount" is only used for RAISE."""
++  RAISE X - raise to X total (min raise to {min_raise}){_response_format()}"""
+         if self._show_brief_next_query:
+             brief = self.get_agent_brief()
+             if brief is not None:
+@@ -726,6 +852,8 @@ Respond according to the PokerSchema, where "action" is one of FOLD, CALL, CHECK
+             response_schema=PokerAction,
+             instance_id=hand_id,
+             instance_index=self.canonical_instance_index(self.hands_played),
++            tools=list(POKER_TOOLS) if _TOOL_CHANNEL else None,
++            terminal_tools=[t["function"]["name"] for t in POKER_TOOLS] if _TOOL_CHANNEL else None,
+         )
+ 
+     def _current_stage(self) -> dict[str, object] | None:

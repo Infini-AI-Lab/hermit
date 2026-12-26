@@ -19,7 +19,8 @@ whatever the checkout holds.
 | `docker/offline.sh shell` | offline | An interactive shell in the same container setup. |
 
 Paths come from the environment: `HERMIT_DIR` (default: the checkout holding the script), `CLBENCH_DIR` (default
-`$HOME/code/clbench`), `OFFICEQA_DIR` (required by `prepare` and the OfficeQA runs), `RUN_HOME` (the container's
+`$HOME/code/clbench`: continual-learning-bench at `5f8c50e` with the CL-Bench examples' patch applied, as
+[their README](../examples/clbench_database/README.md#setup) sets it up), `OFFICEQA_DIR` (required by `prepare` and the OfficeQA runs), `RUN_HOME` (the container's
 home, default `${XDG_CACHE_HOME:-$HOME/.cache}/hermit-offline/home`) and `FIREWORKS_KEY_FILE`, the file holding the
 Fireworks key, required by `check`, `run` and `shell`. The container gets the key as `FIREWORKS_API_KEY` through a
 mode-600 env file that exists only while the container is created; the key is never on a command line and never
@@ -92,8 +93,8 @@ the bind mounts. The containers are not privileged, have no Docker socket and ar
 The container's Python is `/opt/venv/bin/python` (Ubuntu's 3.12 with `pyproject.toml`'s pinned dependencies, its
 `test` and `skillopt` extras, openai, huggingface_hub and uv; `/opt/venv/pip-freeze.txt` records the versions);
 `run` sets `MW_FRAMEWORK_PYTHON` to it, so the launchers use it instead of the checkout's `.venv`. `hermit` is on
-`PATH`. The Codex CLI (the learner of the `prompt_only` and `mwm` examples) is in the image, release `CODEX_VERSION`
-of the Dockerfile (`CODEX_VERSION= docker/offline.sh build` leaves it out). hermit itself is not installed in the
+`PATH`. The image includes the Linux x64 Codex CLI for the `prompt_only` and `mwm` learners.
+The Dockerfile defaults to `CODEX_VERSION=0.177.3` (`CODEX_VERSION= docker/offline.sh build` leaves it out). hermit itself is not installed in the
 image; `hermit_dist.py` registers the distribution's metadata (pip finds it). Every sandbox shows `/opt/venv` as
 installed: what it holds is what sandboxed code can import.
 

@@ -29,13 +29,15 @@ the block), everything written beside that file:
                                    # registry_path and patch when set), the root $HERMIT_HARBOR_TASKS (a relative
                                    # one under the working directory) or ~/.cache/hermit/harbor-tasks (outside the
                                    # checkout)
-      repo: null                   # a git registry's dataset (registry_url, registry_path: Harbor's options too);
+      repo: null                   # a git registry's dataset (registry_url, registry_path: Harbor's options too;
+                                   # a relative registry_path outside a repo is this file's folder's, as data is);
                                    # with the ref, the tasks' source, recorded in the lock and in the download
       rollouts: 1                  # k > 1: rows <task>#1..k, a task's rows together
       split: {train: 50, val: 31, test: rest, seed: 0}   # task counts (test: rest = what train and val leave), or
                                    # in_sample: train and test are every row
       smoke: [figqa-0001]          # rows <task>#0 (splits/smoke.txt, in tasks.jsonl too): a smoke trial is never an
                                    # eval trial's row
+      view: fields.py:public_task  # optional public row projection for tasks.jsonl, including smoke rows
       patch: patches.py:drop_seed  # fn(tasks_dir) run on the download in its own folder, before it is moved into
                                    # place (and on a reuse: it must be idempotent); it and its file's digest
                                    # recorded in the download and in the lock (with what it returns): a patched set
@@ -77,8 +79,10 @@ import stat
 import subprocess
 import sys
 
+from hermit.common import load_callable
 from hermit.task.directory import (TASK_FILE, is_task, network_modes, resources,  # noqa: F401
                                     rows_of, step_names, task_config, task_dirs)
+from hermit.task.task import Task
 
 SKIP_DIRS = {".git", "__pycache__"}
 LOCK_SCHEMA = 1
@@ -86,7 +90,7 @@ TASKS_ROOT_ENV = "HERMIT_HARBOR_TASKS"                  # the root of every prep
 TASKS_ROOT = "~/.cache/hermit/harbor-tasks"
 HARBOR = "~/.cache/hermit/harbor-venv/bin/harbor"
 SPLITS = ("all", "train", "val", "test", "smoke")
-DATASET_KEYS = {"ref", "data", "repo", "registry_url", "registry_path", "rollouts", "split", "smoke", "patch",
+DATASET_KEYS = {"ref", "data", "repo", "registry_url", "registry_path", "rollouts", "split", "smoke", "patch", "view",
                 "image_sizes"}
 SOURCE_KEYS = ("repo", "registry_url", "registry_path")  # Harbor's options that pick a ref's tasks, besides the ref
 SOURCE_FILE = ".hermit-source.json"                      # in a data directory: its download's source and patch
@@ -406,6 +410,17 @@ def source_of(block: dict) -> dict:
     return {"ref": str(block["ref"]), **{k: str(block[k]) for k in SOURCE_KEYS if block.get(k)}}
 
 
+def registry_path(block: dict, base: Path) -> str | None:
+    """The block's registry_path as Harbor is given it: a relative one outside a git registry (no `repo`) is `base`'s,
+    the benchmark file's folder (a registry.json kept beside it), as `data` is; a repo's is the repo's own, and an
+    absolute one, or one under `~`, is as it is."""
+    path = block.get("registry_path")
+    if not path or block.get("repo"):
+        return str(path) if path else None
+    spelled = os.path.expanduser(str(path))
+    return spelled if Path(spelled).is_absolute() else str(Path(base) / spelled)
+
+
 def lock_source(source: dict) -> dict:
     """A source as dataset.lock records it, naming no path of this machine: a registry_path of this machine (no
     `repo`, and absolute or under `~`) by its file name alone, `<local>/registry.json` (the download's own record,
@@ -584,7 +599,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     else:
         get = download_fn or (lambda r, out: download(r, out, harbor=str(Path(os.path.expanduser(harbor))),
                                                       repo=block.get("repo"), registry_url=block.get("registry_url"),
-                                                      registry_path=block.get("registry_path")))
+                                                      registry_path=registry_path(block, here)))
 
         def fetch(r, out):                               # patched in the download's own folder, before it is moved
             nonlocal said                                # into place, and marked there (beside the set's directory,
@@ -631,6 +646,10 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     # every file as they were
     rows = index(tasks, rollouts=rollouts)
     smoke = smoke_rows(tasks, [str(n) for n in block.get("smoke") or []])
+    public_rows = rows + smoke
+    if block.get("view"):
+        view = load_callable(str(block["view"]), here)
+        public_rows = [{"id": row["id"], **Task.from_row(row).with_view(view).row()} for row in public_rows]
     lock = lock_of(tasks, source=source)
     ids = [r["id"] for r in rows]
     parts = {"all": ids, "smoke": [r["id"] for r in smoke]}
@@ -651,7 +670,7 @@ def prepare(benchmark: Path, *, force: bool = False, harbor: str = HARBOR, data=
     if link.is_symlink():
         link.unlink()
     link.symlink_to(tasks, target_is_directory=True)
-    write_jsonl(rows + smoke, here / "tasks.jsonl")
+    write_jsonl(public_rows, here / "tasks.jsonl")
     if _locked_as(previous) != _locked_as(lock):         # the same tasks from the same source: the lock left as it is
         lock_path.write_text(json.dumps(lock, indent=1) + "\n")
     splits = here / "splits"
