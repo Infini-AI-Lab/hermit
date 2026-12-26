@@ -104,53 +104,7 @@ Use `--snapshot` only for independently verified exports and fresh output paths.
 ## Full benchmark
 
 `utils/splits/all.txt` lists all 2,010 tasks. Report a score on it separately from the
-300-task subset's. Fetch every task's inputs and prepare them in a directory of their own.
-
-```bash
-git -C "$LAB" sparse-checkout add '/tasks/'
-python -m examples.harvey_lab.utils.prepare "$LAB" --profile codex --judge dual \
-  --out "$u/runtime/codex-all"
-```
-
-For Claude Code, use `--profile claude`, `runtime/claude-all` and `baseline/claude.yaml`.
-Always pass `--profile`. Without it each task gets its own copy of its documents, about
-130 GB in all, because the 250 Firm Knowledge tasks share one 0.5 GB corpus.
-
-`hermit eval` writes its results only when its last task ends, so an interrupted run leaves
-none. Evaluate the list in parts of 50 tasks. After an interruption, run the loop again: it
-skips the parts that have finished. To repeat a finished part, for example after a judge
-outage, delete its folder under `baseline/runs` first.
-
-```bash
-split -l 50 "$u/splits/all.txt" "$u/runtime/all-"
-runs=examples/harvey_lab/baseline/runs
-for list in "$u"/runtime/all-??; do
-  part=$(basename "$list")
-  [ -e "$runs/harvey-lab-codex-$part/eval/none/summary.json" ] && continue
-  hermit eval --config examples/harvey_lab/baseline/codex.yaml --adapter none \
-    data.tasks=../utils/runtime/codex-all environment.harbor.tasks_dir=runtime/codex-all \
-    data.test="../utils/runtime/$part" trainer.run_name="harvey-lab-codex-$part"
-done
-cat "$runs"/harvey-lab-codex-all-??/eval/none/results.jsonl > "$u/runtime/all-results.jsonl"
-python -m examples.harvey_lab.utils.metrics "$u/runtime/all-results.jsonl"
-```
-
-Check that the summary counts 2,010 `attempts`. Coverage does not show a missing part.
-
-Before starting, consider what a full run takes:
-
-- **Disk.** The inputs are a 1.9 GB download and take 5.1 GB on disk with the Git objects.
-- **Judge calls.** 114,394 with a single judge and 228,788 with two, about 57 criteria per
-  task and judge. The 210 test tasks need 11,672 and 23,344.
-  `python -m examples.harvey_lab.utils.readiness --estimate "$LAB"` prints these counts.
-- **Judge tokens.** Roughly 1.8 billion input and 40 million output tokens with a single
-  judge. This extrapolates a trial run of 27 tasks, one from each practice area and none from
-  the subset, with Claude Sonnet 5.6 as the judge. Each call repeats the deliverables' text,
-  so longer ones cost more.
-- **Time.** In that run the agent, also Claude Sonnet 5.6, took 5 minutes per task on average
-  and 9 at most. The tasks had fewer criteria than most, so expect a week or more for all
-  2,010 one at a time, plus grading. Raise `agent.concurrency` as far as your login's limits
-  allow. Each task container may use 4 GB of memory.
+300-task subset's.
 
 An adapter trained on the subset has seen its 60 training tasks and was selected on its 30
 validation tasks. Another 64 tasks are other scenarios of those tasks or share input files
@@ -158,6 +112,84 @@ with them. Evaluate such an adapter on `utils/splits/heldout.txt` instead: the r
 1,856 tasks, the 210 test tasks among them. `hermit eval` does not check for this overlap.
 `hermit check` reports it for `all.txt`, where it is expected without an adapter. A custom
 sample's directory gets its own `heldout.txt`.
+
+All 2,010 tasks take:
+
+- **Disk.** The inputs are a 1.9 GB download and take 5.1 GB on disk with the Git objects.
+- **Judge calls.** 114,394 with a single judge and 228,788 with two, about 57 criteria per
+  task and judge. The 210 test tasks need 11,672 and 23,344.
+  `python -m examples.harvey_lab.utils.readiness --estimate "$LAB"` prints these counts.
+- **Judge cost.** Roughly $4,000 to $6,000 with a single judge: 1.6 to 1.8 billion input and
+  37 million output tokens at Claude Sonnet 4.6's list price ($3 and $15 per million in
+  December 2026). The low end allows for Sonnet 4.6 counting fewer tokens than the trial
+  run's judge. Each call repeats the deliverables' text, so longer ones cost more. Dual
+  grading adds GPT-5.5, which is not estimated here.
+- **Time.** In the trial run the agent took 5 minutes per task on average and 9 at most. The
+  tasks had fewer criteria than most, so expect a week or more for all 2,010 one at a time,
+  plus grading. Raise `agent.concurrency` as far as your login's limits allow. Each task
+  container may use 4 GB of memory.
+
+The trial run behind the cost and the time had 27 tasks, one from each practice area and none
+from the subset. Claude Sonnet 5.6 was both agent and judge.
+
+The commands below use four settings:
+
+```bash
+agent=codex
+list=all
+adapter=none
+run=harvey-lab-$agent-$list
+```
+
+- `agent` is `codex` or `claude`.
+- `list` is `all` or `heldout`.
+- `adapter` is `none` or an adapter's directory as an absolute path. A finished training run
+  leaves its final adapter in `<run>/checkout`. The name `final` does not work here, because
+  each part below has its own run name.
+- `run` names the results. Use a new name for every adapter, model or other setting you
+  compare: the loop below skips a part that already has results under its name.
+
+Fetch every task's inputs and prepare them in a directory of their own.
+
+```bash
+git -C "$LAB" sparse-checkout add '/tasks/'
+python -m examples.harvey_lab.utils.prepare "$LAB" --profile "$agent" --judge dual \
+  --out "$u/runtime/$agent-all"
+```
+
+Always pass `--profile`. Without it each task gets its own copy of its documents, about
+130 GB in all, because the 250 Firm Knowledge tasks share one 0.5 GB corpus.
+
+`hermit eval` writes its results only when its last task ends, so an interrupted run leaves
+none. Evaluate the list in parts of 50 tasks. After an interruption, run the loop again: it
+skips the parts that have finished. To stop it, press Ctrl-C until the command ends. After the
+first press the part's waiting tasks still run, but their results are lost.
+
+```bash
+runs=examples/harvey_lab/baseline/runs
+split -l 50 "$u/splits/$list.txt" "$u/runtime/$list-"
+for part in "$u/runtime/$list"-??; do
+  name=$run-${part##*-}
+  [ -n "$(find "$runs/$name/eval" -name summary.json 2>/dev/null)" ] && continue
+  hermit eval --config "examples/harvey_lab/baseline/$agent.yaml" --adapter "$adapter" \
+    data.tasks="../utils/runtime/$agent-all" environment.harbor.tasks_dir="runtime/$agent-all" \
+    data.test="../utils/runtime/$(basename "$part")" trainer.run_name="$name" || break
+done
+cat "$runs/$run"-??/eval/*/results.jsonl > "$u/runtime/$run.jsonl"
+python -m examples.harvey_lab.utils.metrics "$u/runtime/$run.jsonl"
+```
+
+Check two numbers in this summary:
+
+- `attempts` must be the length of the list, 2,010 for `all` and 1,856 for `heldout`.
+  Coverage does not show a missing part.
+- `unscored` should be 0. A part counts as finished even when some of its tasks were not
+  scored, for example after a judge outage. The command below lists such parts. Delete their
+  folders under `baseline/runs` and run the loop again.
+
+```bash
+grep -L '"errors": 0,' "$runs/$run"-??/eval/*/summary.json
+```
 
 ## Grading
 
