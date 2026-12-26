@@ -96,6 +96,7 @@ methods/she
 
 recipes/index
 tutorials/reproduce-a-result
+recipes/searchqa
 recipes/officeqa
 recipes/officeqa_harbor
 recipes/libero

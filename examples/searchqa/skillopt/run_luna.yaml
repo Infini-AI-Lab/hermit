@@ -1,0 +1,68 @@
+# run.yaml with GPT-5.6-Luna at medium effort acting and learning on the machine's own ChatGPT login (`codex login`; no
+# API key), each call a Codex session.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/searchqa_fields.py:searchqa_task
+  train: ../utils/benchmark/splits/train.txt
+  val: ../utils/benchmark/splits/val.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 40
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  name: ../utils/agent/agent.py:SearchQAAgent
+  base: react
+  concurrency: 8
+  model:                           # one Codex session per question: Codex adds its own instructions, keeps a shell
+    cli: codex                     # (its workspace is empty) and applies no cap on the output tokens
+    model: gpt-5.6-luna
+    login: chatgpt
+    effort: medium
+    web_search: false
+    isolation: sandbox             # a bubblewrap sandbox of its own: an empty workspace, the login's hosts
+    timeout: 3600
+    plan_max_wait_s: null          # a call waits for the plan's window however long it holds
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+start_from: ../utils/benchmark/seed_adapter  # SkillOpt's initial SearchQA skill
+evolver:
+  name: skillopt
+  params:
+    total_steps: 40
+    minibatch_size: 8
+    merge_batch_size: 8
+    analyst_workers: 16
+    learning_rate: 4
+    min_learning_rate: 2
+    lr_scheduler: cosine
+    slow_update_samples: 20
+    slow_update_gate: true        # the paper gates the slow update on validation
+    use_meta_skill: true
+    prompt_env: searchqa          # SkillOpt's analyst prompts for SearchQA
+    trajectory_view: paper        # trajectories as the paper-time analyst saw them
+    promote_final: false          # the paper-time code hands back the best skill as is
+    seed: 42
+llm:                           # the optimizer: the acting model, one Codex session per chat call
+  cli: codex
+  model: gpt-5.6-luna
+  login: chatgpt
+  effort: medium
+  web_search: false
+  isolation: sandbox
+  timeout: 3600
+  plan_max_wait_s: null
+environment:                   # the task sandbox: the agent's code only, never the answers
+  read: [../utils/agent]
+  packages: [skillopt]
+sandbox:
+  enabled: true
+trainer:
+  run_name: luna-skillopt
+  output_dir: runs
+  tree_dir: runs/trees/luna-skillopt
+  epochs: 4
+  budget: {usd: null, hours: 120}     # the login's plan has no price
+  call_timeout_min: 600
+eval:
+  repeats: 1

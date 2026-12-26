@@ -184,7 +184,7 @@ Train and evaluate harness adapters on benchmarks using different evolution meth
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/skillopt.html">SkillOpt</a></td>
-<td><a href="examples/officeqa/skillopt/">OfficeQA</a></td>
+<td><a href="examples/officeqa/skillopt/">OfficeQA</a> · <a href="examples/searchqa/skillopt/">SearchQA</a></td>
 </tr>
 <tr>
 <td><a href="https://infini-ai-lab.github.io/hermit/docs/methods/gepa.html">GEPA</a></td>

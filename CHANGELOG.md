@@ -179,6 +179,9 @@ Changes are grouped by software version. Entries under Unreleased describe work 
   library's clone and RAX's `skill_library_merge`). RAX's library code is vendored unchanged with its license.
   `examples/libero/rax/`: LIBERO's forty tasks on RAX's LIBERO-PRO backend (its host service, judge and formal
   batch), with disjoint train, validation and test splits, a smoke and the paper's protocol.
+- `examples/searchqa/`: SearchQA in the SkillOpt paper's setting (its 400/200/1,400 split by SkillOpt's published ids,
+  direct chat in one turn with SkillOpt's own prompts, its exact match), with SkillOpt at the paper's hyperparameters:
+  GLM 5.3 Flash acting and GLM 5.3 learning, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`).
 - CaP-Agent0 (CaP-X, arXiv:2603.22435; capgym/cap-x at acac62f): the `cap-agent0@1.0` template (the skill
   library, `skill_library.py`, rendered by its context tool and checked against the cap-harness engine's program
   rules), the acting agent `hermit.agent.evolver.methods.cap_agent0.actor:CapAgent0Actor` (cap-x's trial loop on the
