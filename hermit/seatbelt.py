@@ -97,13 +97,15 @@ def _rule(action, path):
 
 def _hops(path):
     """Each link on the way to what `path` leads to, by the name the kernel checks: its directory resolved (a Homebrew
-    opt/ is a link itself), the link not."""
-    out = []
-    for name in map(str, (path, *Path(path).parents)):
-        while os.path.islink(name) and len(out) < 40:
-            folder = os.path.realpath(os.path.dirname(name))
-            out.append(os.path.join(folder, os.path.basename(name)))
-            name = os.path.join(folder, os.readlink(name))
+    opt/ is a link itself), the link not. What a link names may pass through others."""
+    out, paths = [], [Path(path)]
+    while paths:
+        path = paths.pop()
+        for name in map(str, (path, *path.parents)):
+            link = os.path.join(os.path.realpath(os.path.dirname(name)), os.path.basename(name))
+            if os.path.islink(name) and link not in out:
+                out.append(link)
+                paths.append(Path(os.path.dirname(link), os.readlink(link)))
     return out
 
 
@@ -135,6 +137,9 @@ def refuse_unsupported(box):
     if asked:
         raise ValueError(f"Seatbelt (macOS) cannot enforce {' or '.join(asked)}: remove it from the config, or run on "
                          "Linux")
+    for path in box.writable:
+        if os.path.islink(path) and not os.path.exists(path):
+            raise ValueError(f"the writable path {path} is a link to {os.readlink(path)}, which does not exist")
 
 
 def prepare_layout(box):
@@ -258,9 +263,10 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     # Rules name paths. On Linux these are mount points: a writable root stays where it is, and what is covered or
     # read-only in one stays so when a directory above it is renamed. Here a root moved away and replaced by a link
     # would be followed by the host, with the host's rights, and a covered file would be readable under a new name.
-    # A link on the way to a writable root stays too: the next call would be granted what it then leads to.
-    fixed = {Path(p).resolve() for p in (*rw, *(b.source for b in named if not b.writable), *hidden, *box.earlier)}
-    fixed |= {Path(h) for p in (*given, *dotted) for h in _hops(p)}
+    # So is any other grant in one, and each link on the way: the next call would be granted what it then leads to.
+    granted = [*given, *dotted, *box.readable, *readable, *(b.source for b in named)]
+    fixed = {Path(p).resolve() for p in (*granted, *hidden, *box.earlier)}
+    fixed |= {Path(h) for p in granted for h in _hops(p)}
     for p in sorted({q for p in fixed for q in (p, *p.parents) if any(q.is_relative_to(w) for w in rw)}):
         policy.append(f"(deny file-write-create file-write-unlink (literal {_literal(p)}))")
     # clonefile(2) of a directory asks about that directory alone, and copies what is covered in it with the rest

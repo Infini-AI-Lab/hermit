@@ -16,6 +16,7 @@ Standard library only: it runs under whatever Python the sandbox shows.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -26,6 +27,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 OUTSIDE = (("1.1.1.1", 443), ("8.8.8.8", 53))
 FAILED = 97          # exit code when the isolation check fails
@@ -131,7 +133,7 @@ def end_with_launcher() -> None:
     ended. A sentinel stays in the launcher's group: what ends that group (Ctrl-C
     in a terminal, a kill) ends it, and the watcher sees its socket close. A command the launcher gave a session needs
     none: such a signal is the launcher's to send, and gives the command the time it takes to end."""
-    launcher, group, command = os.getppid(), os.getpgrp(), os.getpid()
+    began, launcher, group, command = time.monotonic(), os.getppid(), os.getpgrp(), os.getpid()
     if launcher == 1:
         raise SystemExit("sandbox_relay: the process that launched it has ended")
     confined = _asked(launcher) is PermissionError       # the policy lets a signal reach this sandbox's own only
@@ -154,7 +156,7 @@ def end_with_launcher() -> None:
             os.setpgid(0, 0)                             # what ends the command's group leaves the watcher its work
             _keep_only(watcher, *([sentinel] if session else []))
             _wait_for_an_end(command, launcher, watcher)
-            _end_all(command, confined)
+            _end_all(command, confined, began)
         failed = 0
     finally:
         os._exit(failed)
@@ -192,20 +194,33 @@ def _asked(pid: int, sig: int = 0):
     return None
 
 
-PIDS = 100_000               # macOS numbers processes below this
+PIDS = 100_000               # macOS numbers processes in order, below this, then from the start again
 
 
-def _end_all(command: int, confined: bool) -> None:
+def _numbers(command: int, recent: bool) -> list[int]:
+    """What the processes started since `command` can be numbered. All 100,000 numbers take a Mac 11 s to use up, and
+    30 ms to try: after each of many short commands at once that is more than it can do, and they pile up."""
+    with contextlib.suppress(OSError):                   # no process to be had: every number, then
+        if recent:
+            newest = os.fork()
+            if not newest:
+                os._exit(0)
+            os.waitpid(newest, 0)
+            return [*range(command, newest)] if command < newest else [*range(command, PIDS), *range(2, newest)]
+    return [*range(command, PIDS), *range(2, command)]
+
+
+def _end_all(command: int, confined: bool, began: float) -> None:
     """Kill the command's group, then every process of the sandbox: one in a session of its own too (a worker's CLI
-    session, its shell commands). The policy hides the list of processes, so each number is tried (30 ms), from the
-    command's up, until none answers that did not before. `confined`: seen to hold, or this would end the user's."""
+    session, its shell commands). The policy hides the list of processes, so each number is tried until none answers
+    that did not before. `confined`: seen to hold, or this would end the user's."""
     try:
         os.killpg(command, signal.SIGKILL)
     except OSError:
         pass
     ended, new = {os.getpid()}, confined
     while new:
-        new = {pid for pid in (*range(command, PIDS), *range(2, command))
+        new = {pid for pid in _numbers(command, recent=time.monotonic() - began < 5)
                if pid not in ended and _asked(pid, signal.SIGKILL) is None}
         ended |= new
 

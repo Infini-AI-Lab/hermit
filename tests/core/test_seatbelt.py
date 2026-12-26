@@ -1114,6 +1114,24 @@ subprocess.run(json.loads(sys.argv[1]))
 
 
 @mac
+def test_only_what_started_since_a_short_command_is_looked_for_at_its_end(monkeypatch):
+    """Every number a process can have took 30 ms after each command: with some 60 commands a second those watchers
+    piled up by the hundred and took the whole machine."""
+    from hermit import sandbox_relay
+    first, second = (subprocess.Popen(["/usr/bin/true"]) for _ in range(2))
+    first.wait(), second.wait()
+    numbers = sandbox_relay._numbers(first.pid, recent=True)
+    assert {first.pid, second.pid} <= set(numbers) and len(numbers) < sandbox_relay.PIDS / 4
+    every = set(range(2, sandbox_relay.PIDS))
+    assert set(sandbox_relay._numbers(first.pid, recent=False)) == every
+
+    def refused():
+        raise BlockingIOError
+    monkeypatch.setattr(sandbox_relay.os, "fork", refused)              # the user has as many processes as allowed
+    assert set(sandbox_relay._numbers(first.pid, recent=True)) == every
+
+
+@mac
 def test_what_a_command_leaves_running_ends_with_it_and_nothing_else_does(tmp_path):
     box, others = Sandbox(env_allow=[]), []
     sleeper = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(15)"]
@@ -1229,15 +1247,16 @@ def judge(task, out):
 @pytest.mark.parametrize("option", [
     "trainer.output_dir={}/project/../runs", "trainer.output_dir={}/entry/../runs", "trainer.output_dir={}/runs-link",
     "environment.write=['{}/project/../data']", "environment.write=['{}/entry/../data']",
-    "environment.write=['{}/data-link']"])
+    "environment.write=['{}/data-link']", "environment.write=['{}/twice']"])
 def test_an_absolute_path_with_dots_or_links_in_it_is_usable(tmp_path, option):
     """`trainer.output_dir=$PWD/../runs`: every rollout failed, and the run ended with the adapter it started from."""
     from hermit.trainer.trainer import Trainer
     disk, project = tmp_path / "disk", tmp_path / "project"
     for folder in (project, tmp_path / "data", *(disk / name for name in ("project", "data", "runs"))):
         folder.mkdir(parents=True)
-    for name, target in (("entry", "project"), ("data-link", "data"), ("runs-link", "runs")):
-        (tmp_path / name).symlink_to(disk / target)
+    for name, target in (("entry", "disk/project"), ("data-link", "disk/data"), ("runs-link", "disk/runs"),
+                         ("volume", "disk"), ("twice", "volume/data")):
+        (tmp_path / name).symlink_to(tmp_path / target)
     key, _, value = option.format(tmp_path).partition("=")
     given = yaml.safe_load(value)
     overrides = {"trainer.output_dir": str(tmp_path / "runs"), "trainer.epochs": 1, key: given}
@@ -1254,28 +1273,44 @@ def test_an_absolute_path_with_dots_or_links_in_it_is_usable(tmp_path, option):
 
 
 @mac
-def test_a_link_to_a_writable_path_cannot_be_replaced_from_inside(tmp_path):
-    """The next call would be granted what it then leads to."""
-    (tmp_path / "disk").mkdir()
-    (tmp_path / "work").mkdir()
-    link = tmp_path / "work/data"
-    link.symlink_to(tmp_path / "disk")
+def test_a_grant_in_a_writable_directory_cannot_be_replaced_from_inside(tmp_path):
+    """Each call resolves the grants again: the next one would be granted what the link left there leads to."""
+    work = tmp_path / "work"
+    for folder in (tmp_path / "disk/data", work / "read"):
+        folder.mkdir(parents=True)
+    (work / "read.txt").write_text("before")
+    (work / "volume").symlink_to(tmp_path / "disk")
+    (work / "write").symlink_to("volume/data")                        # through a second link
+    names = ["read", "read.txt", "volume", "write"]
+    box = Sandbox(env_allow=[], readable=[work / "read", work / "read.txt"], writable=[work / "write"])
     assert _confined(tmp_path, """
 import os, sys
-link = sys.argv[1]
-open(link + "/written", "w").close()
-for change in (lambda: os.unlink(link), lambda: os.rename(link, link + "2")):
-    try:
-        change()
-    except PermissionError:
-        print("refused")
-""", link, writable=[tmp_path / "work"], box=Sandbox(env_allow=[], writable=[link])).split() == ["refused"] * 2
-    assert link.is_symlink() and (tmp_path / "disk/written").exists()
-    replaced = tmp_path / "replaced"
-    replaced.mkdir()
-    box = Sandbox(env_allow=[], writable=[replaced])
-    replaced.rmdir()
-    replaced.symlink_to(tmp_path / "disk")
+for name in sys.argv[1:]:
+    for change in (os.unlink, os.rmdir, lambda name: os.rename(name, name + "2")):
+        try:
+            change(name)
+        except (PermissionError, NotADirectoryError):
+            continue
+        print(name, "replaced")
+open("write/new", "w").close()
+open("read/new", "w").close()
+open("read.txt", "w").write("after")
+""", *names, box=box) == ""
+    assert (tmp_path / "disk/data/new").exists() and (work / "read.txt").read_text() == "after"
+
+
+@mac
+def test_a_writable_directory_is_no_link_but_the_users(tmp_path):
+    root = tmp_path / "root"
+    root.symlink_to(tmp_path / "disk")
+    with pytest.raises(ValueError, match="does not exist"):            # a disk that is not there
+        Sandbox(env_allow=[], writable=[root])
+    root.unlink()
+    root.mkdir()
+    (tmp_path / "disk").mkdir()
+    box = Sandbox(env_allow=[], writable=[root])
+    root.rmdir()
+    root.symlink_to(tmp_path / "disk")
     with pytest.raises(ValueError, match="symbolic link"):
         _confined(tmp_path, "", box=box)
 
