@@ -202,7 +202,7 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     if home and not (box.layout and str(home) == box.layout[1]):
         rw.append(home)
     for path in map(Path, rw):
-        if path.is_symlink():
+        if path.is_symlink() and path not in box._linked:
             raise ValueError(f"Seatbelt writable root is a symbolic link: {path}")
         if not path.exists():
             path.mkdir(parents=True, exist_ok=True)
@@ -222,11 +222,12 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
         if not (env.get("CODEX_CA_CERTIFICATE") or env.get("SSL_CERT_FILE")) and SYSTEM_CA.is_file():
             env["CODEX_CA_CERTIFICATE"] = str(SYSTEM_CA)
     # Resolve grants before compiling. An allowed directory does not grant the targets of links in it.
+    dotted = [p for p in (*ro, *rw) if ".." in Path(p).parts]
     ro = sorted({name for p in ro for name in _names(p)})
     given = [name for p in rw for name in _names(p)]
     rw = sorted({os.path.realpath(p) for p in rw})
     # realpath(3), Node and symlink traversal stat each parent. Never grant directory listings.
-    hops = {Path(h) for p in [*ro, *given] for h in _hops(p)}
+    hops = {Path(h) for p in [*ro, *given, *dotted] for h in _hops(p)}
     parents = {p for path in [*ro, *given, *rw, *hops] for p in Path(path).parents}
     for p in sorted(parents | hops):
         action = "file-read*" if p.is_symlink() else "file-read-metadata"
@@ -257,7 +258,9 @@ def wrap(box, command, env, writable, home, forward, readable, binds, chdir, int
     # Rules name paths. On Linux these are mount points: a writable root stays where it is, and what is covered or
     # read-only in one stays so when a directory above it is renamed. Here a root moved away and replaced by a link
     # would be followed by the host, with the host's rights, and a covered file would be readable under a new name.
+    # A link on the way to a writable root stays too: the next call would be granted what it then leads to.
     fixed = {Path(p).resolve() for p in (*rw, *(b.source for b in named if not b.writable), *hidden, *box.earlier)}
+    fixed |= {Path(h) for p in (*given, *dotted) for h in _hops(p)}
     for p in sorted({q for p in fixed for q in (p, *p.parents) if any(q.is_relative_to(w) for w in rw)}):
         policy.append(f"(deny file-write-create file-write-unlink (literal {_literal(p)}))")
     # clonefile(2) of a directory asks about that directory alone, and copies what is covered in it with the rest
@@ -411,8 +414,8 @@ def stage_module(job, root, grants, logs, hidden):
     # Include every intermediate directory that staging has already created. A grant of
     # agent/ also covers agent/nested/helper.py, even though agent/nested/ is a real directory here.
     staged = {ancestor for folder in dirs for ancestor in (folder, *folder.parents)}
-    for path in (Path(os.path.normpath(p)) for p in grants):       # `..` names nothing in the mirror
-        if not path.is_absolute() or path == src or not path.exists():
+    for path in sorted({Path(name) for p in grants for name in _names(p)}):          # a directory before what is in it
+        if path == src or not path.exists():
             continue
         names = [path]
         if path in staged:

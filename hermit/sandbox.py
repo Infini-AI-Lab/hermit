@@ -517,8 +517,10 @@ def _names(path) -> list[str]:
     """The names a path is bound under inside: as given (absolute, symlinks kept) and resolved, when they differ.
     A program that was told the given name finds it (a venv under a linked ~/.cache looks for its site-packages by
     the venv's own path), and one that resolved it first finds it too."""
-    given = os.path.abspath(os.path.expanduser(str(path)))
-    real = os.path.realpath(given)
+    path = os.path.expanduser(str(path))
+    given, real = os.path.abspath(path), os.path.realpath(path)
+    if ".." in path and os.path.realpath(given) != real:       # after a link, `..` leads out of what it points to
+        given = real
     return [given] if real == given else [given, real]
 
 
@@ -1119,6 +1121,7 @@ class Sandbox:
         self.backend = resolve_backend(self.backend)
         self._native = None
         self._mounts = {}  # Seatbelt workspace aliases still in use, by per-launch profile
+        self._linked = {p for p in map(Path, self.writable) if p.is_symlink()}     # by the user, before any command ran
         self.network, _ = network_mode(self.network)
         if self.enforce not in ("required", "best_effort"):
             raise ValueError("sandbox.enforce must be required or best_effort")

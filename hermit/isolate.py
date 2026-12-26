@@ -600,8 +600,8 @@ class SandboxedAgent:
         if self.sandbox.backend == "seatbelt":
             # A granted code directory may contain .logs from previous runs. The staged entry
             # point gets the current call's logs through its private alias.
-            self.sandbox.earlier.extend(p for p in self.logs
-                                        if any(p.is_relative_to(r) for r in [*self.spec.read, *self.spec.write]))
+            granted = [Path(p).resolve() for p in (*self.spec.read, *self.spec.write)]
+            self.sandbox.earlier.extend(p for p in self.logs if any(p.is_relative_to(g) for g in granted))
         # What the config declares (not the CLI's installation), searched again for run records before calls.
         self._recheck = Recheck([*self.spec.read, *self.spec.write])
 

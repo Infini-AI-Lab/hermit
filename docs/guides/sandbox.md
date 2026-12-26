@@ -89,10 +89,11 @@ A process already in a Seatbelt sandbox may be unable to start another profile.
   devices is refused when it starts. MWM's fixed mounts, Linux-specific verifier scripts and integrations requiring
   nested confinement (including login plans) still require Linux.
 - Not available inside: a server on a loopback port of its own choice (a client of it could reach the host's services
-  too), pseudo-terminals, account lookups (`whoami`, `getpwuid`, `rsync -a`), set-user-ID programs (`ps`), `nohup`,
-  file-change notifications (node's `fs.watch`), Xcode's own toolchain, programs that write to `/tmp` whatever
-  `TMPDIR` says (`ed`, `diff <(a) <(b)`), and a script without a `#!` line run by its path from zsh (`sh run.sh`
-  works). The Command Line Tools (`git`, `make`, `clang`) are, where installed, whether or not Xcode is.
+  too), pseudo-terminals, programs that control their terminal (a Python prompt, `less`), account lookups (`whoami`,
+  `getpwuid`, `rsync -a`), set-user-ID programs (`ps`), `nohup`, file-change notifications (node's `fs.watch`),
+  Xcode's own toolchain, programs that write to `/tmp` whatever `TMPDIR` says (`ed`, `diff <(a) <(b)`), and a script
+  without a `#!` line run by its path from zsh (`sh run.sh` works). The Command Line Tools (`git`, `make`, `clang`)
+  are, where installed, whether or not Xcode is.
 
 ## How one Linux sandbox is built
 

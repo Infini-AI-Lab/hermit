@@ -1086,7 +1086,8 @@ print(os.getpid(), child.pid, flush=True)
 time.sleep(15)
 """], writable=[tmp_path], home=tmp_path, chdir=tmp_path)
         shell = """
-import fcntl, json, subprocess, sys, termios
+import fcntl, json, signal, subprocess, sys, termios
+signal.signal(signal.SIGINT, signal.default_int_handler)
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 subprocess.run(json.loads(sys.argv[1]))
 """
@@ -1169,16 +1170,22 @@ time.sleep(15)
 
 
 @mac
-@pytest.mark.parametrize("grant, mode", [("read", "shared"), ("read", "separate"), ("write", "shared")])
-def test_a_grant_of_the_agents_folder_keeps_this_calls_logs_and_no_others(tmp_path, grant, mode):
+@pytest.mark.parametrize("grant, mode, folder", [
+    ("read", "shared", "."), ("read", "separate", "."), ("write", "shared", "."),
+    ("read", "shared", "{}/link"), ("read", "shared", "{}/project/../project"),
+    ("write", "shared", "{}/link/../project")])
+def test_a_grant_of_the_agents_folder_keeps_this_calls_logs_and_no_others(tmp_path, grant, mode, folder):
     """The agent file beside the config: the call's own directory lies in the .logs it may not read or replace. Its
     judge reads the call's log."""
     project = tmp_path / "project"
     project.mkdir()
+    (tmp_path / "link").symlink_to(project)
     config = make_sandboxed_task(project)
+    (project / "beside.py").touch()
     (project / "pipeline.py").write_text("""
 import os
 from pathlib import Path
+import beside
 from hermit.task import RunOutput
 
 def run(task, adapter):
@@ -1200,7 +1207,8 @@ def judge(task, out):
     return {"score": float(Path(out.log).read_text() == "this call")}
 """)
     config = Config.load(config, [
-        "agent.name=pipeline.py:run", f"environment.{grant}=['.']", f"trainer.output_dir={tmp_path / 'runs'}",
+        "agent.name=pipeline.py:run", f"environment.{grant}=['{folder.format(tmp_path)}']",
+        f"trainer.output_dir={tmp_path / 'runs'}",
         "judge.name=judge", f"judge.mode={mode}", *(["judge.collect=['logs']"] if mode == "separate" else []),
         *(f"{key}={tmp_path / name}" for key, name in moved.items())])
     agent = SandboxedAgent(config, "eval", records=None)
@@ -1218,18 +1226,58 @@ def judge(task, out):
 
 
 @mac
-@pytest.mark.parametrize("option", ["trainer.output_dir={}/../runs", "environment.write=['{}/../data']"])
-def test_an_absolute_path_with_dots_in_it_is_usable(tmp_path, option):
+@pytest.mark.parametrize("option", [
+    "trainer.output_dir={}/project/../runs", "trainer.output_dir={}/entry/../runs", "trainer.output_dir={}/runs-link",
+    "environment.write=['{}/project/../data']", "environment.write=['{}/entry/../data']",
+    "environment.write=['{}/data-link']"])
+def test_an_absolute_path_with_dots_or_links_in_it_is_usable(tmp_path, option):
     """`trainer.output_dir=$PWD/../runs`: every rollout failed, and the run ended with the adapter it started from."""
     from hermit.trainer.trainer import Trainer
-    project = tmp_path / "project"
-    project.mkdir()
-    (tmp_path / "data").mkdir()
-    config = Config.load(make_sandboxed_task(project), [f"trainer.output_dir={tmp_path / 'runs'}", "trainer.epochs=1",
-                                                        option.format(project)])
+    disk, project = tmp_path / "disk", tmp_path / "project"
+    for folder in (project, tmp_path / "data", *(disk / name for name in ("project", "data", "runs"))):
+        folder.mkdir(parents=True)
+    for name, target in (("entry", "project"), ("data-link", "data"), ("runs-link", "runs")):
+        (tmp_path / name).symlink_to(disk / target)
+    key, _, value = option.format(tmp_path).partition("=")
+    given = yaml.safe_load(value)
+    overrides = {"trainer.output_dir": str(tmp_path / "runs"), "trainer.epochs": 1, key: given}
+    config = Config.load(make_sandboxed_task(project), [f"{k}={v}" for k, v in overrides.items()])
+    if key == "environment.write":
+        pipeline = project / "agent/pipeline.py"
+        pipeline.write_text(pipeline.read_text().replace(
+            "    return", f"    (Path({given[0]!r}) / task['id']).write_text(answer)\n    return"))
     Trainer(config, log=lambda *_: None).train()
-    learned = tmp_path / "runs/toy-run/learning_material/step_0002/summary.json"
+    learned = Path(overrides["trainer.output_dir"]) / "toy-run/learning_material/step_0002/summary.json"
     assert json.loads(learned.read_text())["mean_score"] == 1.0
+    if key == "environment.write":
+        assert len(os.listdir(given[0])) == 6
+
+
+@mac
+def test_a_link_to_a_writable_path_cannot_be_replaced_from_inside(tmp_path):
+    """The next call would be granted what it then leads to."""
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "work").mkdir()
+    link = tmp_path / "work/data"
+    link.symlink_to(tmp_path / "disk")
+    assert _confined(tmp_path, """
+import os, sys
+link = sys.argv[1]
+open(link + "/written", "w").close()
+for change in (lambda: os.unlink(link), lambda: os.rename(link, link + "2")):
+    try:
+        change()
+    except PermissionError:
+        print("refused")
+""", link, writable=[tmp_path / "work"], box=Sandbox(env_allow=[], writable=[link])).split() == ["refused"] * 2
+    assert link.is_symlink() and (tmp_path / "disk/written").exists()
+    replaced = tmp_path / "replaced"
+    replaced.mkdir()
+    box = Sandbox(env_allow=[], writable=[replaced])
+    replaced.rmdir()
+    replaced.symlink_to(tmp_path / "disk")
+    with pytest.raises(ValueError, match="symbolic link"):
+        _confined(tmp_path, "", box=box)
 
 
 @mac
