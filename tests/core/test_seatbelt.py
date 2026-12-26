@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import termios
 import threading
 import time
 
@@ -1035,13 +1036,18 @@ def run(task, adapter):
     subprocess.run(["/bin/sh", "-c", beat % "beat"])
 """)
     launcher = subprocess.Popen([sys.executable, "-c", """
-import signal, sys
+import signal, sys, tempfile
 from pathlib import Path
 from hermit.config import Config
 from hermit.isolate import SandboxedAgent
 signal.signal(signal.SIGINT, signal.default_int_handler)
+mkdtemp = tempfile.mkdtemp
+def told(*args, **kwargs):
+    print(path := mkdtemp(*args, **kwargs), flush=True)
+    return path
+tempfile.mkdtemp = told
 SandboxedAgent(Config.load(Path(sys.argv[1]), []), "rollout", records=None)({"id": "t"}, None)
-""", str(tmp_path / "run.yaml")], start_new_session=True, stderr=subprocess.DEVNULL)
+""", str(tmp_path / "run.yaml")], start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         for _ in range(200):
             if len(beats := list(tmp_path.glob(".logs/rollout/*/home/*beat"))) == 2:
@@ -1059,6 +1065,51 @@ SandboxedAgent(Config.load(Path(sys.argv[1]), []), "rollout", records=None)({"id
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(launcher.pid, signal.SIGKILL)
+        for left in launcher.communicate()[0].splitlines():     # a killed process removes no temporary directory
+            shutil.rmtree(left, ignore_errors=True)
+
+
+@mac
+def test_a_command_reads_the_terminal_it_was_started_in_and_ends_with_ctrl_c(tmp_path):
+    """As `python -m hermit.sandbox SPEC -- COMMAND` in a shell. A background process group stops at its first read."""
+    box = Sandbox(env_allow=[])
+    host, terminal = os.openpty()
+    settings = termios.tcgetattr(terminal)
+    settings[3] &= ~termios.ECHO                                # nobody reads it, and an exit would wait for that
+    termios.tcsetattr(terminal, termios.TCSANOW, settings)
+    try:
+        args, env = box.wrap([sys.executable, "-c", """
+import os, subprocess, sys, time
+print("got", input(), flush=True)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"], start_new_session=True)
+print(os.getpid(), child.pid, flush=True)
+time.sleep(15)
+"""], writable=[tmp_path], home=tmp_path, chdir=tmp_path)
+        shell = """
+import fcntl, json, subprocess, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+subprocess.run(json.loads(sys.argv[1]))
+"""
+        with subprocess.Popen([sys.executable, "-c", shell, json.dumps(args)], env=env, start_new_session=True,
+                              stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as run:
+            stop = threading.Timer(10, os.killpg, (run.pid, signal.SIGKILL))
+            stop.start()
+            os.write(host, b"hello\n")
+            assert run.stdout.readline() == "got hello\n"
+            pids = run.stdout.readline().split()
+            assert len(pids) == 2
+            os.write(host, b"\x03")
+            run.wait(5)
+            stop.cancel()
+        for _ in range(60):
+            if subprocess.run(["/bin/ps", "-p", ",".join(pids)], capture_output=True).returncode:
+                return
+            time.sleep(0.05)
+        raise AssertionError("still running")
+    finally:
+        os.close(host)
+        os.close(terminal)
+        box.close()
 
 
 @mac
@@ -1164,6 +1215,21 @@ def judge(task, out):
         assert judge(task, out)["score"] == 1.0
     finally:
         agent.close()
+
+
+@mac
+@pytest.mark.parametrize("option", ["trainer.output_dir={}/../runs", "environment.write=['{}/../data']"])
+def test_an_absolute_path_with_dots_in_it_is_usable(tmp_path, option):
+    """`trainer.output_dir=$PWD/../runs`: every rollout failed, and the run ended with the adapter it started from."""
+    from hermit.trainer.trainer import Trainer
+    project = tmp_path / "project"
+    project.mkdir()
+    (tmp_path / "data").mkdir()
+    config = Config.load(make_sandboxed_task(project), [f"trainer.output_dir={tmp_path / 'runs'}", "trainer.epochs=1",
+                                                        option.format(project)])
+    Trainer(config, log=lambda *_: None).train()
+    learned = tmp_path / "runs/toy-run/learning_material/step_0002/summary.json"
+    assert json.loads(learned.read_text())["mean_score"] == 1.0
 
 
 @mac

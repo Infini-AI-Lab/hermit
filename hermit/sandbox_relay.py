@@ -126,8 +126,9 @@ def _report(sock_path: str, result: dict) -> None:
 
 def end_with_launcher() -> None:
     """What `--die-with-parent` and the PID namespace do on Linux, for a macOS command (this process, once it execs).
-    It gets a process group of its own, and a watcher outside it that kills every process of the sandbox when the
-    launcher is gone or the command has ended. A sentinel stays in the launcher's group: what ends that group (Ctrl-C
+    It gets a process group of its own (a background one could not read its terminal: there it stays in the launcher's),
+    and a watcher outside it that kills every process of the sandbox when the launcher is gone or the command has
+    ended. A sentinel stays in the launcher's group: what ends that group (Ctrl-C
     in a terminal, a kill) ends it, and the watcher sees its socket close. A command the launcher gave a session needs
     none: such a signal is the launcher's to send, and gives the command the time it takes to end."""
     launcher, group, command = os.getppid(), os.getpgrp(), os.getpid()
@@ -135,7 +136,7 @@ def end_with_launcher() -> None:
         raise SystemExit("sandbox_relay: the process that launched it has ended")
     confined = _asked(launcher) is PermissionError       # the policy lets a signal reach this sandbox's own only
     session = group == command
-    if not session:
+    if not session and not os.isatty(0):
         os.setpgid(0, 0)
     child = os.fork()
     if child:

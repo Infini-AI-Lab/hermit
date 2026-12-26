@@ -413,7 +413,7 @@ def _log_binds(work: Path, logs: list[Path], own: list[Path], existing: bool = F
 def _run_worker(box: Sandbox, job: dict, work: Path, *, home: Path, readable=(), writable=(), env=None,
                 keep=(), forward=(), timeout: float | None = None, binds=()) -> dict:
     """Run worker.py in the sandbox with `job`; return its payload, or raise with what it left behind. After
-    `timeout` seconds the worker is stopped (a PID namespace on Linux, a process group on macOS)."""
+    `timeout` seconds the worker is stopped, and with it every process of its sandbox."""
     if box.backend == "seatbelt" and box.confines():
         from hermit.seatbelt import worker_view
         env = dict(env or framework_env())

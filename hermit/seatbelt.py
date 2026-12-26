@@ -411,7 +411,7 @@ def stage_module(job, root, grants, logs, hidden):
     # Include every intermediate directory that staging has already created. A grant of
     # agent/ also covers agent/nested/helper.py, even though agent/nested/ is a real directory here.
     staged = {ancestor for folder in dirs for ancestor in (folder, *folder.parents)}
-    for path in map(Path, grants):
+    for path in (Path(os.path.normpath(p)) for p in grants):       # `..` names nothing in the mirror
         if not path.is_absolute() or path == src or not path.exists():
             continue
         names = [path]
