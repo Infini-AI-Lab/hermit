@@ -11,14 +11,15 @@ from examples.harvey_lab.utils.prepare import (
 )
 
 WEIGHTS = {"train": 2, "val": 1, "test": 7}
+Files = tuple[tuple[str, str], ...]     # a task's input files, sorted: relative path and Git blob
 
 
 def area(name: str) -> str:
     return name.split("/", 1)[0]
 
 
-def catalog(root: Path) -> dict[str, str]:
-    """Check every config against the pinned tree and identify identical input trees by relative path and blob."""
+def catalog(root: Path) -> dict[str, Files]:
+    """Check every config against the pinned tree and list each task's input files."""
     index = checkout_index(root)
     configs = {path.removesuffix("/task.json") for path in index if path.endswith("/task.json")}
     source = root / "tasks"
@@ -37,8 +38,7 @@ def catalog(root: Path) -> dict[str, str]:
         else:
             continue
         documents[prefix].append((relative, blob))
-    fingerprints = {prefix: hashlib.sha256(json.dumps(sorted(items)).encode()).hexdigest()
-                    for prefix, items in documents.items()}
+    trees = {prefix: tuple(sorted(items)) for prefix, items in documents.items()}
     result = {}
     for name in sorted(found):
         path = name + "/task.json"
@@ -46,12 +46,13 @@ def catalog(root: Path) -> dict[str, str]:
         check_blob(raw, index[path], path)
         task = json.loads(raw)
         validate(task, name)
-        result[name] = fingerprints[document_root(name, task)]
+        result[name] = trees[document_root(name, task)]
     return result
 
 
-def families(inputs: dict[str, str]) -> dict[str, str]:
-    """Connected components: scenario siblings and identical input sets, even across practice areas."""
+def families(inputs: dict[str, Files], *, any_file: bool = False) -> dict[str, str]:
+    """Connected components: scenario siblings and identical input sets, even across practice areas. `any_file` also
+    connects tasks with any file in common; `sample` does not use it, since that would change the locked splits."""
     parent = {name: name for name in inputs}
 
     def representative(name):
@@ -62,14 +63,17 @@ def families(inputs: dict[str, str]) -> dict[str, str]:
 
     first = {}
     for name in sorted(inputs):
-        for key in (("scenario", re.sub(r"/scenario-[0-9]+$", "", name)), ("inputs", inputs[name])):
+        keys = [("scenario", re.sub(r"/scenario-[0-9]+$", "", name)), ("inputs", inputs[name])]
+        if any_file and keys[1] not in first:
+            keys += [("file", blob) for _, blob in inputs[name]]
+        for key in keys:
             left = representative(name)
             right = representative(first.setdefault(key, name))
             parent[max(left, right)] = min(left, right)
     return {name: representative(name) for name in inputs}
 
 
-def sample(inputs: dict[str, str], size: int, seed: int = 42) -> dict[str, list[str]]:
+def sample(inputs: dict[str, Files], size: int, seed: int = 42) -> dict[str, list[str]]:
     """Largest-remainder area quotas, then pack sampled families by decreasing size and area deficit."""
     total = len(inputs)
     if not 0 < size <= total or size % 10:
@@ -114,11 +118,20 @@ def sample(inputs: dict[str, str], size: int, seed: int = 42) -> dict[str, list[
     return {key: sorted(names) for key, names in splits.items()}
 
 
-def manifests(splits: dict[str, list[str]]) -> dict[str, bytes]:
+def coverage(inputs: dict[str, Files], splits: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The whole benchmark, and what an adapter trained on the sample can be scored on: every task that no scenario
+    and no input file connects to its training and validation tasks."""
+    family = families(inputs, any_file=True)
+    seen = {family[name] for key in ("train", "val") for name in splits[key]}
+    return {"all": sorted(inputs), "heldout": sorted(name for name in inputs if family[name] not in seen)}
+
+
+def manifests(splits: dict[str, list[str]], full: dict[str, list[str]] | None = None) -> dict[str, bytes]:
     selected = sorted(name for names in splits.values() for name in names)
-    if len(set(map(task_id, selected))) != len(selected):
-        raise ValueError("duplicate task ID")
-    lists = {key: sorted(map(task_id, names)) for key, names in splits.items()}
+    lists = {key: sorted(map(task_id, names)) for key, names in {**splits, **(full or {})}.items()}
+    for names in (selected, (full or {}).get("all", [])):
+        if len(set(map(task_id, names))) != len(names):
+            raise ValueError("duplicate task ID")
     lists["selected"] = selected
     return {key + ".txt": ("\n".join(names) + "\n").encode() for key, names in lists.items()}
 
@@ -133,7 +146,8 @@ def main():
         parser.error("custom sizes require --out")
     inputs = catalog(args.root)
     splits = sample(inputs, args.size, LOCK["seed"])
-    files = manifests(splits)
+    full = coverage(inputs, splits)
+    files = manifests(splits, full)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     if args.size == LOCK["sample_size"] and hashes != LOCK["split_sha256"]:
         raise ValueError("generated splits differ from dataset.lock")
@@ -144,7 +158,7 @@ def main():
             (args.out / name).write_bytes(data)
         elif (HERE / "splits" / name).read_bytes() != data:
             raise ValueError(f"split differs from locked selection: {name}")
-    print(json.dumps({key: len(names) for key, names in splits.items()}))
+    print(json.dumps({key: len(names) for key, names in {**splits, **full}.items()}))
 
 
 if __name__ == "__main__":

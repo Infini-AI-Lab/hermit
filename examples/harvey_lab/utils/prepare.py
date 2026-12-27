@@ -133,7 +133,7 @@ def check_readable(path: Path) -> None:
 
 
 def grading_seconds(calls: int, parallel: int) -> int:
-    """Half an hour, or a minute a judge call when a large rubric needs longer (up to 504 criteria)."""
+    """Half an hour, or a minute a judge call when a large rubric needs longer (up to 1,114 criteria)."""
     return max(1800, 60 * calls // parallel)
 
 
@@ -281,7 +281,8 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--out", type=Path, default=HERE / "tasks")
     parser.add_argument("--selection", type=Path, help="selected.txt containing original LAB IDs")
-    parser.add_argument("--profile", choices=PROFILES, help="generate a local Docker runtime with read-only mounts")
+    parser.add_argument("--profile", choices=PROFILES, help="generate a local Docker runtime with read-only mounts; "
+                        "without it each task gets its own copy of its documents (about 130 GB for all tasks)")
     parser.add_argument("--judge", choices=("single", "dual", "subscription"), help="install private LAB verifier")
     parser.add_argument("--snapshot", action="store_true", help="skip Git revision check for verified exports")
     args = parser.parse_args()

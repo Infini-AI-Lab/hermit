@@ -168,8 +168,10 @@ Changes are grouped by software version. Entries under Unreleased describe work 
 - SHE: `use_task_info`, `evolve_request_max_chars`, `patch_retries`, `auditor.reuse_verdicts` and `stop_on_outage` (a round
   in which most TRAIN episodes failed ends the search instead of reaching its selector), all off by default.
 
-- [Harvey LAB](docs/recipes/harvey_lab.md) adds a reproducible 300-task legal benchmark subset,
-  Codex and Claude Code baselines, and separate Harbor verification with LAB v1.4.0 rubric grading.
+- [Harvey LAB](docs/recipes/harvey_lab.md) adds the legal benchmark's 2,010 tasks, a reproducible 300-task subset
+  of them with training, validation and test splits, Codex and Claude Code baselines, and separate Harbor
+  verification with LAB v1.4.0 rubric grading. `utils/splits/heldout.txt` lists the 1,856 tasks an adapter trained
+  on the subset can be evaluated on.
 
 - RAX ([arXiv:2610.22496](https://arxiv.org/abs/2610.22496), `docs/methods/rax.md`): the `rax` template (RAX's skill
   library: `INDEX.md` and `skills/<slug>/` with `SKILL.md`, `code/` and `evidence/`, checked by RAX's own

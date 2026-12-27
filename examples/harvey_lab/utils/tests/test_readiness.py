@@ -38,5 +38,6 @@ def test_pinned_workload():
     if not os.getenv("HARVEY_LAB_METADATA"):
         pytest.skip("requires pinned metadata checkout")
     result = list(workload(Path(os.environ["HARVEY_LAB_METADATA"])))
-    assert [(r["tasks"], r["single"], r["dual"]) for r in result] == [
-        (60, 4087, 8174), (30, 1583, 3166), (210, 11672, 23344)]
+    assert [(r["split"], r["tasks"], r["single"], r["dual"]) for r in result] == [
+        ("train", 60, 4087, 8174), ("val", 30, 1583, 3166), ("test", 210, 11672, 23344),
+        ("all", 2010, 114394, 228788), ("heldout", 1856, 104174, 208348)]

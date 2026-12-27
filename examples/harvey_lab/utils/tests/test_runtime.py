@@ -60,6 +60,7 @@ def test_documents_the_containers_agent_cannot_read_are_refused(tmp_path, hidden
 
 
 @pytest.mark.parametrize("criteria, judge, seconds", [(55, "dual", 1800), (504, "single", 5040), (504, "dual", 10080),
+                                                      (1114, "single", 11140), (1114, "dual", 22280),
                                                       (504, "subscription", 1800)])
 def test_a_large_rubric_gets_the_time_its_judge_calls_need(tmp_path, criteria, judge, seconds):
     source = small_matter(tmp_path / "lab", criteria)

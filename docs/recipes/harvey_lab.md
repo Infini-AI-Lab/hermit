@@ -32,6 +32,12 @@ following command evaluates **all 210 test tasks** without an adapter.
 hermit eval --config examples/harvey_lab/baseline/codex.yaml --adapter none
 ```
 
+The full benchmark is all 2,010 matters, listed in `utils/splits/all.txt`. The
+[README](https://github.com/Infini-AI-Lab/hermit/tree/main/examples/harvey_lab#full-benchmark)
+shows how to fetch and prepare them, and what a run costs. Its score is a separate result from
+the subset's. An adapter trained on the subset is evaluated on `utils/splits/heldout.txt`, the
+1,856 matters that share no scenario or input file with its training and validation tasks.
+
 For Claude Code, prepare the Claude profile and use `baseline/claude.yaml` in the
 same example. Keep raw trials and verifier data private. Summarize one grading
 protocol at a time with `python -m examples.harvey_lab.utils.metrics /path/to/results.jsonl`.
