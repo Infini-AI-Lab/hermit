@@ -77,7 +77,9 @@ class _Listener(socketserver.ThreadingUnixStreamServer):
 
 
 @contextmanager
-def serve(adapter, records):
+def serve(adapter, records, loopback=()):
+    """The adapter's server and renderer for one worker. `loopback`: the environment variables that name the loopback
+    services its tools may reach."""
     from hermit.sandbox import Sandbox, run_in_strict_sandbox, sandbox_fault
 
     root = Path(adapter).resolve()
@@ -103,7 +105,7 @@ def serve(adapter, records):
                                 raise ToolError(result.stderr[-1500:])
                             answer = json.loads(result.stdout)
                         elif op == "open" and server is None:
-                            box = Sandbox(role="adapter", env_allow=[], record_dir=records)
+                            box = Sandbox(role="adapter", env_allow=list(loopback), record_dir=records)
                             stack.callback(box.close)
                             server = SandboxedServer(box, root, deployment=req.get("deployment"), watch=listener.watch)
                             stack.callback(server.close)

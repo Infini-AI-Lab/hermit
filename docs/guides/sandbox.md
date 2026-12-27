@@ -58,19 +58,44 @@ A process already in a Seatbelt sandbox may be unable to start another profile.
   `CODEX_CA_CERTIFICATE` and `SSL_CERT_FILE` overrides. A custom bundle outside the readable paths needs a
   separate read grant. TLS verification stays enabled.
 - The learner uses a private directory with the same relative names as the Linux workspace. Use the paths in
-  `HA_CONTEXT` or the prompt. Aliases are symbolic links, so tools walking a directory may need to follow them.
+  `HA_CONTEXT` or the prompt. Each name is a symbolic link, which a recursive search does not enter by itself: end
+  the path with a slash (`find material/current/`) or follow links (`find -L`, `grep -rS`, `rg --follow`). A CLI
+  learner's prompt says so.
+  A task's data mounted in an Acting Agent's workspace is a link too.
   The original authorized paths remain accessible. macOS cannot mount a directory at an arbitrary absolute path.
+- A writable directory cannot be renamed or replaced from inside, nor can a directory in it that holds something
+  hidden, read-only or granted by itself. A file granted by itself in a writable directory can be edited in place but
+  not replaced, which `sed -i`, `git stash` and editors that save by renaming do: grant the directory alone. A
+  directory that holds something hidden cannot be cloned (`cp -c`).
 - In isolated mode only the declared loopback ports and framework sockets are reachable. The host's allowlist
   proxy mediates access to model providers. The Trainer starts adapter servers separately and gives the worker
   a per-call Unix socket for that frozen adapter. A worker cannot add evidence or learning-material paths.
+  A worker with an adapter may also listen on eight loopback ports, chosen for the call, where a CLI agent's adapter
+  tools are served, one a session (`tool_ports` in the launch record).
+- `environment.network: public` opens IP addresses and name resolution, not the host's Unix sockets (Docker's, the
+  ssh agent's). The system's certificate service, which fetches URLs on a caller's behalf, is open there only: under
+  the other modes a program that verifies TLS through it (Go's default on macOS) cannot, and one that reads a CA file
+  (Python, Node, curl, Codex, Claude Code) can.
+- Codex's own command sandbox is a second Seatbelt profile, which macOS refuses, so Hermit's sandbox is the only one:
+  Codex sessions run with `danger-full-access` inside it by default. A `codex_sandbox` set to `read-only` or
+  `workspace-write` is kept, and every shell command of that session then fails.
 - Python judges support shared and collected workspaces. Portable shell verifiers can use `$HERMIT_TESTS` and
   `$HERMIT_VERIFIER_LOGS` with Linux defaults `/tests` and `/logs/verifier`. A separate judge receives rewritten
   workspace paths in structured output. Absolute paths embedded in file contents stay unchanged.
-- Seatbelt has no Linux PID or mount namespace. Hermit restricts process inspection and signalling and uses
-  process groups for worker cleanup. Detached processes can outlive the group. Treat in-process Python as trusted.
-  CPU and file size limits are per process. Requests for `memory_mb`, NVIDIA devices or remapped socket ports are
-  refused. MWM's fixed mounts, Linux-specific verifier scripts and integrations requiring nested confinement
-  (including some CLI command sandboxes and login plans) still require Linux.
+- Seatbelt has no Linux PID or mount namespace. Hermit restricts process inspection and signalling to the launch's
+  own processes. All of them are killed when its command ends, when the process that launched it is gone, and on
+  Ctrl-C, by a process of the sandbox: a command that kills that one first can leave others behind. The names of
+  POSIX shared memory are the machine's, so one call can leave data there for another. Treat in-process Python as
+  trusted.
+- CPU and file size limits are per process. A run that asks for `memory_mb` (as `examples/web` does) or NVIDIA
+  devices is refused when it starts. MWM's fixed mounts, Linux-specific verifier scripts and integrations requiring
+  nested confinement (including login plans) still require Linux.
+- Not available inside: a server on a loopback port of its own choice (a client of it could reach the host's services
+  too), pseudo-terminals, programs that control their terminal (a Python prompt, `less`), account lookups (`whoami`,
+  `getpwuid`, `rsync -a`), set-user-ID programs (`ps`), `nohup`, file-change notifications (node's `fs.watch`),
+  Xcode's own toolchain, programs that write to `/tmp` whatever `TMPDIR` says (`ed`, `diff <(a) <(b)`), and a script
+  without a `#!` line run by its path from zsh (`sh run.sh` works). The Command Line Tools (`git`, `make`, `clang`)
+  are, where installed, whether or not Xcode is.
 
 ## How one Linux sandbox is built
 

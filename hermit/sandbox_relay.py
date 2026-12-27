@@ -16,14 +16,18 @@ Standard library only: it runs under whatever Python the sandbox shows.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
 import resource
+import select
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
 
 OUTSIDE = (("1.1.1.1", 443), ("8.8.8.8", 53))
 FAILED = 97          # exit code when the isolation check fails
@@ -122,6 +126,105 @@ def _report(sock_path: str, result: dict) -> None:
         pass                  # the host stops listening after one report; a missing report is itself recorded
 
 
+def end_with_launcher() -> None:
+    """What `--die-with-parent` and the PID namespace do on Linux, for a macOS command (this process, once it execs).
+    It gets a process group of its own (a background one could not read its terminal: there it stays in the launcher's),
+    and a watcher outside it that kills every process of the sandbox when the launcher is gone or the command has
+    ended. A sentinel stays in the launcher's group: what ends that group (Ctrl-C
+    in a terminal, a kill) ends it, and the watcher sees its socket close. A command the launcher gave a session needs
+    none: such a signal is the launcher's to send, and gives the command the time it takes to end."""
+    began, launcher, group, command = time.monotonic(), os.getppid(), os.getpgrp(), os.getpid()
+    if launcher == 1:
+        raise SystemExit("sandbox_relay: the process that launched it has ended")
+    confined = _asked(launcher) is PermissionError       # the policy lets a signal reach this sandbox's own only
+    session = group == command
+    if not session and not os.isatty(0):
+        os.setpgid(0, 0)
+    child = os.fork()
+    if child:
+        if os.waitpid(child, 0)[1]:
+            raise SystemExit("sandbox_relay: the process that would end the command's could not start")
+        return
+    failed = 1
+    try:                                                 # neither is a child the command could wait for
+        watcher, sentinel = socket.socketpair()
+        if not session and os.fork() == 0:
+            os.setpgid(0, group)
+            _keep_only(sentinel)
+            sentinel.recv(1)                             # until the watcher is gone
+        elif os.fork() == 0:
+            os.setpgid(0, 0)                             # what ends the command's group leaves the watcher its work
+            _keep_only(watcher, *([sentinel] if session else []))
+            _wait_for_an_end(command, launcher, watcher)
+            _end_all(command, confined, began)
+        failed = 0
+    finally:
+        os._exit(failed)
+
+
+def _keep_only(*ends: socket.socket) -> None:
+    """Close every other descriptor: a reader of the command's output waits for the last copy of its pipe."""
+    for fd in map(int, os.listdir("/dev/fd")):
+        if fd not in [end.fileno() for end in ends]:
+            try:
+                os.close(fd)
+            except OSError:
+                pass                                     # the listing's own
+
+
+def _wait_for_an_end(command: int, launcher: int, watcher: socket.socket) -> None:
+    """Until the command, the launcher or the sentinel at the other end of `watcher` is gone."""
+    queue = select.kqueue()                              # told of an exit at once, before the launcher collects it
+    try:
+        queue.control([select.kevent(command, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT),
+                       select.kevent(watcher, select.KQ_FILTER_READ, select.KQ_EV_ADD)], 0)
+    except OSError:
+        return                                           # the command has ended already
+    while not queue.control(None, 1, 0.5) and _asked(launcher) is PermissionError:
+        pass
+
+
+def _asked(pid: int, sig: int = 0):
+    """The error of a signal to a process, or None. The policy refuses one to a live process outside the sandbox
+    (PermissionError); one that has ended, collected by its parent or not, gives another answer."""
+    try:
+        os.kill(pid, sig)
+    except OSError as exc:
+        return type(exc)
+    return None
+
+
+PIDS = 100_000               # macOS numbers processes in order, below this, then from the start again
+
+
+def _numbers(command: int, recent: bool) -> list[int]:
+    """What the processes started since `command` can be numbered. All 100,000 numbers take a Mac 4 s or more to use
+    up, and 30 ms to try: after each of many short commands at once that is more than it can do, and they pile up."""
+    with contextlib.suppress(OSError):                   # no process to be had: every number, then
+        if recent:
+            newest = os.fork()
+            if not newest:
+                os._exit(0)
+            os.waitpid(newest, 0)
+            return [*range(command, newest)] if command < newest else [*range(command, PIDS), *range(2, newest)]
+    return [*range(command, PIDS), *range(2, command)]
+
+
+def _end_all(command: int, confined: bool, began: float) -> None:
+    """Kill the command's group, then every process of the sandbox: one in a session of its own too (a worker's CLI
+    session, its shell commands). The policy hides the list of processes, so each number is tried until none answers
+    that did not before. `confined`: seen to hold, or this would end the user's."""
+    try:
+        os.killpg(command, signal.SIGKILL)
+    except OSError:
+        pass
+    ended, new = {os.getpid()}, confined
+    while new:
+        new = {pid for pid in _numbers(command, recent=time.monotonic() - began < 2)
+               if pid not in ended and _asked(pid, signal.SIGKILL) is None}
+        ended |= new
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if "--" not in argv:
@@ -170,7 +273,10 @@ def main(argv: list[str] | None = None) -> None:
                 os.symlink(source, target)       # refuses any existing unrelated entry
         if args.cwd:
             os.chdir(args.cwd)
+        end_with_launcher()
         _limiter(limits)()
+        for ignored in (signal.SIGPIPE, signal.SIGXFSZ):         # by Python; subprocess restores them, an exec does not
+            signal.signal(ignored, signal.SIG_DFL)
         os.execvpe(command[0], command, os.environ)
     proc = subprocess.Popen(command, close_fds=False, preexec_fn=_limiter(limits) if limits else None)
     # The relay's own copy of a result pipe (a worker's) closes now: only the command holds it.

@@ -209,6 +209,15 @@ def test_paths_are_bound_under_their_given_and_resolved_names(tmp_path, monkeypa
     box.close()
 
 
+def test_dots_after_a_link_lead_out_of_what_it_points_to(tmp_path):
+    """As the kernel follows them. `trainer.output_dir=$PWD/../runs` in a project entered through a link: the runs
+    are made beside the project, and the sandbox was given a directory beside the link."""
+    (tmp_path / "disk/project").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "disk/project")
+    assert sandbox_module._names(tmp_path / "link/../runs") == [os.path.realpath(tmp_path / "disk/runs")]
+    assert sandbox_module._names(tmp_path / "disk/project/../runs")[0] == str(tmp_path / "disk/runs")
+
+
 def _bwrap_works() -> bool:
     if not REAL_WHICH("bwrap"):
         return False

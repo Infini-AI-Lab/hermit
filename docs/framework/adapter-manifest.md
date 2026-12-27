@@ -154,7 +154,7 @@ check: .hermit/check.py:check
 
 Optional. A template's own checker, `file.py:function` with the path relative to the adapter root, loaded from the
 **template root** (not the candidate) and run after the built-in checks: `check(adapter_path) -> list[dict]`, each
-issue `{path, problem}`; a nonempty list rejects the candidate. It runs in a subprocess, 120 seconds, network isolated when bubblewrap is available. See
+issue `{path, problem}`; a nonempty list rejects the candidate. It runs in a subprocess, 120 seconds, network isolated when the native sandbox is available. See
 [Specification check](adapter.md#specification-check).
 
 ## `evolver_tools`

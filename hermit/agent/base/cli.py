@@ -26,7 +26,8 @@ Settings (given once; `configured(...)` for a call's own):
                     refused session's rerun come off its timeout (a caller stopped at that time: a container session's)
   effort            Codex's model_reasoning_effort
   web_search        the CLI's web search, on or off (required: set either way)
-  codex_sandbox     Codex's own sandbox mode (default workspace-write)
+  codex_sandbox     Codex's own sandbox mode (default workspace-write; in the run's sandbox on macOS, which cannot
+                    hold another, danger-full-access)
   permission_mode   Claude Code's (default bypassPermissions)
   shell_env         Codex's shell_environment_policy.inherit for the session's commands (default core: no keys)
   project_doc_max_bytes   Codex's cap on AGENTS.md
@@ -158,7 +159,7 @@ from hermit.agent.base.tool import Tool
 from hermit.agent.base.trajectory import (claude_steps, codex_own_notice, codex_steps, dsh_steps, events, hermes_events,
                                           hermes_steps, mini_swe_agent_steps, opencode_steps, pi_steps)
 from hermit.agent.model.backends import CLAUDE_ENV
-from hermit.sandbox import confined_command
+from hermit.sandbox import confined_command, in_seatbelt
 
 ISOLATIONS = ("none", "sandbox", "container", "remote")
 REMOTE_HOME = "/installed-agent/hermit-home"       # a session's home in a remote environment (a task's Harbor one)
@@ -370,11 +371,11 @@ def _real_dir(path: Path) -> Path:
 
 
 def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url: str | None = None,
-               tools_name: str = "hermit_tools") -> None:
+               tools_name: str = "hermit_tools", variables: dict | None = None) -> None:
     """Codex's home config.toml: no shell snapshot, the session's commands without network and with only the
-    variables `shell_env` lets through (core: no key, no proxy), no approvals, the hosted web search as `web_search`
-    sets it, the roles, Codex's AGENTS.md cap when one is given, with a login the ChatGPT sign-in, and the call's tools
-    as an MCP server whose calls need no approval. The provider settings of a bound backend are in `args`."""
+    variables `shell_env` lets through (core: no key, no proxy) and `variables`, no approvals, the hosted web search as
+    `web_search` sets it, the roles, Codex's AGENTS.md cap when one is given, with a login the ChatGPT sign-in, and the
+    call's tools as an MCP server whose calls need no approval. A bound backend's provider settings are in `args`."""
     import tomllib
     lines = list(CODEX_HOME_SETTINGS)
     if settings.get("project_doc_max_bytes"):
@@ -385,7 +386,8 @@ def write_home(home: Path, settings: dict, roles: Sequence[dict] = (), tools_url
     if roles:
         lines.append("agents.enabled = true")
     lines += ["", "[shell_environment_policy]", f'inherit = "{settings.get("shell_env") or "core"}"',
-              'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]']
+              'exclude = ["*KEY*", "*TOKEN*", "*SECRET*"]',
+              *(f"set.{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in (variables or {}).items())]
     if tools_url:
         lines += ["", f"[mcp_servers.{tools_name}]", f"url = {json.dumps(tools_url)}",
                   'default_tools_approval_mode = "approve"', "tool_timeout_sec = 1800"]
@@ -450,6 +452,10 @@ def notices(backend: str, raw: str) -> str:
 
 
 ARG_MAX = 120_000            # bytes of one command-line argument to stay under (Linux allows 128 KiB per argument)
+# Told to a session at the root of a learner's workspace on macOS, whose directories are links (hermit.seatbelt):
+LINKED_VIEW = ("\n\nEach directory in your working directory is a symbolic link, and a recursive search does not enter "
+               "one by itself: end the path with a slash (`find material/current/`) or follow links (`find -L .`, "
+               "`grep -rS`, `rg --follow`).")
 EFFORTS = {"max": "xhigh"}   # an effort another CLI names (Claude Code's --effort) as Codex's model_reasoning_effort
 
 
@@ -956,6 +962,8 @@ class CliAgent(BaseAgent):
             spell = (lambda text: sandbox.relative(text, binds)) if at_root else \
                 (lambda text: sandbox.translate(text, binds))
             prompt = spell(prompt)
+            if at_root and sandbox.backend == "seatbelt":
+                prompt += LINKED_VIEW
             roles = [{**r, "instructions": spell(str(r.get("instructions", "")))} for r in roles]
         placed: dict[str, str] = {}                     # a mount inside the workspace: bound there, or linked
         server, copied, failed = None, [], True
@@ -1026,6 +1034,7 @@ class CliAgent(BaseAgent):
                                                                if Path(m.target).resolve() == Path(m.source).resolve()],
                                                      binds=binds, chdir=workspace,
                                                      codex_session=self.backend == "codex",
+                                                     outputs=[stream, *filter(None, [s.get("stderr_log")])],
                                                      env_ports=limits.network is None)   # model-only: no more
                     if (limits.hidden or limits.network is not None) and \
                             not confined_command(command):
@@ -1320,7 +1329,13 @@ class Codex(CliAgent):
     turn_done = "turn.completed"
 
     def prepare_home(self, home, roles, tools_url, tools_name):
-        write_home(home, self.settings, roles, tools_url, tools_name)
+        variables = {}
+        if in_seatbelt(getattr(self.environment, "sandbox", None)):
+            # `core` drops what a command needs of the run's sandbox on macOS: where zsh writes a here-document, and
+            # which developer tools /usr/bin/git and cc start (hermit.seatbelt)
+            from hermit.seatbelt import developer_env
+            variables = {"TMPPREFIX": f"{home}/zsh", **developer_env()}
+        write_home(home, self.settings, roles, tools_url, tools_name, variables)
 
     @classmethod
     def user_home(cls) -> Path:
@@ -1374,9 +1389,12 @@ class Codex(CliAgent):
         effort = s.get("effort")
         hooks = self._is_file(workspace / ".codex" / "hooks.json")   # the deployment's hooks, trusted as deployed
         remote = self.environment is not None and self.environment.isolation == "remote"
+        # Codex runs each command in a sandbox of its own, which macOS refuses inside the run's (every command would
+        # fail): there the run's sandbox is the boundary, as it is for Claude Code.
+        bounded = remote or in_seatbelt(getattr(self.environment, "sandbox", None))
         return [str(s.get("bin") or self.program), "exec", "--json", "--skip-git-repo-check",
                 "-C", str(s.get("cwd") or workspace),
-                "-s", s.get("codex_sandbox") or ("danger-full-access" if remote else "workspace-write"),
+                "-s", s.get("codex_sandbox") or ("danger-full-access" if bounded else "workspace-write"),
                 "-o", str(last_file),
                 *(["-m", s["model"]] if s.get("model") else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),

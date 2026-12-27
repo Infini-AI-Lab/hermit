@@ -69,7 +69,7 @@ Inspect `.demo/interface-example/interface-demo/` for the learning material, per
 `state/observations.json` snapshots, final adapter card, and evaluation records.
 
 The Evolver is trusted in-process Python; the agent runs in the task sandbox (`enforce: best_effort`: unconfined
-and recorded where bubblewrap is missing). For a fresh repeat, add
+and recorded where the native sandbox is missing). For a fresh repeat, add
 `trainer.run_name=interface-demo-02` to the commands. See [Trainer](trainer.md) for resume behavior.
 
 ## Agent and command implementations

@@ -11,13 +11,26 @@ session on this machine, the container network's gateway for a session in a cont
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import secrets
 import socket
 import threading
 from typing import Iterable
 
 from hermit.agent.base.tool import Tool
+
+
+def _bind(sock: socket.socket, host: str) -> None:
+    """Any free port; in a macOS worker, the first free one of the few it may listen on (hermit.seatbelt)."""
+    ports = [int(p) for p in os.environ.get("HA_LOOPBACK_PORTS", "0").split(",")]
+    for port in ports:
+        try:
+            return sock.bind((host, port))
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or port == ports[-1]:
+                raise
 
 
 class ToolServer:
@@ -30,7 +43,7 @@ class ToolServer:
         self.token = secrets.token_hex(16)
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind((host, 0))
+        _bind(self._sock, host)
         self.port = port = self._sock.getsockname()[1]
         self.url = f"http://{host}:{port}/{self.token}"
         self.mcp_url = f"{self.url}/mcp"

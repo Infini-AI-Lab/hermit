@@ -240,7 +240,8 @@ A session is stopped the same way when the caller cancels it (the `cancel` setti
 reads and writes nothing itself and reaches only its model (its tools may use the environment), so `readable`,
 `hidden` and `network` hold for it; it refuses `timeout_s` (it cannot stop a model call midway: limit it by
 `max_turns`) and roles. Codex's own sandbox mode is a setting: the Acting Agent keeps `workspace-write` (no network for
-the commands it runs), and the agent Evolver turns it off inside the run's sandbox, which is its boundary. In a
+the commands it runs), and the agent Evolver turns it off inside the run's sandbox, which is its boundary. In the
+[macOS sandbox](../guides/sandbox.md#native-macos-execution), where a second one cannot start, it is off for both. In a
 container Claude Code's own sandbox runs too (`CLAUDE_SANDBOX` in `hermit/agent/base/cli.py`): the commands it runs
 have no network and write only the workspace and `/tmp`.
 DeepSeek Harness's own sandbox is a setting too (`agent.dsh.permission_mode`, `workspace-write` by default): it limits

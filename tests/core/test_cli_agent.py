@@ -317,6 +317,21 @@ def test_web_search_is_set_explicitly_either_way(fake, tmp_path):
     assert "--disallowedTools" in base_cli.Claude({"web_search": False}).command("p", fake, fake / "last")
 
 
+def test_codex_in_the_macos_sandbox_gives_its_commands_the_place_for_here_documents(tmp_path, monkeypatch):
+    """Its `core` variables leave out zsh's TMPPREFIX, and zsh then writes to /tmp, which that sandbox does not show."""
+    import tomllib
+    for inside in (False, True):
+        home = tmp_path / f"\U0001f680 project {inside}"           # TOML refuses JSON's escapes of such a letter
+        home.mkdir()
+        monkeypatch.delenv("HA_SEATBELT", raising=False)
+        if inside:
+            monkeypatch.setenv("HA_SEATBELT", "1")
+        base_cli.Codex({"web_search": False}).prepare_home(home, [], None, "tools")
+        policy = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["shell_environment_policy"]
+        assert policy["inherit"] == "core"
+        assert policy.get("set", {}).get("TMPPREFIX") == (f"{home}/zsh" if inside else None)
+
+
 @pytest.mark.parametrize("cli_class", [base_cli.Codex, base_cli.Claude])
 @pytest.mark.parametrize("session", [None, "thread"])
 def test_a_prompt_that_begins_with_a_dash_is_no_option(tmp_path, cli_class, session):

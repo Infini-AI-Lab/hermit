@@ -49,6 +49,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import threading
@@ -325,6 +326,13 @@ def confined_command(args) -> bool:
                            else any(Path(a).name == "bwrap" for a in args))
 
 
+def in_seatbelt(sandbox=None) -> bool:
+    """Whether what this process starts (in `sandbox`, when given) runs under Seatbelt, where no program can apply a
+    second profile: a CLI's own command sandbox fails there."""
+    return os.environ.get("HA_SEATBELT") == "1" or (getattr(sandbox, "backend", None) == "seatbelt"
+                                                    and sandbox.confines())
+
+
 _SANDBOX_STARTED: list[bool] = []        # a strict adapter sandbox started in this process (a run's startup)
 
 
@@ -388,8 +396,11 @@ def program_paths(executable: str, depth: int = 2) -> list[Path]:
     out: list[Path] = []
     seen: set[str] = set()
 
+    local = Path("/usr/local")                           # on macOS not the system's: the Seatbelt profile shows none
+
     def system(path: Path) -> bool:
-        return str(path).startswith(("/usr/", "/bin/", "/sbin/", "/lib"))
+        return str(path).startswith(("/usr/", "/bin/", "/sbin/", "/lib")) and \
+            not (sys.platform == "darwin" and path.is_relative_to(local))
 
     def add(path: str, depth: int) -> None:
         p = Path(os.path.abspath(path))
@@ -402,7 +413,7 @@ def program_paths(executable: str, depth: int = 2) -> list[Path]:
         real = hops[-1].resolve()
         out.extend(hops)
         root = real.parent.parent if real.parent.name == "bin" else real.parent
-        out.append(real if home.is_relative_to(root.resolve()) else root)
+        out.append(real if home.is_relative_to(root.resolve()) or root == local else root)
         try:
             text = real.read_bytes()[:8192]
         except OSError:
@@ -506,8 +517,10 @@ def _names(path) -> list[str]:
     """The names a path is bound under inside: as given (absolute, symlinks kept) and resolved, when they differ.
     A program that was told the given name finds it (a venv under a linked ~/.cache looks for its site-packages by
     the venv's own path), and one that resolved it first finds it too."""
-    given = os.path.abspath(os.path.expanduser(str(path)))
-    real = os.path.realpath(given)
+    path = os.path.expanduser(str(path))
+    given, real = os.path.abspath(path), os.path.realpath(path)
+    if ".." in path and os.path.realpath(given) != real:       # after a link, `..` leads out of what it points to
+        given = real
     return [given] if real == given else [given, real]
 
 
@@ -641,6 +654,9 @@ def _interpreter() -> tuple[list[Path], list[Path]]:
         # every Python version's under it (lib/ is shown whole: a conda prefix may hold python3.11/ beside 3.12/)
         sites += [Path(p) for p in sorted(glob.glob(str(prefix / "lib*" / "python3*" / "*-packages")))
                   if p.endswith(("/site-packages", "/dist-packages")) and os.path.isdir(p)]
+    # A macOS framework build (python.org, Homebrew) starts Resources/Python.app and links ../Python, both beside lib/
+    if (framework := sysconfig.get_config_var("PYTHONFRAMEWORK")):
+        shown += [p for p in (Path(sys.base_prefix) / framework, Path(sys.base_prefix) / "Resources") if p.exists()]
     # And the interpreter's own list (a Debian system Python's /usr/lib/python3/dist-packages, /usr/local/...), and
     # every system Python's under /usr, which is shown whole whatever interpreter runs (a conda one, say).
     import site
@@ -1088,6 +1104,8 @@ class Sandbox:
                                                          # ("*": what its .pth files add too)
     framework: bool = True                               # show the hermit package
     hide: list[Path] = field(default_factory=_env_hidden)    # covered: what only the judge may read (sandbox.hide)
+    earlier: list[Path] = field(default_factory=list)    # macOS: covered but for what a call may write in them (an
+                                                         # agent's .logs, with earlier calls' logs)
     record_dir: Path | None = None                       # where each wrapped command leaves its record
     probe_absent: list[Path] = field(default_factory=list)   # paths the isolation check must find missing
     limits: dict = field(default_factory=dict)           # memory_mb, file_mb, cpu_s: per process, set before exec
@@ -1103,6 +1121,7 @@ class Sandbox:
         self.backend = resolve_backend(self.backend)
         self._native = None
         self._mounts = {}  # Seatbelt workspace aliases still in use, by per-launch profile
+        self._linked = {p for p in map(Path, self.writable) if p.is_symlink()}     # by the user, before any command ran
         self.network, _ = network_mode(self.network)
         if self.enforce not in ("required", "best_effort"):
             raise ValueError("sandbox.enforce must be required or best_effort")
@@ -1115,8 +1134,9 @@ class Sandbox:
         self.last_record: Path | None = None             # the record of the latest wrapped command
         self._setup = threading.Lock()                   # concurrent first calls (an agent's concurrency) share one
         self._count = _record_counter(self.record_dir, self.role)
-        if self.backend == "seatbelt" and self.confines() and self.layout:
-            from hermit.seatbelt import prepare_layout
+        if self.backend == "seatbelt" and self.confines():
+            from hermit.seatbelt import prepare_layout, refuse_unsupported
+            refuse_unsupported(self)
             prepare_layout(self)
 
     def visible(self, command: list[str], writable=()) -> list[Path]:
@@ -1245,10 +1265,13 @@ class Sandbox:
     def wrap(self, command: list[str], *, writable: list[Path] = (), env: dict | None = None,
              home: Path | None = None, keep=(), forward: list[int] = (), readable: list[Path] = (),
              binds=(), chdir: Path | str | None = None, interpreters=(), env_ports: bool = True,
-             adapter_socket: str | None = None, codex_session: bool = False
-             ) -> tuple[list[str], dict]:
+             adapter_socket: str | None = None, codex_session: bool = False, tool_port: bool = False,
+             outputs=()) -> tuple[list[str], dict]:
         """The command to run and its environment. `home` becomes HOME (it must be among the writable paths).
-        `codex_session` selects macOS preferences synchronization and TLS setup for Codex or its worker.
+        `codex_session` selects macOS preferences synchronization and TLS setup for Codex or its worker, `tool_port`
+        the loopback ports a macOS worker's own tool servers listen on (a network namespace needs none), `outputs` the
+        files the caller opens for the command's output outside what it may write: Seatbelt refuses even their status
+        through the open descriptor, and node aborts at its start without it.
         `keep` names variables the caller set for this command itself (an agent's provider settings): they pass
         whatever the allowlist says. `forward` names more ports to re-create inside an isolated network. `readable`
         and `writable` add paths at their own location for this command only; `binds` add paths under names of their
@@ -1299,7 +1322,7 @@ class Sandbox:
         if self.backend == "seatbelt":
             from hermit.seatbelt import wrap
             return wrap(self, command, env, writable, home, forward, readable, binds, chdir, interpreters, env_ports,
-                        adapter_socket, codex_session)
+                        adapter_socket, codex_session, tool_port, outputs)
         found = shutil.which(command[0]) if command else None
         # Not beneath a layout's root, where grants are shown under other names (a call's) or at their own (the
         # sandbox's), and a link there may lead to where nothing is shown: such a venv runs as before.
@@ -1551,6 +1574,7 @@ class Sandbox:
                                   writable=list(writable),
                                   framework=self.framework if framework is None else framework,
                                   role=role or self.role)
+        box._linked = self._linked                       # a link made since then may be a session's
         return box
 
     def abandon(self, args: list[str]) -> None:
