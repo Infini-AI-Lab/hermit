@@ -1,0 +1,16 @@
+schema_version = "1.4"
+artifacts = ["/app/policy.py"]
+
+[metadata]
+benchmark = "metaworld"
+protocol = "goal-observable-code-as-policy-v3"
+[environment]
+cpus = 2
+memory_mb = 4096
+build_timeout_sec = 1200
+[agent]
+timeout_sec = 1800
+[verifier]
+network_mode = "no-network"
+environment_mode = "separate"
+timeout_sec = 600

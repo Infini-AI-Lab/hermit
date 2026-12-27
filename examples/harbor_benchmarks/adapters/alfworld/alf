@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""The CLI can access observations and actions, never the PDDL world state."""
+import socket
+import sys
+import time
+
+with socket.socket(socket.AF_UNIX) as sock:
+    for retry in range(60):
+        try:
+            sock.connect("/var/lib/episode/game.sock")
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            if retry == 59:
+                raise
+            time.sleep(0.2)
+    sock.sendall((" ".join(sys.argv[1:]) + "\n").encode())
+    print(sock.makefile().readline().strip())

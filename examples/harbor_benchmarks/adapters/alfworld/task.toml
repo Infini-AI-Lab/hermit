@@ -1,0 +1,22 @@
+schema_version = "1.4"
+artifacts = ["/var/lib/episode/actions.json"]
+
+[metadata]
+benchmark = "alfworld"
+protocol = "textworld-50"
+[environment]
+cpus = 2
+memory_mb = 4096
+build_timeout_sec = 1200
+[environment.healthcheck]
+command = "test -S /var/lib/episode/game.sock"
+interval_sec = 1
+timeout_sec = 5
+retries = 30
+[agent]
+user = "player"
+timeout_sec = 1200
+[verifier]
+network_mode = "no-network"
+environment_mode = "separate"
+timeout_sec = 120

@@ -1,0 +1,100 @@
+{
+  "038a48684a616d0931f05d86d8b72b69cfa3c774ec1c621ad5161b01f82ea640": [
+    "chartqa-train-human-000896",
+    "chartqa-train-human-000897",
+    "chartqa-val-human-000028",
+    "chartqa-val-human-000029"
+  ],
+  "174d0fe0da06a5d51b1574860c1a32ca1961719b298917980360998d21d72eec": [
+    "chartqa-train-human-002462",
+    "chartqa-train-human-002463",
+    "chartqa-test-human-000476",
+    "chartqa-test-human-000477"
+  ],
+  "33b5b83af48cc0e10436f60f6446f509e68cbc2047f04259ddf80e1f9da08af0": [
+    "chartqa-train-human-002626",
+    "chartqa-train-human-002627",
+    "chartqa-test-human-000118",
+    "chartqa-test-human-000119"
+  ],
+  "34c02f485f6d501b71e28436ac81b47dfea889ad24e1a61ef15af8d01b1a9c50": [
+    "chartqa-train-human-001992",
+    "chartqa-train-human-001993",
+    "chartqa-test-human-000450",
+    "chartqa-test-human-000451"
+  ],
+  "398038dd3a59cf56d6883e2f4dabb7ec9f16fd8fe7090d691d096ba275cd1d52": [
+    "chartqa-train-augmented-005771",
+    "chartqa-train-augmented-005772",
+    "chartqa-train-augmented-005773",
+    "chartqa-val-augmented-000955",
+    "chartqa-val-augmented-000956",
+    "chartqa-val-augmented-000957"
+  ],
+  "6efd0bbf2979ac4ffc3e68103397b978f4b8682ae2091566682b3bba5f2d2463": [
+    "chartqa-train-augmented-008549",
+    "chartqa-val-augmented-000275"
+  ],
+  "a4a71be341a18616873ac9776d1e39d6cef55c139d66462bed4aff549f50da54": [
+    "chartqa-train-human-002654",
+    "chartqa-train-human-002655",
+    "chartqa-test-human-000486",
+    "chartqa-test-human-000487"
+  ],
+  "b2ba2e5aaa09239502e78abb4603e6ae69eee1f956c84b3444598e2f03f7bbba": [
+    "chartqa-val-human-000300",
+    "chartqa-val-human-000301",
+    "chartqa-test-human-000472",
+    "chartqa-test-human-000473"
+  ],
+  "b76212e9b845de6de756f2d6b05b1578dd89538e9ea36e3c63fc8843f8029220": [
+    "chartqa-train-augmented-006690",
+    "chartqa-train-augmented-006691",
+    "chartqa-test-augmented-000874",
+    "chartqa-test-augmented-000875"
+  ],
+  "bafe7fd1087901d027cadf03605c86958976c95852d1f38b2946d05969847b7c": [
+    "chartqa-train-human-000366",
+    "chartqa-train-human-000367",
+    "chartqa-test-human-000086",
+    "chartqa-test-human-000087"
+  ],
+  "c516e2bf0625b2bbeb11817b7de21ef76e7baf301d329c9207671f1aa27de82c": [
+    "chartqa-train-augmented-017466",
+    "chartqa-train-augmented-017467",
+    "chartqa-val-human-000956",
+    "chartqa-val-human-000957",
+    "chartqa-val-augmented-000137",
+    "chartqa-val-augmented-000138"
+  ],
+  "d12338b845535639852314a86e861d56944ac79305799591a49b08dd3ccda9cf": [
+    "chartqa-train-human-000100",
+    "chartqa-train-human-000101",
+    "chartqa-test-human-000060",
+    "chartqa-test-human-000061"
+  ],
+  "d93d829ed83ccdaa0348ff9b367da3ec7e36fc78525709009911282711839b3f": [
+    "chartqa-train-human-004838",
+    "chartqa-train-human-004839",
+    "chartqa-train-augmented-002736",
+    "chartqa-test-augmented-000872"
+  ],
+  "f856393b5147282c46082da9de1c30a29f1d74bf9d5a33208f06c7e87aeaf61c": [
+    "chartqa-train-human-000422",
+    "chartqa-train-human-000423",
+    "chartqa-test-human-000162",
+    "chartqa-test-human-000163"
+  ],
+  "fdb3bf7b6e520ad863c2a700d28f8a752615adbf8373ebf054c9d210afdca1d9": [
+    "chartqa-train-human-000970",
+    "chartqa-train-human-000971",
+    "chartqa-test-human-000194",
+    "chartqa-test-human-000195"
+  ],
+  "ff335eb328c490643851c5830a07e6ce0babbf503fe48f17ab912e7941ed15fe": [
+    "chartqa-train-human-002822",
+    "chartqa-train-human-002823",
+    "chartqa-val-human-000342",
+    "chartqa-val-human-000343"
+  ]
+}

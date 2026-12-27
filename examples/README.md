@@ -5,6 +5,8 @@ Most folders contain one task. [`web/`](web/) holds three evaluation-only benchm
 simulator service. [`claude_subscription/`](claude_subscription/) contains the Claude subscription configs.
 [`math_grading/`](math_grading/) provides data checks, answer extraction and grading for the math benchmarks.
 
+The [Harbor benchmark tools](harbor_benchmarks/) prepare eight task sets from local data.
+
 Each task keeps its benchmark, agent and tests alongside the configs for the methods that use them.
 
 ```text
