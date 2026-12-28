@@ -39,6 +39,10 @@ stand-ins, `cap_fakes.py`, are ASPIRE's tests' too); a change to the engine runs
 example on one of its benchmarks (`ENGINES` in `selection.py`), and `core`. The math benchmarks share preparation checks in
 `examples/math_grading/`. Tests use synthetic data and scripted judge replies. They require no model service.
 
+The three supplied-context QA benchmarks share preparation and grading helpers in `examples/reading_qa/`.
+Its tests use temporary tasks and a loopback chat server to exercise the real agent and judge under Seatbelt
+or bubblewrap. Each benchmark also tests its own data format and scorer under `utils/tests/`.
+
 CI (`.github/workflows/tests.yml`) runs `--changed` on a pull request and the whole suite on main, daily and on
 demand.
 

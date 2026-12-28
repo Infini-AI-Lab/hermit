@@ -1,0 +1,42 @@
+# Supplied documents only. The model provider is the only external service.
+data:
+  tasks: ../utils/benchmark/data/tasks
+  view: ../../reading_qa/view.py:question
+  train: ../utils/benchmark/data/splits/smoke_train.txt
+  val: ../utils/benchmark/data/splits/smoke_val.txt
+  test: ../utils/benchmark/data/splits/smoke_test.txt
+  step_size: 2
+  shuffle_seed: 42
+task_info: ../utils/benchmark/task-info/
+agent:
+  base: react
+  concurrency: 2
+  params:
+    prompt: ../utils/agent/prompt.md
+    max_tokens: 16384
+judge:
+  path: ../utils/benchmark/judge.py
+  mode: separate
+  tests: [../utils/benchmark/data/.private, ../../reading_qa]
+template: prompt-only@1.0
+evolver:
+  name: gepa
+model: fireworks/accounts/fireworks/models/glm-5p3-flash
+llm:
+  model: fireworks/accounts/fireworks/models/glm-5p3
+  extra_body: {reasoning_effort: medium}
+environment:
+  read: [../utils/agent/prompt.md]
+sandbox:
+  enabled: true
+  backend: auto
+  enforce: required
+trainer:
+  run_name: smoke-gepa
+  output_dir: runs
+  tree_dir: runs/trees/smoke-gepa
+  epochs: 1
+  budget: {usd: 2, hours: 2}
+  call_timeout_min: 60
+eval:
+  repeats: 1

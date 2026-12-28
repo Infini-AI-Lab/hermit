@@ -22,6 +22,7 @@ Add this to a complete task config with `llm` credentials. The
 [OfficeQA recipe](../recipes/officeqa.md#check-train-evaluate) has ready-made configurations.
 
 The [HotpotQA recipe](../recipes/hotpotqa.md) uses the GEPA paper’s questions with supplied passages.
+[2WikiMultiHopQA, TriviaQA and Natural Questions](../recipes/reading-qa.md) use the evidence supplied by each dataset.
 
 ## One framework step
 
