@@ -1,11 +1,12 @@
 # Record everyday agent sessions
 
-Start Codex or Claude Code in a project where you already use it. Install and sign in to the native CLI first.
+Start Codex, Claude Code or GitHub Copilot CLI in a project where you already use it. Install and sign in to the native CLI first.
 You can use this on its own, without a benchmark, adapter, model configuration or training run.
 
 ```bash
 hermit codex
 hermit claude
+hermit copilot
 ```
 
 The native agent owns the terminal. Its normal keyboard shortcuts, permissions, login, model selection, tools
@@ -61,6 +62,10 @@ unchanged. It never reads terminal keystrokes or screen contents.
 - Claude Code sends [hook events](https://code.claude.com/docs/en/hooks) for prompts, tools and replies.
   On older versions Hermit looks up the final reply in that session's transcript. If you supply your own
   `--settings`, Hermit leaves it alone and disables recording.
+- Copilot loads a local [plugin](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
+  for this launch. Its hooks use the same event names as Claude Code. The plugin files stay under the recording's
+  `plugin/` directory. Hermit reads the reply from the transcript named by the Stop hook.
 
 A recording can have no `events.jsonl` if the agent never sends a callback. Recording support depends on the
-host version. The initial integrations target local Codex CLI 0.180 and Claude Code 2.1 on macOS and Linux.
+host version. The initial integrations target local Codex CLI 0.180, Claude Code 2.1 and Copilot CLI 1.0.129
+on macOS and Linux.

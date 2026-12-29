@@ -1,4 +1,4 @@
-"""The two native callbacks. Executed by path with isolated Python, without importing the user's project."""
+"""Native callbacks. Executed by path with isolated Python, without importing the user's project."""
 from __future__ import annotations
 
 import json
@@ -83,11 +83,15 @@ def codex(data: dict):
 
 
 def _last_reply(path: Path, prompt: str) -> str:
-    # Older Claude Code releases omit last_assistant_message from Stop.
+    # Copilot and older Claude Code releases omit last_assistant_message from Stop.
     reply, current = "", False
     for row in _rows(path):
         if row.get("isSidechain"):
             continue
+        if row.get("type") == "user.message":
+            reply, current = "", row["data"].get("content") == prompt
+        if current and row.get("type") == "assistant.message":
+            reply = row["data"].get("content", "")
         message = row.get("message") or {}
         if row.get("type") == "user" and isinstance(message.get("content"), str):
             reply, current = "", message["content"] == prompt
@@ -98,13 +102,14 @@ def _last_reply(path: Path, prompt: str) -> str:
     return reply
 
 
-def claude(data: dict, directory: Path):
+def hooks(data: dict, directory: Path):
     name = data.get("hook_event_name")
     if name == "UserPromptSubmit":
         yield {"kind": "user", "text": data["prompt"]}
     elif name in ("PostToolUse", "PostToolUseFailure"):
         yield {"kind": "tool", "name": data.get("tool_name"), "input": data.get("tool_input"),
-               "output": data.get("tool_response", data.get("error")), "failed": name == "PostToolUseFailure"}
+               "output": data.get("tool_response", data.get("tool_result", data.get("error"))),
+               "failed": name == "PostToolUseFailure"}
     elif name == "Stop":
         text = data.get("last_assistant_message")
         if not text and data.get("transcript_path") and (directory / "events.jsonl").exists():
@@ -130,7 +135,7 @@ def main(directory: Path, notification: str | None = None):
     fields = {"time_ns": timestamp, "thread": data.get("thread-id", data.get("session_id")),
               "turn": data.get("turn-id", data.get("turn_id")), "cwd": data.get("cwd")}
     events = []
-    for event in codex(data) if notification else claude(data, directory):
+    for event in codex(data) if notification else hooks(data, directory):
         if event["kind"] == "assistant" and meta["files"]:
             event["snapshot"] = f"turns/{timestamp}"
             snapshot(directory / event["snapshot"], meta)

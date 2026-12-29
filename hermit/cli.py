@@ -21,7 +21,8 @@ def _loads(adapter: Path, command: str) -> bool:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="hermit", description="Train harness adapters.")
     sub = parser.add_subparsers(dest="command", required=True)
-    for host in ("codex", "claude"):
+    interactive = ("codex", "claude", "copilot")
+    for host in interactive:
         sub.add_parser(host, add_help=False, help=f"record a native {host} session [--record-file PATH] [agent args...]")
     sub.add_parser("sessions", help="list local session recordings")
     for name, text in (("check", "check the settings before training"), ("train", "run the Trainer"),
@@ -62,7 +63,7 @@ def main(argv=None) -> int:
                    add_help=False)
     if argv is None:
         argv = sys.argv[1:]
-    if argv and argv[0] in ("codex", "claude"):
+    if argv and argv[0] in interactive:
         from hermit.interactive import launch
         return launch(argv[0], list(argv[1:]))
     if argv and argv[0] == "backends":

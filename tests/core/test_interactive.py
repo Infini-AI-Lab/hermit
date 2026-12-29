@@ -1,4 +1,4 @@
-"""Interactive CLI. Executable stand-ins replay Codex 0.180 notifications and Claude Code 2.1.34 hooks
+"""Interactive CLI. Stand-ins replay Codex 0.180 notifications and Claude Code 2.1.34 / Copilot 1.0.129 hooks
 (observed with a loopback model), including the older Stop payload without last_assistant_message."""
 import json
 from pathlib import Path
@@ -39,15 +39,22 @@ if host == "codex":
         subprocess.run([*command, json.dumps({"type":"agent-turn-complete", "thread-id":thread,
             "turn-id":turn, "input-messages":[prompt], "last-assistant-message":"done"})], check=True)
 else:
-    assert args[0] == "--settings"
-    hooks = json.loads(args[1])["hooks"]
     path = Path("transcript").resolve()
-    path.write_text('{"type":"user","message":{"content":"format"}}\n'
-                    '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}\n')
+    if host == "copilot":
+        assert args[0] == "--plugin-dir"
+        hooks = json.loads((Path(args[1]) / "hooks.json").read_text())["hooks"]
+        path.write_text('{"type":"user.message","data":{"content":"format"}}\n'
+                        '{"type":"assistant.message","data":{"content":"done"}}\n')
+    else:
+        assert args[0] == "--settings"
+        hooks = json.loads(args[1])["hooks"]
+        path.write_text('{"type":"user","message":{"content":"format"}}\n'
+                        '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}\n')
     for name, data in (("UserPromptSubmit", {"prompt":"format"}),
                        ("PostToolUse", {"tool_name":"Bash","tool_input":{"command":"format"},"tool_response":"ok"}),
                        ("Stop", {"transcript_path":str(path)})):
-        command = shlex.split(hooks[name][0]["hooks"][0]["command"])
+        entry = hooks[name][0]
+        command = shlex.split((entry if host == "copilot" else entry["hooks"][0])["command"])
         subprocess.run(command, input=json.dumps(dict(data, session_id=thread, hook_event_name=name)),
                        text=True, check=True)
 Path("result").write_text("final")
@@ -58,7 +65,7 @@ sys.exit(17)
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for name in ("codex", "claude"):
+    for name in ("codex", "claude", "copilot"):
         path = tmp_path / name
         path.write_text(f"#!{sys.executable}\n" + STAND)
         path.chmod(0o700)
@@ -69,7 +76,7 @@ def session(tmp_path, monkeypatch):
     return tmp_path / "my sessions"
 
 
-@pytest.mark.parametrize("host", ["codex", "claude"])
+@pytest.mark.parametrize("host", ["codex", "claude", "copilot"])
 def test_a_native_session_keeps_its_streams_arguments_and_exit_code_and_records_selected_files(host, session, capsys):
     Path("input").write_text("original")
     Path("skip").symlink_to("input")

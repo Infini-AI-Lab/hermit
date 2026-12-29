@@ -2,7 +2,7 @@
 
 | Command | Purpose |
 |---|---|
-| `hermit codex`, `hermit claude` | [Record a native agent session](../guides/interactive.md) |
+| `hermit codex`, `hermit claude`, `hermit copilot` | [Record a native agent session](../guides/interactive.md) |
 | `hermit sessions` | List local recordings |
 | `hermit check --config run.yaml` | Check the settings before training |
 | `hermit train --config run.yaml` | Run the Trainer |

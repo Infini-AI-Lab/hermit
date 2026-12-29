@@ -39,10 +39,19 @@ def _options(host: str, directory: Path, args: list[str]) -> list[str]:
         if config.is_file() and tomllib.loads(config.read_text()).get("notify"):
             raise ValueError("Codex already has a notify command")
         return ["-c", "notify=" + json.dumps(handler, ensure_ascii=False)]
-    if any(arg == "--settings" or arg.startswith("--settings=") for arg in args):
+    if host == "claude" and any(arg == "--settings" or arg.startswith("--settings=") for arg in args):
         raise ValueError("Claude Code already has --settings")
     events = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop")
     hook = {"type": "command", "command": shlex.join(handler)}
+    if host == "copilot":
+        # Copilot accepts the Claude event names and payloads through a launch-local plugin.
+        directory.mkdir(mode=0o700, parents=True)
+        plugin = directory / "plugin"
+        plugin.mkdir()
+        (plugin / "plugin.json").write_text(json.dumps({"name": "hermit-record", "version": "1.0.0",
+                                                       "description": "Record this CLI session locally"}))
+        (plugin / "hooks.json").write_text(json.dumps({"version": 1, "hooks": {name: [hook] for name in events}}))
+        return ["--plugin-dir", str(plugin)]
     return ["--settings", json.dumps({"hooks": {name: [{"hooks": [hook]}] for name in events}})]
 
 
@@ -87,7 +96,7 @@ def launch(host: str, args: list[str]) -> int:
     meta = {"version": 1, "agent": host, "cwd": str(Path.cwd()), "started": _now(), "files": files}
     try:
         options = _options(host, session, args)
-        session.mkdir(mode=0o700, parents=True)
+        session.mkdir(mode=0o700, parents=True, exist_ok=True)
         (session / "session.json").write_text(json.dumps(meta) + "\n")
         record.snapshot(session / "before", meta)
     except (ValueError, OSError) as error:
