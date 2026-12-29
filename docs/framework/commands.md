@@ -2,6 +2,8 @@
 
 | Command | Purpose |
 |---|---|
+| `hermit codex`, `hermit claude` | [Record a native agent session](../guides/interactive.md) |
+| `hermit sessions` | List local recordings |
 | `hermit check --config run.yaml` | Check the settings before training |
 | `hermit train --config run.yaml` | Run the Trainer |
 | `hermit eval --config run.yaml --adapter ...` | Evaluate one adapter on the test split |
@@ -9,7 +11,7 @@
 | `hermit convert --adapter DIR --output OUT --target claude-code` | Emit a plugin in a host's native format |
 | `hermit serve DIR` | Serve adapter tools over stdio, normally started by a host |
 
-The first three accept `key=value` overrides after the config (see [Configuration](configuration.md)).
+`check`, `train` and `eval` accept `key=value` overrides after the config (see [Configuration](configuration.md)).
 
 ## Typical workflow
 

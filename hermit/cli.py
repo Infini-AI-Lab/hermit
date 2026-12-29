@@ -1,4 +1,4 @@
-"""hermit check | train | eval | deploy | convert | serve | backends"""
+"""Hermit's command line. Interactive commands pass the host's arguments through unchanged."""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,9 @@ def _loads(adapter: Path, command: str) -> bool:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="hermit", description="Train harness adapters.")
     sub = parser.add_subparsers(dest="command", required=True)
+    for host in ("codex", "claude"):
+        sub.add_parser(host, add_help=False, help=f"record a native {host} session [--record-file PATH] [agent args...]")
+    sub.add_parser("sessions", help="list local session recordings")
     for name, text in (("check", "check the settings before training"), ("train", "run the Trainer"),
                        ("eval", "evaluate one adapter on the test split")):
         p = sub.add_parser(name, help=text)
@@ -59,10 +62,16 @@ def main(argv=None) -> int:
                    add_help=False)
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] in ("codex", "claude"):
+        from hermit.interactive import launch
+        return launch(argv[0], list(argv[1:]))
     if argv and argv[0] == "backends":
         from hermit.agent.model.backends import main as backends_main
         return backends_main(list(argv[1:]))
     args = parser.parse_args(argv)
+    if args.command == "sessions":
+        from hermit.interactive import list_sessions
+        return list_sessions()
 
     if args.command in ("serve", "deploy") and not _loads(args.adapter, args.command):
         return 2
