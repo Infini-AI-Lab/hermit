@@ -1,0 +1,60 @@
+# Smoke: 2048's 01_01 to learn on and 01_05 (SIGame's README task) to test, one test seed each (launch.sh writes the
+# tasks with GAMEWORLD_PRESET=smoke); otherwise run.yaml. A Claude Code session is SIGame's developer: it writes policy/policy.py
+# and develops it with up to eight one-minute games on the task's development seed through the game service; the
+# judge plays its last submitted program on the test seed. Started by launch.sh:
+#
+#   SIGAME_ROOT=... GAMEWORLD_CONFIG=smoke.yaml bash launch.sh eval --adapter none     # SIGame's developer, no adapter
+#   SIGAME_ROOT=... GAMEWORLD_CONFIG=smoke.yaml bash launch.sh                         # train the prompt-only adapter (not verified)
+data:
+  tasks: ../utils/benchmark/tasks   # launch.sh replaces this with $GAMEWORLD_OUT/tasks
+  view: ../utils/agent/gameworld_fields.py:gameworld_task   # each task as the row prepare.py wrote
+  train: ../utils/benchmark/splits/smoke-train.txt
+  test: ../utils/benchmark/splits/smoke.txt
+  step_size: 1
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+backends:
+  gameworld:                        # SIGame's budget proxy, in the game service on the host: its port is
+    base_url: http://127.0.0.1:9/v1 # GAMEWORLD_BASE_URL (launch.sh); it forwards to the real endpoint with the real key
+    api_key_env: GAMEWORLD_PROXY_TOKEN   # the proxy's own token: the only credential the session holds
+    apis: [messages]
+  gameworld-direct:                 # the real endpoint, for the learner (GAMEWORLD_DIRECT_BASE_URL: launch.sh)
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: GAMEWORLD_UPSTREAM_KEY
+    apis: [messages]
+agent:
+  base: claude                      # Claude Code, as SIGame's developer is (SIGame ran 2.1.325)
+  concurrency: 1                    # the budget proxy accounts for one session at a time (game_service.py)
+  params:
+    prompt: ../utils/actor/task.py:prompt
+    prepare: ../utils/actor/task.py:prepare
+    answer: ../utils/actor/task.py:answer
+    collect: ../utils/actor/task.py:collect
+  model: {ref: gameworld/qwen3.8-max}   # launch.sh: GAMEWORLD_MODEL_ID; the model must take images
+  claude:
+    web_search: false
+    timeout_s: 18000                # SIGame's development_timeout_seconds
+environment:                        # the task sandbox: the actor's code and the interface page, nothing of SIGame
+  read:
+    - ../utils/actor                       # task functions and bin/submit; not the host service in utils/agent/
+  env: [GAMEWORLD_SERVICE_URL]      # the host's game service (launch.sh): its 127.0.0.1 port is forwarded
+judge:
+  path: ../utils/benchmark/judge.py           # on the host: the service's records, and the held-out seeds
+template: prompt-only@1.0
+evolver:
+  name: claude                      # the built-in Claude Code AgentEvolver
+  resume: false
+  params:
+    model: gameworld-direct/qwen3.8-max
+    home: []
+    tools: [check_spec]
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: smoke-gameworld-prompt-only
+  epochs: 1
+  call_timeout_min: 330             # a session (up to 300 min) and its judge
+  budget: {hours: 12}
+eval:
+  repeats: 1

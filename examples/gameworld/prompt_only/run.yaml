@@ -1,0 +1,62 @@
+# GameWorld with the prompt-only template: each game's fifth task, the games split in two (train.txt and test.txt,
+# 17 games each, alternating in SIGame's catalog order: a game's tasks never on both sides), one task per step, three
+# test seeds each. A Claude Code session is SIGame's developer: it writes policy/policy.py and develops it with up to
+# eight one-minute games on the task's development seed through the game service; the judge plays its last submitted
+# program on the test seeds. After each training task the built-in Claude Code Evolver revises the one learned
+# ADAPTER.md, the next session's context, from the sessions' notes and scores. `bash launch.sh eval --adapter none` is
+# SIGame's developer alone on the 17 games in test.txt. To include all 34 games (including TRAIN), append
+# data.test=../utils/benchmark/splits/objective05.txt to the eval command.
+# Started by launch.sh.
+data:
+  tasks: ../utils/benchmark/tasks   # launch.sh replaces this with $GAMEWORLD_OUT/tasks
+  view: ../utils/agent/gameworld_fields.py:gameworld_task
+  train: ../utils/benchmark/splits/train.txt
+  test: ../utils/benchmark/splits/test.txt
+  step_size: 1
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+backends:
+  gameworld:                        # SIGame's budget proxy (GAMEWORLD_BASE_URL: launch.sh)
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: GAMEWORLD_PROXY_TOKEN
+    apis: [messages]
+  gameworld-direct:                 # the real endpoint, for the learner (GAMEWORLD_DIRECT_BASE_URL: launch.sh)
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: GAMEWORLD_UPSTREAM_KEY
+    apis: [messages]
+agent:
+  base: claude
+  concurrency: 1                    # the budget proxy accounts for one session at a time (game_service.py)
+  params:
+    prompt: ../utils/actor/task.py:prompt
+    prepare: ../utils/actor/task.py:prepare
+    answer: ../utils/actor/task.py:answer
+    collect: ../utils/actor/task.py:collect
+  model: {ref: gameworld/qwen3.8-max}
+  claude:
+    web_search: false
+    timeout_s: 18000
+environment:
+  read:
+    - ../utils/actor                       # task functions and bin/submit; not the host service in utils/agent/
+  env: [GAMEWORLD_SERVICE_URL]
+judge:
+  path: ../utils/benchmark/judge.py
+template: prompt-only@1.0
+evolver:
+  name: claude
+  resume: false
+  params:
+    model: gameworld-direct/qwen3.8-max
+    home: []
+    tools: [check_spec]
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: gameworld-prompt-only
+  epochs: 1
+  call_timeout_min: 330
+  budget: {hours: 200}
+eval:
+  repeats: 1
