@@ -64,6 +64,7 @@ READ_BY = {"optimizers": {"ahe"},                       # the AHE example's conf
 # an engine several benchmarks run on (examples/<engine>/) -> those benchmarks: a change to it runs the groups of every
 # method with an example under one of them
 ENGINES = {"cap_harness": ("robosuite", "libero", "robodojo_sim"),
+           "reading_qa": ("2wikimultihopqa", "triviaqa", "natural_questions"),
            "math_grading": ("aime", "math500", "livemathbench")}
 # what every method is built on: a change here runs every group (tests/core/test_selection.py checks that every
 # framework module these import, or a method's tests import, is here too)

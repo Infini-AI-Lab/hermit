@@ -1,9 +1,10 @@
 # Examples
 
-Most folders contain one task. [`web/`](web/) holds three evaluation-only benchmarks. Three folders support other examples.
+Most folders contain one task. [`web/`](web/) holds three evaluation-only benchmarks. Four folders support other examples.
 [`cap_harness/`](cap_harness/) provides the execution engine for Robosuite and LIBERO and supports RoboDojo's
 simulator service. [`claude_subscription/`](claude_subscription/) contains the Claude subscription configs.
 [`math_grading/`](math_grading/) provides data checks, answer extraction and grading for the math benchmarks.
+[`reading_qa/`](reading_qa/) shares dataset preparation, task views and answer metrics for 2WikiMultiHopQA, TriviaQA and Natural Questions.
 
 Each task keeps its benchmark, agent and tests alongside the configs for the methods that use them.
 
@@ -39,6 +40,9 @@ reports them. Included trained adapters have a `.hermit/CARD.md`.
 | [`officeqa/`](officeqa/) | OfficeQA Full in the SkillOpt paper's setting: questions about U.S. Treasury Bulletins, its 50 / 24 / 172 split, exact match | `OfficeQAAgent`: SkillOpt's own rollout, GLM 5.3 Flash, in direct chat or SkillOpt's Codex harness; a second results column with Codex + GPT-5.6-Luna acting and learning on a ChatGPT login (`*_luna.yaml`) | [`gepa`](officeqa/gepa/), [`skillopt`](officeqa/skillopt/), [`harness2_stream`](officeqa/harness2_stream/) (Harness², the paper's per-question protocol, with Codex as the acting agent), [`continual_harness`](officeqa/continual_harness/) (Continual Harness, Codex as the acting agent), [`reharness`](officeqa/reharness/) (ReHarness, Codex as the acting agent), [`meta_harness_adapter`](officeqa/meta_harness_adapter/) (Meta-Harness Adapter, Codex as the acting agent), [`ace`](officeqa/ace/) (ACE, Codex + GPT-5.6-Luna), [`ahe_adapter`](officeqa/ahe_adapter/) (AHE Adapter, Codex as the acting agent), [`rrsi_adapter`](officeqa/rrsi_adapter/) (RRSI Adapter, Codex + GPT-5.6-Luna acting and learning) |
 | [`searchqa/`](searchqa/) | SearchQA in the SkillOpt paper's setting: Jeopardy! clues with the search snippets retrieved for them, its 400 / 200 / 1,400 split, exact match | `SearchQAAgent`: `react` with no tools and SkillOpt's own prompts, GLM 5.3 Flash, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`) | [`skillopt`](searchqa/skillopt/) |
 | [`clbench_database/`](clbench_database/) | The CL-Bench database exploration stream (accuracy) | `CLBenchDatabaseAgent`: metaworld's host seat in CL-Bench's loop | [`prompt_only`](clbench_database/prompt_only/), [`mwm`](clbench_database/mwm/), [`reharness`](clbench_database/reharness/) |
+| [2WikiMultiHopQA](2wikimultihopqa/) | Ten supplied Wikipedia paragraphs, alias-aware answer exact match | `react` without tools | [GEPA](2wikimultihopqa/gepa/) |
+| [TriviaQA](triviaqa/) | Wikipedia reading comprehension, alias-aware answer exact match | `react` without tools | [GEPA](triviaqa/gepa/) |
+| [Natural Questions](natural_questions/) | Full Wikipedia pages, long and short answers with abstention | `react` without tools | [GEPA](natural_questions/gepa/) |
 | [`hotpotqa/`](hotpotqa/) | HotpotQA's distractor setting on the GEPA paper's questions: ten paragraphs and a two-hop question, 150 / 300 / 300 split, exact match | `react` with no tools, GLM 5.3 Flash, or GPT-5.6-Luna on a ChatGPT login (`*_luna.yaml`) | [`gepa`](hotpotqa/gepa/) |
 | [`clbench_poker/`](clbench_poker/) | The CL-Bench exploitable-poker stream (bb/hand) | `CLBenchPokerAgent` | [`prompt_only`](clbench_poker/prompt_only/), [`mwm`](clbench_poker/mwm/), [`reharness`](clbench_poker/reharness/) |
 | [MATH-500](math500/) | 500 problems, four attempts each. Model-graded accuracy | Codex or Claude Code subscription, optional external judge | [No adapter](math500/baseline/) |
