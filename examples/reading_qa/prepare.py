@@ -77,7 +77,7 @@ def write(here: Path, splits: dict[str, list[str]], examples: Iterable[tuple[str
             write_task(stage / "tasks" / tid, instruction.strip(), environment={"network_mode": "no-network"})
             path = private / f"{tid}.json"
             path.touch(mode=0o600, exist_ok=False)
-            record = dict(reference, training=split == "train")
+            record = dict(reference, split=split)
             path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         if ids:
             raise ValueError(f"Missing {len(ids)} selected examples")

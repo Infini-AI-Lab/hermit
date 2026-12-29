@@ -32,7 +32,8 @@ def references(annotations: dict) -> dict:
             shorts.append({0: "no", 1: "yes"}[yes_no])
         elif spans["start_token"]:
             pairs = zip(spans["start_token"], spans["end_token"], strict=True)
-            shorts.append(sorted([a, b] for a, b in pairs))
+            # Repeated offsets inside one annotation count once. Keep each annotator's vote.
+            shorts.append([list(pair) for pair in sorted(set(pairs))])
     votes = 1 if len(annotations["long_answer"]) == 1 else 2
     return {"long": sorted(set(longs)) if len(longs) >= votes else [],
             "short": shorts if len(shorts) >= votes else []}
@@ -48,7 +49,9 @@ def example(row: dict) -> tuple[str, str, dict]:
     # The line numbers and candidate markers never count toward NQ token offsets.
     lines = [f"[{i}] " + " ".join(marked[i:i + 10]) for i in range(0, len(marked), 10)]
     prompt = "## Document\n\n" + "\n".join(lines) + "\n\n## Question\n\n" + row["question"]["text"]
-    return row["id"], prompt, references(row["annotations"])
+    gold = references(row["annotations"])
+    gold.update(num_candidates=len(candidates["start_token"]), num_tokens=len(tokens))
+    return row["id"], prompt, gold
 
 
 def rows(paths, full=False):

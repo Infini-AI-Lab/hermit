@@ -32,7 +32,8 @@ def grade(answer: str, tagged: bool, gold: dict, normalize, closed=()) -> dict:
         if common:
             f1 = max(f1, 2 * common / (words.total() + other.total()))
     feedback = "Correct." if correct else "Incorrect."
-    if gold["training"]:
+    # Older 2Wiki and TriviaQA preparations stored only the training flag.
+    if gold.get("split") == "train" or gold.get("training", False):
         feedback += " Reference answer: " + gold["answer"]
         if gold.get("support"):
             feedback += "\nSupporting sentences:\n" + gold["support"]

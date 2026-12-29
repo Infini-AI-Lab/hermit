@@ -44,7 +44,7 @@ def recipe(tmp_path, request):
                  "utils/benchmark/task-info/README.md", "../reading_qa/qa_metrics.py", "../reading_qa/view.py"):
         (root / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(EXAMPLES / name / path, root / path)
-    ref = ({"long": [0], "short": [[[1, 2]]]} if name == "natural_questions" else
+    ref = ({"long": [0], "short": [[[1, 2]]], "num_candidates": 1, "num_tokens": 3} if name == "natural_questions" else
            {"answer": "private alias", "answers": ["green"], "type": "comparison"})
     splits = {"train": ["a"], "val": ["b"], "test": ["c"]}
     write(root / "utils/benchmark", splits, ((k, f"Document {k} green", ref) for k in "abc"))

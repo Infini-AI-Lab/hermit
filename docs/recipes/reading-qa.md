@@ -44,6 +44,8 @@ Seatbelt on macOS or bubblewrap on Linux with usable namespaces. Tasks declare n
 allows the model endpoint and its own communication channels. A separate sandbox runs the Python
 judge with the reference files. The agent gets the system prompt and the public task. Only training
 feedback includes reference answers. The learner uses validation scores for candidate selection.
+For NQ the validation judge returns only a score. Rerun NQ preparation if the private files
+predate the split and document size fields.
 
 ## Splits and results
 
@@ -65,7 +67,9 @@ python examples/natural_questions/utils/benchmark/report.py \
   examples/natural_questions/gepa/runs/smoke-gepa/eval/final/results.jsonl
 ```
 
-This report uses fixed decisions. It does not tune confidence thresholds on the development data.
+The report checks the task and repeat counts against the adjacent `summary.json` and rejects
+incomplete, duplicate or failed evaluations. It uses fixed decisions without tuning confidence
+thresholds on the development data.
 
 ## Smoke results
 
