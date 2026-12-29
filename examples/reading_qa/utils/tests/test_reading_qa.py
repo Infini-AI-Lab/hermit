@@ -67,6 +67,7 @@ def test_the_task_view_and_agent_grants_exclude_the_judge_and_answers(recipe, ki
     assert cfg["environment"]["read"] == ["../utils/agent/prompt.md"]
     assert cfg["judge"]["mode"] == "separate"
     assert cfg["sandbox"]["enabled"] and cfg["sandbox"]["enforce"] == "required"
+    assert cfg["sandbox"]["backend"] == "auto"
     assert "tools" not in cfg["agent"]["params"]
     assert "private alias" not in json.dumps(Benchmark.load(directory / "tasks").tasks["c"].given())
 
@@ -101,5 +102,6 @@ def test_the_agent_and_judge_can_evaluate_under_the_native_backend(recipe):
     records = cfg.run_dir() / "eval/none/sandbox"
     for role in ("eval", "judge"):
         record = json.loads((records / f"{role}-1.json").read_text())
+        # Only Seatbelt names the backend in its launch records.
+        assert record["role"] == role and record["network"] == "isolated"
         assert record["enforced"] and record["probe"]["passed"]
-        assert record["backend"] == ("seatbelt" if sys.platform == "darwin" else "bwrap")
