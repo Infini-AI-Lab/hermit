@@ -1,0 +1,9 @@
+description: Develop a visual game policy in one Claude Code conversation across submissions.
+class: evolver.py:SIGameEvolver
+needs: []
+params:
+  backend: claude
+  model: null
+  web_search: false
+  home: []
+  stream: null   # task-side provider of the public observations and submission handoff

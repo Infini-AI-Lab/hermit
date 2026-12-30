@@ -74,6 +74,7 @@ methods/skillopt
 methods/mwm
 methods/harness2
 methods/continual_harness
+methods/sigame
 methods/reharness
 methods/aspire
 methods/rats
