@@ -68,7 +68,12 @@ fi
 OUT="${GAMEWORLD_OUT:-$HERE/../runs}"
 mkdir -p "$OUT/sessions" "$OUT/logs" "$OUT/game-service" && OUT="$(cd "$OUT" && pwd)"
 TASKS="$OUT/tasks"
-"$HERMIT" ../utils/benchmark/prepare.py --preset "$PRESET" --sigame-root "$SIGAME_ROOT" --tasks-dir "$TASKS"
+PREPARE=()
+if [[ "${1:-}" == sigame ]]; then
+  TASKS="$OUT/benchmark/tasks"
+  PREPARE=(--tasks-only)
+fi
+"$HERMIT" ../utils/benchmark/prepare.py --preset "$PRESET" --sigame-root "$SIGAME_ROOT" --tasks-dir "$TASKS" "${PREPARE[@]}"
 STATE="$OUT/game-service"
 PORT="${GAMEWORLD_SERVICE_PORT:-8140}"
 NONCE="$$-$RANDOM-$(date +%s%N)"
@@ -103,12 +108,18 @@ export GAMEWORLD_SERVICE_URL="http://127.0.0.1:$PORT" GAMEWORLD_BASE_URL="http:/
 # Parse the exit before starting a long run. If this file changes while Hermit is running,
 # Bash must not resume reading the edited file at the old byte offset. Keep the EXIT trap.
 {
-  MODE=train
-  if [[ "${1:-}" == train || "${1:-}" == eval ]]; then MODE="$1"; shift; fi
-  # In the sandbox a call's workspace lies in its own directory under agent.params.logs (hermit/isolate.py).
-  "$HERMIT" -m hermit.cli "$MODE" --config "$CONFIG" "data.tasks=$TASKS" \
-    "agent.params.workspaces=$OUT/sessions" "agent.params.logs=$OUT/logs" \
-    "agent.model.ref=gameworld/$MODEL" "evolver.params.model=gameworld-direct/$MODEL" \
-    "trainer.output_dir=$OUT" "trainer.tree_dir=$OUT/trees/$(basename "$CONFIG" .yaml)" "$@"
+  if [[ "${1:-}" == sigame ]]; then
+    shift
+    unset GAMEWORLD_UPSTREAM_KEY GAMEWORLD_DIRECT_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+    "$HERMIT" ../sigame/run.py "$OUT" "$MODEL" "$@"
+  else
+    MODE=train
+    if [[ "${1:-}" == train || "${1:-}" == eval ]]; then MODE="$1"; shift; fi
+    # In the sandbox a call's workspace lies in its own directory under agent.params.logs (hermit/isolate.py).
+    "$HERMIT" -m hermit.cli "$MODE" --config "$CONFIG" "data.tasks=$TASKS" \
+      "agent.params.workspaces=$OUT/sessions" "agent.params.logs=$OUT/logs" \
+      "agent.model.ref=gameworld/$MODEL" "evolver.params.model=gameworld-direct/$MODEL" \
+      "trainer.output_dir=$OUT" "trainer.tree_dir=$OUT/trees/$(basename "$CONFIG" .yaml)" "$@"
+  fi
   exit "$?"
 }

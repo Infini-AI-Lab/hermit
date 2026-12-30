@@ -85,6 +85,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--preset", choices=sorted(PRESETS), default="full")
     ap.add_argument("--sigame-root", type=Path, default=os.environ.get("SIGAME_ROOT"))
+    ap.add_argument("--tasks-only", action="store_true", help="skip shared splits for independent trials")
     ap.add_argument("--tasks-dir", type=Path, help="task directories (default: <this folder>/tasks)")
     ap.add_argument("--test-seeds", help="the judge's seeds, comma-separated (default: the preset's)")
     a = ap.parse_args(argv)
@@ -113,6 +114,9 @@ def main(argv=None) -> None:
     check_destination(tasks_dir, set(ids))
     for row in rows:
         write_task(tasks_dir, row, test_seeds)
+    if a.tasks_only:
+        print(f"{len(rows)} tasks of {len(games)} games -> {tasks_dir}")
+        return
     splits.mkdir(parents=True, exist_ok=True)
     # A split for each game: a cross-game protocol splits by game, never by task (a game's five tasks share its
     # rules and screens)

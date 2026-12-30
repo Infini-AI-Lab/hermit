@@ -1,0 +1,36 @@
+# The launcher selects one task per run and binds the developer to the SIGame meter.
+data:
+  tasks: ../utils/benchmark/tasks
+  view: ../utils/agent/gameworld_fields.py:gameworld_task
+  train: ../utils/benchmark/splits/smoke.txt
+  step_size: 1
+  shuffle: false
+task_info: ../utils/benchmark/task-info
+backends:
+  gameworld:
+    base_url: http://127.0.0.1:9/v1
+    api_key_env: GAMEWORLD_PROXY_TOKEN
+    apis: [messages]
+agent:
+  name: stream.py:SIGameRunner
+  concurrency: 1
+environment:
+  runner: host   # trusted file transfer only, execution is inside SIGame's policy container
+judge:
+  path: stream.py
+template: sigame@1.0
+evolver:
+  name: sigame
+  resume: true
+  params:
+    model: gameworld/qwen3.8-max
+    stream: stream.py:Stream
+sandbox:
+  enabled: true
+  enforce: required
+trainer:
+  run_name: sigame-smoke
+  epochs: 8
+  allow_early_stop: true
+  call_timeout_min: 310
+  budget: {hours: 6}

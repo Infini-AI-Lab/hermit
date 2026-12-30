@@ -55,9 +55,29 @@ bash examples/gameworld/prompt_only/launch.sh eval --adapter none \
   data.test=../utils/benchmark/splits/objective05.txt
 ```
 
-The launcher defaults to training the prompt-only adapter when no mode is given. Only evaluation
+The launcher defaults to training the prompt-only adapter when no mode is given. For the prompt-only example, only evaluation
 with `--adapter none` has been verified. Use a fresh `GAMEWORLD_OUT` for separate evaluations.
 The default output directory is `examples/gameworld/runs/`.
+
+## Train the SIGame policy
+
+Use the Linux setup above. Start with an available SIGame service pool with at least 262,144 output tokens per
+requested trial. From the repository root, choose one of these commands.
+
+```bash
+export SIGAME_ROOT=/path/to/SIGame
+bash examples/gameworld/sigame/launch.sh                # 01_05, one held-out seed
+bash examples/gameworld/sigame/launch.sh 01_05 02_05    # independent runs, three held-out seeds each
+```
+
+The launcher prints its fresh output directory under `GAMEWORLD_OUT` (default `examples/gameworld/runs/`).
+Read `results.json` for per-attempt results, best valid progress, last progress and frozen replay. Repeating
+an ID starts an independent trial. The developer uses `GAMEWORLD_MODEL_ID` (default `qwen3.8-max`) through
+the budget proxy. Run through the launcher so the task, run directory and service agree.
+
+The default score in the Protocol section applies to the prompt-only example. The SIGame method reports best
+valid development progress first. Its eight-step test uses a scripted developer and stand-in engine. The CLI
+integration test uses a local Messages fixture.
 
 ## Live smoke on 2048
 
@@ -93,10 +113,17 @@ The sandbox probe passed. Dollar cost was unavailable. The original launcher rep
 error after writing the summary. The result predates the shell fix. One task and one replay cannot
 measure cross-game performance. Real-time play can vary even on the same seed.
 
+With the same developer model and task, the [SIGame method](../../docs/methods/sigame.md) submitted
+one policy. It scored 1,616 points during development and 1,320 in frozen replay, both progress 1.0.
+The resumed developer chose `FINISH`. The learner probes passed on both turns. This run verifies the
+handoff and early stop. A live second submission and a matched evaluation across games remain open.
+See the [recipe](../../docs/recipes/gameworld.md) for comparison settings and limitations.
+
 ## Files
 
 | Folder | What it is |
 |---|---|
+| `sigame/` | Independent training per task with one submitted game per step and a resumed Claude Code developer. |
 | `utils/agent/engine.py` | SIGame's game runner at its seams, in SIGame's Python: one game of a program on a seed (`Operation.run` with `ProcessPolicy`), the cold initial capture (`prepare_initial`); `engine.py play` for the judge |
 | `utils/agent/game_service.py` | The game service on the host (SIGame's `SubmissionHost.submit` and `Workflow.status`, with SIGame's budget proxy for the sessions' model requests). Not shown to the session. |
 | `utils/agent/safe_io.py` | The service's reads and writes of a session's workspace, no link followed |
@@ -166,8 +193,7 @@ no private verdict during the game. The live smoke used no adapter and did not t
 
 ## Execution and budgets
 
-Each task uses a Harbor-format directory written into `GAMEWORLD_OUT/tasks` (not the checkout: smoke uses one held-out
-seed, `run.yaml` uses three). SIGame runs the browser and policy in its own containers.
+Each task uses a Harbor-format directory. The prompt-only smoke uses one held-out seed and `run.yaml` uses three. SIGame runs the browser and policy in its own containers.
 The host service separates development from replay. The actor receives the public task and evidence.
 The judge reads the verifier metadata and uses the same game runtime for replay.
 
@@ -179,7 +205,8 @@ own verifier script. The test seeds are in `[verifier.env]`, the task's private 
 learner read do not hold them, and the judge's result does not name them.
 
 One session runs at a time (`agent.concurrency: 1`): the budget proxy accounts for the session that registered
-last. Run one launch at a time on a checkout: each rewrites `GAMEWORLD_OUT/tasks` and the splits in this folder.
+last. Run one launch at a time. The prompt-only launcher writes `GAMEWORLD_OUT/tasks` and refreshes the splits.
+The SIGame launcher creates a fresh `benchmark/tasks` under its run directory and uses a separate split per trial.
 
 The session ends where SIGame's does, when its budget closes (its eighth submission, its output tokens spent): SIGame's
 proxy then refuses the next request with a 402. Claude Code ends a 402 as a failed session, and hermit leaves that
@@ -201,7 +228,7 @@ replays under `held-out/<session>/partial-*/`. These can be archived after the r
 
 ## Verification
 
-Run `python -m pytest examples/gameworld/utils/tests -q` from the repository root. The tests use a
+Run `python -m pytest examples/gameworld/utils/tests tests/methods/sigame -q` from the repository root. The tests use a
 small catalog, a stand-in game engine and local HTTP fixtures. They require no model credentials.
 
 To check the actual policy container, use SIGame's Python while the services are up and idle.

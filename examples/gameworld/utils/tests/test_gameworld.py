@@ -3,7 +3,9 @@ SIGame's eight submissions, what a session is shown and what stays private, a li
 actor's task functions and bin/submit over the service's HTTP routes, and the judge. No SIGame, no Docker, no model:
 the engine is a stand-in whose games score what the program says (`# progress: 0.5`), and the catalog a two-game
 stand-in of SIGame's `src/gpa/catalog/tasks.json` (its fields as SIGame c3437bdc has them). The launcher
-test substitutes the service, HTTP client and final CLI process, and uses real task preparation."""
+test substitutes the service, HTTP client and final CLI process, and uses real task preparation.
+SIGame training exercises the Trainer with a scripted developer. The integration test runs the installed
+Claude Code CLI against a local Messages fixture and never uses a model provider."""
 import importlib.util
 import json
 import os
@@ -124,8 +126,8 @@ def _session(tmp_path, task="01_05"):
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the launcher uses Bash")
-@pytest.mark.parametrize("exit_code", [0, 7])
-def test_eval_returns_the_cli_status_even_if_the_launcher_changes_mid_run(tmp_path, sigame, exit_code):
+@pytest.mark.parametrize("mode,exit_code", [("eval", 0), ("eval", 7), ("smoke", 0), ("multi", 7)])
+def test_launcher_keeps_task_paths_and_exit_status_if_edited_mid_run(tmp_path, sigame, mode, exit_code):
     """A live eval once wrote the score and then Bash parsed a different tail at the old offset."""
     launcher = tmp_path / "prompt_only" / "launch.sh"
     launcher.parent.mkdir()
@@ -144,11 +146,13 @@ def test_eval_returns_the_cli_status_even_if_the_launcher_changes_mid_run(tmp_pa
     command("systemd-run", 'while [[ "$1" == --* ]]; do shift; done; exec "$@"')
     command("curl", '[[ "$*" != */health ]] || cat "$HOME/health"')
     service = command("service", """\
+while [[ "$1" != --tasks ]]; do shift; done
+echo "$2" > "$HOME/service-tasks"
 while [[ "$1" != --nonce ]]; do shift; done
 echo "{\\"nonce\\": \\"$2\\", \\"proxy_port\\": 8141}" > "$HOME/health"
 exec sleep 30""")
     cli = command("hermit-python", """\
-if [[ "$1" != -m ]]; then exec "$PYTHON" "$@"; fi
+if [[ "$1" != -m && "$1" != ../sigame/run.py ]]; then exec "$PYTHON" "$@"; fi
 printf '%s\\n' "$@" > "$HOME/args"
 # Simulate an editor changing the file after the CLI has started.
 printf '%*s\\n)\\n' 20000 '' >> launch.sh
@@ -157,16 +161,171 @@ exit "$TEST_STATUS" """)
                SIGAME_ROOT=str(sigame), SIGAME_PYTHON=service, HERMIT_PYTHON=cli, TEST_STATUS=str(exit_code),
                GAMEWORLD_CONFIG="smoke.yaml", GAMEWORLD_UPSTREAM_URL="http://127.0.0.1:1",
                GAMEWORLD_UPSTREAM_KEY="local-test", PYTHONPATH=str(UTILS.parents[2]))
-    result = subprocess.run(["bash", str(launcher), "eval", "--adapter", "none"], env=env,
+    argv = ["eval", "--adapter", "none"]
+    if mode != "eval":
+        launcher = tmp_path / "sigame/launch.sh"
+        launcher.parent.mkdir()
+        shutil.copyfile(UTILS.parent / "sigame/launch.sh", launcher)
+        argv = [] if mode == "smoke" else ["01_05", "02_05"]
+    result = subprocess.run(["bash", str(launcher), *argv], env=env,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == exit_code, result.stderr
     args = (tmp_path / "args").read_text().splitlines()
+    service_tasks = Path((tmp_path / "service-tasks").read_text().strip())
+    if mode != "eval":
+        assert args[0] == "../sigame/run.py"
+        assert args[3:] == (argv or ["01_05"])
+        assert service_tasks == Path(args[1]) / "benchmark/tasks"
+        toml = (service_tasks / "01_05/task.toml").read_text()
+        seeds = "1001" if mode == "smoke" else "1001,1002,1003"
+        assert f'GAMEWORLD_TEST_SEEDS = "{seeds}"' in toml
+        assert not (benchmark / "splits").exists()
+        return
     assert args[:5] == ["-m", "hermit.cli", "eval", "--config", "smoke.yaml"]
     assert args[-2:] == ["--adapter", "none"]
     tasks_dir = tmp_path / "runs/tasks"
+    assert tasks_dir == service_tasks
     assert f"data.tasks={tasks_dir}" in args
     assert (tasks_dir / "01_05/task.toml").is_file() and not (benchmark / "tasks").exists()
     assert (benchmark / "splits/smoke.txt").read_text().strip() == "01_05"
+
+
+@pytest.fixture
+def stream_session(tmp_path, service, monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), service_mod.handler(service))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GAMEWORLD_SERVICE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("GAMEWORLD_STATE", str(service.state))
+    monkeypatch.setenv("GAMEWORLD_PROXY_TOKEN", "local-test")
+    monkeypatch.setenv("GAMEWORLD_BASE_URL", "http://127.0.0.1:18984/v1")
+    monkeypatch.setenv("SIGAME_TASK", "01_05")
+    monkeypatch.setenv("SIGAME_WORK", str(tmp_path / "sessions/01_05-01234567/work"))
+    try:
+        yield _load("gameworld_stream", UTILS.parent / "sigame/stream.py")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="requires the real learner sandbox")
+def test_eight_games_resume_one_session_and_replay_the_last_submission(tmp_path, tasks, service, stream_session, monkeypatch):
+    from hermit.agent.base.cli import Claude
+    from hermit.config import Config
+    from hermit.trainer.trainer import Trainer
+
+    cfg = Config.load(UTILS.parent / "sigame/run.yaml", [
+        f"data.tasks={tasks / 'tasks'}", f"data.train={tasks / 'splits/smoke.txt'}",
+        f"trainer.output_dir={tmp_path / 'runs'}", f"trainer.tree_dir={tmp_path / 'tree'}"])
+    trainer = Trainer(cfg)
+    calls = []
+
+    class Developer(Claude):
+        def command(self, prompt, workspace, last_file, *, session=None, roles=(), tools_url=None):
+            i = len(calls)
+            assert session == ("same-session" if i else None)
+            assert not tools_url and "host_score" not in prompt
+            previous = f"test -f evidence/round-{i:02d}/feedback.json; test -f notes/script" if i else "true"
+            cmd = (f"set -e; {previous}; test ! -e /w/material; test ! -e /w/history; "
+                   "test -f INITIAL.json; test -f evidence/initial/frames/000000.png; "
+                   "test ! -e evidence/initial/private_score; test -z \"$GAMEWORLD_SERVICE_URL\"; "
+                   f"touch notes/script; echo '# progress: {1 - i / 10:.1f}' > policy/policy.py")
+            calls.append(session)
+            event = json.dumps({"type": "result", "subtype": "success", "result": "SUBMIT",
+                                "session_id": "same-session", "is_error": False})
+            return ["/bin/sh", "-c", f"{cmd}; echo '{event}'"]
+
+    monkeypatch.setattr(sys.modules[type(trainer.evolver).__module__], "make", lambda _, settings: Developer(settings))
+    summary = trainer.train()
+    records = [json.loads(line) for line in (trainer.run_dir / "steps.jsonl").read_text().splitlines()]
+    assert len(calls) == 8, [r["evolver"] for r in records]
+    assert summary["steps"] == 8 and len(service.engine.games) == 8
+    assert service.current_budget().marks == 8
+    assert [r["rollout"]["mean_score"] for r in records[1:]] == [1, .9, .8, .7, .6, .5, .4, .3]
+    assert records[-1]["commit"] == records[-1]["parent"]
+    assert not any(r["repaired"] for r in records)
+    driver = _load("sigame_driver", UTILS.parent / "sigame/run.py")
+
+    def play(task, seed, policy, out):
+        assert seed == 1001 and "progress: 0.3" in (policy / "policy.py").read_text()
+        return {"host_score": {"progress": .2, "success": False, "classification": "valid_score"}}
+
+    monkeypatch.setitem(driver.replay.__globals__, "_play", play)
+    report = driver.report(trainer.run_dir, _task(tasks / "tasks").row(), stream_session.Stream(), 50)
+    assert report["best"] == 1 and report["last_progress"] == .3 and report["frozen_progress"] == .2
+    assert report["attempts"][-1]["commit"] == records[-1]["parent"]
+    totals = driver.aggregate([report, {"status": "incomplete"}])
+    assert totals["mean_valid"] == 1 and totals["mean_fixed"] == .5
+
+
+def test_a_retry_reuses_its_receipt_and_an_ambiguous_handoff_stops(tmp_path, service, stream_session):
+    stream = stream_session.Stream()
+    stream.open()
+    runner = stream_session.SIGameRunner()
+    task = {"id": stream.task}
+    adapter = tmp_path / "adapter"
+    _write_policy(stream.public, .5)
+    stream.handoff(1, stream.public / "policy", adapter)
+    _write_policy(adapter, .6)
+    with pytest.raises(ValueError, match="differs"):
+        runner.run(task, adapter)
+    _write_policy(adapter, .5)
+    first = runner.run(task, adapter)
+    assert runner.run(task, adapter).output == first.output
+    assert len(service.engine.games) == 1
+    (stream.public / "policy/policy.py").unlink()
+    stream.handoff(2, stream.public / "policy", adapter)
+    invalid = runner.run(task, adapter)
+    assert not stream_session.score(task, invalid)["valid"]
+    assert stream.status(2)["remaining_rounds"] == 6
+    stream.handoff(3, stream.public / "policy", adapter)
+    (stream.root / "started-3").touch()
+    with pytest.raises(FileExistsError):
+        runner.run(task, adapter)
+    assert len(stream.rounds()) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not shutil.which("claude") or not shutil.which("bwrap"), reason="requires Claude Code and bwrap")
+def test_claude_resumes_between_games_and_starts_a_new_session_per_task(tmp_path, tasks, service, stream_session, monkeypatch):
+    """Real Claude Code, a local Messages endpoint and a stand-in game. Never contact a model provider."""
+    from http.server import BaseHTTPRequestHandler
+    driver = _load("sigame_driver", UTILS.parent / "sigame/run.py")
+
+    requests = []
+
+    class Messages(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append(body)
+            reply = "FINISH" if service.current_budget().marks else "SUBMIT"
+            ctype, data = service_mod._session_over(body, reply)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    monkeypatch.setattr(service_mod, "SESSION_OVER", "{reason}")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Messages) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("GAMEWORLD_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        monkeypatch.setattr(driver, "replay", lambda task, output: {"frozen_progress": .5})
+        try:
+            driver.main(tmp_path, "qwen3.8-max", ["01_05", "02_05"])
+        finally:
+            server.shutdown()
+    trials = json.loads((tmp_path / "results.json").read_text())["trials"]
+    assert [g[0] for g in service.engine.games] == ["01_05", "02_05"]
+    sessions = set()
+    for trial in trials:
+        records = [json.loads(line) for line in (tmp_path / trial["run"] / "steps.jsonl").read_text().splitlines()]
+        assert records[0]["session"] and records[0]["session"] == records[1]["session"]
+        assert trial["stop"] == "developer_finished"
+        sessions.add(records[0]["session"])
+    assert len(sessions) == 2
+    assert any(b"round-01" in req and any(m["role"] == "assistant" and "SUBMIT" in str(m["content"])
+                                          for m in json.loads(req)["messages"]) for req in requests)
+    assert not any(b"host_score" in req or b"/w/material" in req for req in requests)
 
 
 @pytest.fixture

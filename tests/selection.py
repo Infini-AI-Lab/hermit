@@ -26,6 +26,7 @@ def fnmatch(path: str, pattern: str) -> bool:
 
 # group -> the paths (patterns, as `fnmatch` above reads them) that are the method's own
 METHODS = {
+    "sigame": ["hermit/agent/evolver/methods/sigame/*", "hermit/adapter/templates/sigame/*", "examples/*/sigame/*"],
     "aspire": ["hermit/agent/evolver/methods/aspire/*", "hermit/adapter/templates/aspire/*", "examples/*/aspire/*"],
     "cap_agent0": ["hermit/agent/evolver/methods/cap_agent0/*", "hermit/adapter/templates/cap_agent0/*",
                    "examples/*/cap_agent0/*"],

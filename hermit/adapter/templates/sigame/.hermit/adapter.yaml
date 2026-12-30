@@ -1,0 +1,10 @@
+template:
+  id: sigame
+  version: "1.0"
+  contract: "2"
+  name: SIGame
+structure:
+  learnable:
+    - path: policy/**
+  fixed:
+    - exports.yaml
